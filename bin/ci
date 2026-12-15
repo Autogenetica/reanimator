@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Run the jobs of .github/workflows/main.yml on this machine, in Linux
+# containers, so a pull request can be gated without hosted CI minutes.
+#
+#   bin/ci            every job: Ruby 3.3, Ruby 3.4, self-stewardship, secrets
+#   bin/ci test       the Ruby matrix only
+#   bin/ci steward    self-stewardship only
+#   bin/ci secrets    secret scanning only
+#
+# Like a pull_request run, it tests HEAD merged into origin/main (fetched
+# first), on a throwaway clone made outside the checkout: uncommitted edits
+# cannot make a run pass, nothing a job writes lands here, and it works the
+# same from a git worktree. Commit first, then run. Needs Docker.
+#
+# Containers match the host's architecture (aarch64 on Apple silicon) where
+# hosted runners are x86_64. No gem in the bundle builds a native extension
+# today; if one does, add --platform linux/amd64 to docker run.
+set -euo pipefail
+IFS=$'\n\t'
+
+ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+RUBIES=("3.3" "3.4")
+STEWARD_RUBY="3.4"
+TRUFFLEHOG="ghcr.io/trufflesecurity/trufflehog:3.99.2"
+
+# The network-namespace specs need unprivileged user namespaces, which
+# Docker's default seccomp and AppArmor profiles deny; main.yml lifts the
+# same restriction on its runner with sysctl.
+NAMESPACES=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined)
+
+# Build the tree under test: a clone of HEAD with origin/main merged in, as
+# GitHub builds refs/pull/N/merge. Its origin keeps the real URL, so drift
+# still recognises the repository.
+build_tree() {
+  TREE="$(mktemp -d "${TMPDIR:-/tmp}/reanimator-ci.XXXXXX")"
+  trap 'rm -rf "$TREE"' EXIT
+  # Docker's PID 1 ignores SIGINT, so without this Ctrl-C would end one
+  # container and bash would start the next job.
+  trap 'echo "bin/ci: interrupted" >&2; exit 130' INT TERM
+
+  if ! git -C "$ROOT" fetch --quiet origin main; then
+    echo "bin/ci: could not fetch origin/main, so there is nothing to test the merge against." >&2
+    exit 1
+  fi
+  git clone --quiet --no-local "$ROOT" "$TREE/repo"
+  git -C "$TREE/repo" checkout --quiet --detach "$(git -C "$ROOT" rev-parse HEAD)"
+  git -C "$TREE/repo" fetch --quiet "$ROOT" "refs/remotes/origin/main:refs/ci/main"
+  git -C "$TREE/repo" remote set-url origin "$(git -C "$ROOT" remote get-url origin)"
+
+  HEAD_SHA="$(git -C "$TREE/repo" rev-parse --short HEAD)"
+  MAIN_SHA="$(git -C "$TREE/repo" rev-parse --short refs/ci/main)"
+  if ! git -C "$TREE/repo" merge-base --is-ancestor refs/ci/main HEAD; then
+    # Pinned here so a personal git config (merge.ff=only, commit signing)
+    # cannot refuse a merge that exists only in this throwaway clone.
+    if ! git -C "$TREE/repo" -c user.name=bin/ci -c user.email=ci@localhost \
+      -c commit.gpgsign=false merge --quiet --no-ff --no-edit refs/ci/main >&2; then
+      echo "bin/ci: could not merge HEAD $HEAD_SHA with origin/main $MAIN_SHA (see above); rebase first." >&2
+      exit 1
+    fi
+  fi
+  SUBJECT="HEAD $HEAD_SHA merged with origin/main $MAIN_SHA"
+}
+
+# Clone the tree under test inside the container, so the job owns its copy,
+# and keep the real origin, without which drift refuses the snapshot.
+prepare='set -e
+git config --global --add safe.directory "*"
+git clone --quiet --no-local /src ~/work
+git -C ~/work remote set-url origin "$(git -C /src remote get-url origin)"
+cd ~/work
+bundle config set --local path /bundle >/dev/null
+bundle install --quiet'
+
+# Hosted runners are not root, and specs that expect a permission error only
+# get one from an unprivileged user, so the job runs as one.
+in_ruby() {
+  local ruby="$1" script="$2"
+  docker run --rm --init --pull always --quiet "${NAMESPACES[@]}" \
+    -v "$TREE/repo:/src:ro" \
+    -v "reanimator-ci-bundle-$ruby:/bundle" \
+    -e PREPARE="$prepare" -e SCRIPT="$script" \
+    "ruby:$ruby" bash -c 'set -e
+useradd --create-home runner
+chown -R runner /bundle
+exec runuser -u runner -- bash -c "$PREPARE
+$SCRIPT"'
+}
+
+# Callers run jobs as `job || ...`, where bash ignores set -e, so a job with
+# more than one step must carry each step's failure itself.
+job_test() {
+  local status=0
+  for ruby in "${RUBIES[@]}"; do
+    echo "== Ruby $ruby"
+    in_ruby "$ruby" "bundle exec rake" || status=1
+  done
+  return "$status"
+}
+
+job_steward() {
+  echo "== Self-stewardship (Ruby $STEWARD_RUBY)"
+  in_ruby "$STEWARD_RUBY" "bundle exec exe/reanimator baseline . --execute --format check
+bundle exec exe/reanimator drift ."
+}
+
+# Scans the history of the tree under test, as main.yml's workflow_dispatch
+# run scans the branch's, and not other local branches. --fail turns a
+# finding into a failed job, which the action does on its own.
+job_secrets() {
+  echo "== Secret scanning"
+  docker run --rm --init -v "$TREE/repo:/repo:ro" "$TRUFFLEHOG" \
+    git file:///repo --branch HEAD --results=verified,unknown --fail --no-update
+}
+
+jobs=("$@")
+[ ${#jobs[@]} -gt 0 ] || jobs=(test steward secrets)
+for job in "${jobs[@]}"; do
+  case "$job" in
+    test | steward | secrets) ;;
+    *) echo "bin/ci: unknown job '$job' (test, steward, secrets)" >&2; exit 64 ;;
+  esac
+done
+
+if [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
+  echo "bin/ci: uncommitted or untracked files are not part of this run; it checks HEAD." >&2
+fi
+build_tree
+echo "bin/ci: testing $SUBJECT"
+
+failed=()
+for job in "${jobs[@]}"; do
+  "job_$job" || failed+=("$job")
+done
+
+if [ ${#failed[@]} -gt 0 ]; then
+  echo "bin/ci: FAILED ($SUBJECT): $(printf '%s ' "${failed[@]}")" >&2
+  exit 1
+fi
+echo "bin/ci: all jobs passed ($SUBJECT): $(printf '%s ' "${jobs[@]}")"
