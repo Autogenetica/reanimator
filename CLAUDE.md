@@ -45,8 +45,10 @@ bin/ci                                          # main.yml's jobs in Docker, aga
 ```
 
 Hosted Actions minutes are not available, so **`bin/ci` is the CI gate**: run
-it on the pull request's head commit and quote its result in the PR before
-merging. It runs the Ruby 3.3/3.4 matrix as an unprivileged Linux user with
+it on the pull request's head commit and quote its last line, which names the
+commits tested, in the PR before merging; re-run it after any push. Like a
+`pull_request` run, it tests HEAD merged into a freshly fetched `origin/main`,
+and works from a worktree. It runs the Ruby 3.3/3.4 matrix as an unprivileged Linux user with
 user namespaces allowed, self-stewardship and drift, and TruffleHog over the
 whole history. On Linux the one pending spec is the case-insensitive
 filesystem one.
