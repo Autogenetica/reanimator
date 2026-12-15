@@ -115,6 +115,10 @@ module Reanimator
       results.select { |r| r.required? && r.verified? }.map { |r| r.criterion.id }
     end
 
+    # Whether the contract required anything at all. Nothing required means
+    # nothing was proven, whatever passed (ADR-013).
+    def nothing_required? = results.none?(&:required?)
+
     # The required criteria the Verified Vitality Rate is measured over.
     # Accepted risk is deliberately excluded so it is reported separately
     # rather than counted as a failure (section 15).

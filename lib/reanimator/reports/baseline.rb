@@ -57,7 +57,7 @@ module Reanimator
       # verify. The baseline keeps 1.0 for its own arithmetic; the report
       # does not print it as a score.
       def rate_of(rated)
-        return "n/a (no required checks" if nothing_required?
+        return "n/a (no required checks" if @baseline.nothing_required?
         return "n/a (no required check left to verify" if rated.empty?
 
         rate = (@baseline.verified_vitality_rate * 100).round
@@ -87,12 +87,10 @@ module Reanimator
         (["Criteria (* = required):"] + lines).join("\n")
       end
 
-      def nothing_required? = @baseline.results.none?(&:required?)
-
       # Unproven alone would leave the reader guessing what is missing, so
       # say why nothing was proven and the one way to change that.
       def nothing_required_section
-        return unless nothing_required?
+        return unless @baseline.nothing_required?
 
         <<~TEXT.chomp
           No required check applies, so nothing above proves this repository works.
