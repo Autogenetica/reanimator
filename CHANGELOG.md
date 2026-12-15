@@ -12,10 +12,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `bin/` counted as a shipped executable, so `bin/test` (devise), `bin/rails`
   (solid_queue) and even `bin/.gitkeep` (dry-types) gave a library the
   `ruby-cli` profile and an executable check with nothing to run. `exe/` still
-  counts as before, but a file in `bin/` counts only when the gemspec's
-  `executables` names it or builds the list from `bin/`. A gem that ships
-  from `bin/`, such as faker, thor or sidekiq, now also gets its `--help` boot
-  check, run on the executable named after the gem when there is one.
+  counts as before. A file in `bin/` now counts only when the gemspec's
+  `executables` names it (by `=`, `<<`, `+=`, `push` or `concat`) or builds
+  the list from `bin/`, and `bindir` is not set elsewhere. The gemspec is
+  parsed with Prism, never run. A gem that ships from `bin/`, such as faker,
+  thor or sidekiq, now also gets its `--help` boot check. That check runs only
+  an executable the gemspec names outright or one named after the gem, never
+  a script swept up by `Dir["bin/*"]`.
 
 ### Fixed
 

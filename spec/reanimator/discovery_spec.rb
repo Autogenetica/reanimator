@@ -90,6 +90,60 @@ RSpec.describe Reanimator::Discovery do
       expect(result.discovered_commands[:executable]).to eq("ruby -Ilib bin/widget --help")
     end
 
+    it "reads every way a gemspec adds to its executables (stackprof, slack-ruby-client)" do
+      [
+        "s.executables << 'widget'\n",
+        "s.executables.push('widget')\n",
+        "s.executables += %w[widget]\n",
+        "s.executables =\n  ['widget']\n",
+        "Gem::Specification.new { |s| s.executables = %w(widget) }\n"
+      ].each do |gemspec|
+        result = shipped(gemspec, "bin/widget" => "x", "bin/test" => "x")
+        expect(result.value(:executables)).to eq(%w[bin/widget]), gemspec
+      end
+    end
+
+    it "reads only what the code says, not comments or prose that mention it" do
+      commented = shipped("# s.executables = ['widget']\n", "bin/widget" => "x")
+      expect(commented.fact?(:executables)).to be(false)
+
+      remarked = shipped("s.executables = ['widget'] # dev scripts live in bin/\n",
+        "bin/widget" => "x", "bin/rails" => "x")
+      expect(remarked.value(:executables)).to eq(%w[bin/widget])
+
+      prose = shipped("s.description = <<~TEXT\n  s.executables = all of bin/\nTEXT\n", "bin/rails" => "x")
+      expect(prose.fact?(:executables)).to be(false)
+
+      code_words = shipped("s.executables = s.files.grep(%r{^exe/}) { |f| File.basename(f) }\n",
+        "exe/widget" => "x", "bin/exe" => "x", "bin/f" => "x")
+      expect(code_words.value(:executables)).to eq(%w[exe/widget])
+
+      pattern = shipped("s.executables = s.files.grep(%r{test}) { |f| File.basename(f) }\n", "bin/test" => "x")
+      expect(pattern.fact?(:executables)).to be(false)
+    end
+
+    it "runs no bin/ script it only swept up, though the gem ships it (Dir['bin/*'])" do
+      result = shipped("s.executables = Dir['bin/*'].map { |f| File.basename(f) }\n",
+        "bin/test" => "x", "bin/zzz" => "x")
+      expect(result.value(:executables)).to eq(%w[bin/test bin/zzz])
+      expect(result.discovered_commands).not_to have_key(:executable)
+    end
+
+    it "honours a bindir set elsewhere (gli)" do
+      result = shipped("s.bindir = 'exe'\ns.executables = 'widget'\n", "exe/widget" => "x", "bin/widget" => "x")
+      expect(result.value(:executables)).to eq(%w[exe/widget])
+    end
+
+    it "reads a gemspec it cannot parse, or one far too large, as naming nothing, and quickly" do
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      unclosed = shipped("s.executables = [\n" + "  'widget',\n" * 20_000, "bin/widget" => "x")
+      huge = shipped("s.executables = ['widget']\n" + "#" * (Reanimator::FloorReader::MAX_BYTES + 1), "bin/widget" => "x")
+
+      expect(unclosed.fact?(:executables)).to be(false)
+      expect(huge.fact?(:executables)).to be(false)
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 10
+    end
+
     it "still counts exe/ without asking, and offers it first" do
       result = shipped(%(s.executables = ["widget"]\n), "exe/widget" => "x", "bin/widget" => "x")
       expect(result.value(:executables)).to eq(%w[exe/widget bin/widget])

@@ -88,11 +88,9 @@ module Reanimator
       end
 
       def shipped_executable
-        candidates = ShippedExecutables.call(repository).select { |path| executable?(path) }
-        # The one named after the gem is its main command; a sibling such as
-        # sidekiq's kiq dashboard may not answer --help and exit.
-        gem_name = File.basename(first_path("*.gemspec"), ".gemspec")
-        candidates.find { |path| File.basename(path) == gem_name } || candidates.first
+        # Named after the gem first: a sibling such as sidekiq's kiq dashboard
+        # may not answer --help and exit.
+        ShippedExecutables.bootable(repository).find { |path| executable?(path) }
       end
 
       # In a git checkout, executable means committed with mode 100755 - what a
