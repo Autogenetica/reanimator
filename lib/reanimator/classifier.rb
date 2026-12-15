@@ -53,7 +53,7 @@ module Reanimator
         [:old_unarchived, :medium, "No activity for over a year; intent is ambiguous rather than clearly maintained."]
       elsif experiment?
         [:recent_experiment, :medium, "Recent, low-commit repository; likely still an experiment."]
-      elsif metadata.shallow?
+      elsif shallow_and_short?
         [:active_original, :medium, "Active repository with recognizable structure; its history is shallow, " \
           "so its age in commits is unknown. Fetch full history (fetch-depth: 0) to classify it fully."]
       else
@@ -62,6 +62,13 @@ module Reanimator
     end
 
     def metadata = repository.metadata
+
+    # A shallow clone holding fewer commits than an experiment may have could
+    # be either; one holding more has proven it is not one, since the commits
+    # it fetched are a lower bound on the history.
+    def shallow_and_short?
+      metadata.shallow? && metadata.commits_fetched.to_i < EXPERIMENT_COMMITS
+    end
 
     def hardware?
       body = repository.read("Gemfile").to_s + repository.read("Gemfile.lock").to_s

@@ -44,6 +44,21 @@ RSpec.describe Reanimator::BaselineRunner do
     end
   end
 
+  describe "a preserved artifact with no commits yet" do
+    it "does not attest a history that does not exist" do
+      root = make_repo(files: {
+        "README.md" => "# reproduce me",
+        ".reanimator.yml" => "version: 1\nintent: preserve\nprofile: rails-legacy\n"
+      })
+      system("git", "-C", root, "init", "-q", out: File::NULL, err: File::NULL)
+      contract = Reanimator::EffectivePolicyResolver.new(Reanimator::Repository.at(root)).resolve
+
+      readable = described_class.new(contract).run.result_for(:"source-readable")
+      expect(readable.status).to eq(:missing_evidence)
+      expect(readable.detail).to include("no commits")
+    end
+  end
+
   describe "a preserved artifact checked out shallow" do
     it "does not attest intact history it cannot see" do
       files = {

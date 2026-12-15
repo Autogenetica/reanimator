@@ -54,6 +54,21 @@ RSpec.describe Reanimator::Classifier do
       expect(result.reason).to include("shallow")
     end
 
+    it "reads one holding enough commits as no experiment, with full confidence" do
+      _full, shallow = make_shallow_clone(files: files, commits: 30, depth: 20)
+      result = described_class.new(Reanimator::Repository.at(shallow)).classify
+
+      expect(Reanimator::Repository.at(shallow).metadata).to be_shallow
+      expect(result.cohort.key).to eq(:active_original)
+      expect(result.confidence.to_sym).to eq(:high)
+    end
+
+    it "still reads a stale repository as stale, since its last commit is fetched" do
+      _full, shallow = make_shallow_clone(files: files, commits: 20, date: "2023-01-01T00:00:00Z")
+
+      expect(described_class.new(Reanimator::Repository.at(shallow)).classify.cohort.key).to eq(:old_unarchived)
+    end
+
     it "leaves a full clone classified by its real history" do
       full, _shallow = make_shallow_clone(files: files, commits: 20)
       expect(described_class.new(Reanimator::Repository.at(full)).classify.cohort.key).to eq(:active_original)

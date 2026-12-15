@@ -30,19 +30,21 @@ module RepositoryFixture
   end
 
   # A repository with `commits` commits, and a clone of it holding only the
-  # last one - what actions/checkout gives a workflow by default
-  # (fetch-depth: 1). Returns [full, shallow] paths.
-  def make_shallow_clone(files: {}, commits: 20)
+  # last `depth` - what actions/checkout gives a workflow by default
+  # (fetch-depth: 1). `date` backdates the later commits. Returns
+  # [full, shallow] paths.
+  def make_shallow_clone(files: {}, commits: 20, depth: 1, date: nil)
     full = make_repo(files: files, git: true)
+    env = date ? {"GIT_AUTHOR_DATE" => date, "GIT_COMMITTER_DATE" => date} : {}
     (commits - 1).times do |n|
       File.write(File.join(full, "CHANGES"), "change #{n}\n")
       git(full, "add", "-A")
-      git(full, "-c", "user.email=test@example.com", "-c", "user.name=Test",
-        "commit", "-q", "-m", "change #{n}")
+      system(env, "git", "-C", full, "-c", "user.email=test@example.com", "-c", "user.name=Test",
+        "commit", "-q", "-m", "change #{n}", out: File::NULL, err: File::NULL) || raise("commit failed")
     end
     shallow = Dir.mktmpdir("reanimator-shallow")
     @fixture_dirs << shallow
-    system("git", "clone", "-q", "--depth", "1", "file://#{full}", shallow,
+    system("git", "clone", "-q", "--depth", depth.to_s, "file://#{full}", shallow,
       out: File::NULL, err: File::NULL) || raise("shallow clone of #{full} failed")
     [full, shallow]
   end
