@@ -55,7 +55,7 @@ RSpec.describe Reanimator::BaselineRunner do
 
       readable = described_class.new(contract).run.result_for(:"source-readable")
       expect(readable.status).to eq(:missing_evidence)
-      expect(readable.detail).to include("no commits")
+      expect(readable.detail).to include("No commit could be read")
     end
   end
 

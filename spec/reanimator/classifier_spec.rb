@@ -61,6 +61,12 @@ RSpec.describe Reanimator::Classifier do
       expect(Reanimator::Repository.at(shallow).metadata).to be_shallow
       expect(result.cohort.key).to eq(:active_original)
       expect(result.confidence.to_sym).to eq(:high)
+
+      # Exactly as many as an experiment may not have is already enough.
+      _full, at_bound = make_shallow_clone(files: files, commits: 20, depth: 15)
+      expect(described_class.new(Reanimator::Repository.at(at_bound)).classify.confidence.to_sym).to eq(:high)
+      _full, below = make_shallow_clone(files: files, commits: 20, depth: 14)
+      expect(described_class.new(Reanimator::Repository.at(below)).classify.confidence.to_sym).to eq(:medium)
     end
 
     it "still reads a stale repository as stale, since its last commit is fetched" do

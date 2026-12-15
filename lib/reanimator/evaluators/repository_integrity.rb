@@ -15,7 +15,8 @@ module Reanimator
             detail: "Git history is shallow, so its integrity cannot be attested. " \
                     "Fetch full history (in GitHub Actions, actions/checkout with fetch-depth: 0).")
         elsif metadata.has_git? && metadata.last_activity.nil?
-          result(:missing_evidence, detail: "The git repository has no commits, so there is no history to attest.")
+          # No commits, or a last commit whose date git would not give us.
+          result(:missing_evidence, detail: "No commit could be read from the git repository, so there is no history to attest.")
         elsif metadata.has_git?
           result(:verified,
             detail: "Git history is intact (#{metadata.commit_count || "unknown"} commits, " \

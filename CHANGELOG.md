@@ -19,7 +19,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `fetch-depth: 0`, to keep `drift` stable. A preserved repository's "intact
   history" check no longer passes on a shallow clone, or on a repository with
   no commits: it reads missing evidence and, for a shallow clone, asks for
-  `fetch-depth: 0`.
+  `fetch-depth: 0`. In JSON, repository metadata gains `shallow`, and its
+  `commit_count` is `null` on a shallow clone.
 
 ## [0.2.0] - 2026-11-02
 
