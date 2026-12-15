@@ -17,7 +17,7 @@ module Reanimator
             confidence: :high, source: gemspec, method: :file_present)
         ]
 
-        if (exe = executables).any?
+        if (exe = ShippedExecutables.call(repository)).any?
           facts << fact(:executables, category: :operational_proof,
             claim: "Ships command-line executable(s): #{exe.join(", ")}.",
             value: exe, confidence: :high, source: exe.first, method: :file_present)
@@ -25,10 +25,6 @@ module Reanimator
 
         facts
       end
-
-      private
-
-      def executables = ShippedExecutables.call(repository)
     end
   end
 end
