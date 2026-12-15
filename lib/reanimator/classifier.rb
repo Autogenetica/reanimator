@@ -55,6 +55,9 @@ module Reanimator
         [:old_unarchived, :medium, "No activity for over a year; intent is ambiguous rather than clearly maintained."]
       elsif experiment?
         [:recent_experiment, :medium, "Recent, low-commit repository; likely still an experiment."]
+      elsif metadata.shallow?
+        [:active_original, :medium, "Active repository with recognizable structure; its history is shallow, " \
+          "so its age in commits is unknown. Fetch full history (fetch-depth: 0) to classify it fully."]
       else
         [:active_original, :high, "Active original repository with recognizable structure."]
       end

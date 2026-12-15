@@ -12,7 +12,7 @@ module Reanimator
       :last_activity, :commit_count, :topics
 
     def initialize(name:, full_name: nil, default_branch: nil, primary_language: nil,
-      fork: false, archived: false, last_activity: nil, commit_count: nil, topics: [], has_git: false)
+      fork: false, archived: false, last_activity: nil, commit_count: nil, topics: [], has_git: false, shallow: false)
       @name = name
       @full_name = full_name
       @default_branch = default_branch
@@ -23,6 +23,7 @@ module Reanimator
       @commit_count = commit_count
       @topics = topics
       @has_git = has_git
+      @shallow = shallow
     end
 
     def fork? = @fork
@@ -30,6 +31,10 @@ module Reanimator
     def archived? = @archived
 
     def has_git? = @has_git
+
+    # Whether only part of the history was fetched. A shallow clone's commit
+    # count is unknown rather than the handful that happened to be fetched.
+    def shallow? = @shallow
 
     # Days since the last commit, or nil when unknown. Feeds the "old
     # unarchived repository" and "recent experiment" cohort heuristics.
@@ -43,6 +48,7 @@ module Reanimator
     def self.from_local(root)
       has_git = Git.repository?(root)
       origin = has_git ? Git.origin_url(root) : nil
+      shallow = has_git && Git.shallow?(root)
       new(
         name: File.basename(root),
         full_name: full_name_from_url(origin),
@@ -51,9 +57,10 @@ module Reanimator
         fork: has_git && Git.upstream_remote?(root),
         archived: false,
         last_activity: has_git ? Git.last_commit_at(root) : nil,
-        commit_count: has_git ? Git.commit_count(root) : nil,
+        commit_count: (has_git && !shallow) ? Git.commit_count(root) : nil,
         topics: [],
-        has_git: has_git
+        has_git: has_git,
+        shallow: shallow
       )
     end
 
@@ -71,7 +78,7 @@ module Reanimator
       {
         name: name, full_name: full_name, default_branch: default_branch,
         primary_language: primary_language, fork: fork?, archived: archived?,
-        last_activity: last_activity&.iso8601, commit_count: commit_count, topics: topics
+        last_activity: last_activity&.iso8601, commit_count: commit_count, shallow: shallow?, topics: topics
       }
     end
   end

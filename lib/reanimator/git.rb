@@ -88,6 +88,12 @@ module Reanimator
       nil
     end
 
+    # @return [Boolean] whether the history was fetched only in part, as
+    #   actions/checkout does by default. Its commits are not the repository's.
+    def shallow?(root)
+      capture(root, "rev-parse", "--is-shallow-repository") == "true"
+    end
+
     # @return [Integer, nil] number of commits, a cheap activity signal
     def commit_count(root)
       count = capture(root, "rev-list", "--count", "HEAD")

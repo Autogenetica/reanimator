@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A shallow clone is no longer read as a young repository.** In a default
+  GitHub Actions checkout (`fetch-depth: 1`) the one fetched commit was counted
+  as the whole history, so every active repository was suggested as a recent
+  experiment to `incubate`. A shallow clone's commit count is now unknown, and
+  the suggestion says the history was cut short. A preserved repository's
+  "intact history" check no longer passes on a shallow clone: it reads missing
+  evidence and asks for `fetch-depth: 0`.
+
 ## [0.2.0] - 2026-11-02
 
 ### Added

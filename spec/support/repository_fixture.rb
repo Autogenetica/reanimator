@@ -29,6 +29,24 @@ module RepositoryFixture
     Reanimator::Repository.at(make_repo(**kwargs))
   end
 
+  # A repository with `commits` commits, and a clone of it holding only the
+  # last one - what actions/checkout gives a workflow by default
+  # (fetch-depth: 1). Returns [full, shallow] paths.
+  def make_shallow_clone(files: {}, commits: 20)
+    full = make_repo(files: files, git: true)
+    (commits - 1).times do |n|
+      File.write(File.join(full, "CHANGES"), "change #{n}\n")
+      git(full, "add", "-A")
+      git(full, "-c", "user.email=test@example.com", "-c", "user.name=Test",
+        "commit", "-q", "-m", "change #{n}")
+    end
+    shallow = Dir.mktmpdir("reanimator-shallow")
+    @fixture_dirs << shallow
+    system("git", "clone", "-q", "--depth", "1", "file://#{full}", shallow,
+      out: File::NULL, err: File::NULL) || raise("shallow clone of #{full} failed")
+    [full, shallow]
+  end
+
   # Creates a directory of *named* repositories under one parent, returning
   # their paths in the order given. Family inference keys off repository
   # names, so those names have to be controllable.

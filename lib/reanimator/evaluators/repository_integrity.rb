@@ -9,7 +9,12 @@ module Reanimator
     class RepositoryIntegrity < Base
       def call
         metadata = repository.metadata
-        if metadata.has_git?
+        if metadata.shallow?
+          # Intact is exactly what a truncated history cannot show.
+          result(:missing_evidence,
+            detail: "Git history is shallow, so its integrity cannot be attested. " \
+                    "Fetch full history (in GitHub Actions, actions/checkout with fetch-depth: 0).")
+        elsif metadata.has_git?
           result(:verified,
             detail: "Git history is intact (#{metadata.commit_count || "unknown"} commits, " \
                     "last activity #{metadata.last_activity&.strftime("%Y-%m-%d") || "unknown"}).")

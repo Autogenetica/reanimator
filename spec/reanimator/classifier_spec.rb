@@ -30,6 +30,39 @@ RSpec.describe Reanimator::Classifier do
     expect(result.recommended_for_onboarding?).to be(true)
   end
 
+  # Found running against rails/rails and heartcombo/devise checked out the
+  # way CI checks out by default: the one fetched commit read as a young
+  # repository with fewer than 15 commits, so every one of them was a
+  # "recent experiment" to incubate.
+  describe "a shallow clone" do
+    let(:files) { {"Gemfile" => "gemspec\n", "widget.gemspec" => "x", "lib/widget.rb" => "module Widget; end\n"} }
+
+    it "does not count its fetched commits as the repository's history" do
+      _full, shallow = make_shallow_clone(files: files, commits: 20)
+      repository = Reanimator::Repository.at(shallow)
+
+      expect(repository.metadata).to be_shallow
+      expect(repository.metadata.commit_count).to be_nil
+    end
+
+    it "is not taken for a recent experiment, and says the history was cut short" do
+      _full, shallow = make_shallow_clone(files: files, commits: 20)
+      result = described_class.new(Reanimator::Repository.at(shallow)).classify
+
+      expect(result.cohort.key).to eq(:active_original)
+      expect(result.confidence.to_sym).to eq(:medium)
+      expect(result.reason).to include("shallow")
+    end
+
+    it "leaves a full clone classified by its real history" do
+      full, _shallow = make_shallow_clone(files: files, commits: 20)
+      expect(described_class.new(Reanimator::Repository.at(full)).classify.cohort.key).to eq(:active_original)
+
+      young, _ = make_shallow_clone(files: files, commits: 3)
+      expect(described_class.new(Reanimator::Repository.at(young)).classify.cohort.key).to eq(:recent_experiment)
+    end
+  end
+
   it "flags an old unarchived repository as ambiguous rather than maintained" do
     repo = make_repository(files: {"lib/old.rb" => "x\n"}, git: true)
     allow(repo.metadata).to receive(:days_since_activity).and_return(900)
