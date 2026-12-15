@@ -8,15 +8,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- **Alive now needs a verified check of the code** (ADR-013). A `maintain` or
-  `incubate` repository read `ALIVE` when nothing was required of it (any
-  language Reanimator does not infer checks for yet, at `100% (0/0 required)`),
-  when every required check was waived, or when only the posture's security
-  evidence was required. Each now reads `UNPROVEN`. The text report, GitHub
-  check, `repair` and `portfolio` say why, and the report shows how to declare
-  a required check. `verified_vitality_rate` is `null` in JSON, and `n/a` in
-  text, when no required check is left to rate; it used to be 1.0. The exit
-  status stays 0, and Sleeping intents are unchanged.
+- **Alive now needs a verified check that runs the code** (ADR-013). A
+  `maintain` or `incubate` repository read `ALIVE` without one in several
+  cases: when nothing was required of it (any language Reanimator does not
+  infer checks for yet, at `100% (0/0 required)`); when every required check
+  was waived; when only the posture's security evidence was required; and
+  when only inspections were required, such as `rails-legacy`'s README and git
+  history. Only `command` and `http_smoke` checks earn Alive now, whoever
+  declares them, and each of these cases reads `UNPROVEN`. The text report,
+  GitHub check, `repair` and `portfolio` say why. When the rate counts only
+  inspections, the report marks it `none runs the code`. `verified_vitality_rate`
+  is `null` in JSON and `n/a` in text when no required check is left to rate;
+  it used to be 1.0. The exit status stays 0, and Sleeping intents are
+  unchanged.
 
 ## [0.2.0] - 2026-11-02
 

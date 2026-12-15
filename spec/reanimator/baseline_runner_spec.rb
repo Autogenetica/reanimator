@@ -49,9 +49,9 @@ RSpec.describe Reanimator::BaselineRunner do
 
       expect(report).to include("Verified Vitality Rate: n/a (no required checks)")
       expect(report).not_to include("100%")
-      expect(report).to include("No required check tests the code")
+      expect(report).to include("No required check runs the code")
         .and include("The generic profile requires no check")
-        .and include("set required: true on a check you already declare")
+        .and include("set required: true on one you already declare")
         .and include("acceptance:")
       expect(baseline_for(files).to_h[:verified_vitality_rate]).to be_nil
     end
@@ -65,7 +65,7 @@ RSpec.describe Reanimator::BaselineRunner do
     it "explains itself on the check surface, in repair, and in a portfolio" do
       root = make_repo(files: files.merge(".reanimator.yml" => "version: 1\nintent: maintain\nprofile: generic\n"))
       contract = Reanimator::EffectivePolicyResolver.new(Reanimator::Repository.at(root)).resolve
-      gap = "No required check tests the code"
+      gap = "No required check runs the code"
 
       [false, true].each do |execute|
         check = Reanimator::Reports::GitHubCheck.new(described_class.new(contract, execute: execute).run).render
@@ -81,13 +81,57 @@ RSpec.describe Reanimator::BaselineRunner do
       expect(portfolio).to include(gap)
     end
 
+    # Round 2 of review on #27: rails-legacy's required checks are a README
+    # and git history, so under maintain it read ALIVE with nothing executed.
+    it "is not earned by inspections, from a built-in profile or declared" do
+      legacy = make_repo(files: {
+        "README.md" => "# app",
+        ".reanimator.yml" => "version: 1\nintent: maintain\nprofile: rails-legacy\n"
+      }, git: true)
+      contract = Reanimator::EffectivePolicyResolver.new(Reanimator::Repository.at(legacy)).resolve
+      expect(described_class.new(contract).run.state.to_sym).to eq(:unproven)
+
+      declared = files.merge("SECURITY.md" => "Mail us.", ".reanimator.yml" => <<~YAML)
+        version: 1
+        intent: maintain
+        profile: generic
+        acceptance:
+          checks:
+            - id: readme
+              evaluator: documentation_check
+              target: README
+              required: true
+            - id: policy
+              evaluator: security_evidence
+              target: security_policy
+              required: true
+      YAML
+      baseline = baseline_for(declared)
+      expect(baseline.result_for(:readme)).to be_verified
+      expect(baseline.state.to_sym).to eq(:unproven)
+    end
+
+    it "is earned by a declared command that runs and passes" do
+      ran = files.merge(".reanimator.yml" => <<~YAML)
+        version: 1
+        intent: incubate
+        profile: generic
+        acceptance:
+          checks:
+            - id: works
+              run: "true"
+              required: true
+      YAML
+      expect(baseline_for(ran, execute: true).state.to_sym).to eq(:alive)
+    end
+
     it "keeps an intent that never reads Alive where it was" do
       files_preserved = files.merge(".reanimator.yml" => "version: 1\nintent: monitor\nprofile: generic\n")
 
       sleeping = baseline_for(files_preserved)
       expect(sleeping.state.to_sym).to eq(:sleeping)
       expect(sleeping.proof_gap).to be_nil
-      expect(Reanimator::Reports::Baseline.new(sleeping).render).not_to include("tests the code")
+      expect(Reanimator::Reports::Baseline.new(sleeping).render).not_to include("runs the code")
     end
   end
 

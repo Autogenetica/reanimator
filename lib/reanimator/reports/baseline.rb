@@ -61,7 +61,10 @@ module Reanimator
         return "n/a (no required check left to verify" unless rate
 
         rate = (rate * 100).round
-        "#{rate}% (#{rated.count(&:verified?)}/#{rated.size} required"
+        # What was verified may be inspections only; the rate then measures
+        # upkeep, and must not read as proof beside an Unproven state.
+        upkeep = @baseline.proof_gap ? "; none runs the code" : ""
+        "#{rate}% (#{rated.count(&:verified?)}/#{rated.size} required#{upkeep}"
       end
 
       # States what actually happened, including the network rule: an executed
@@ -98,9 +101,9 @@ module Reanimator
         profile = @baseline.contract.profile.id
         <<~TEXT.chomp
           #{gap}
-          The #{profile} profile requires no check of the code here. Reanimator infers
-          them for Ruby gems, Ruby CLIs and Rails apps; for anything else, declare one
-          in .reanimator.yml, or set required: true on a check you already declare:
+          The #{profile} profile requires no check that runs the code here. Reanimator
+          infers them for Ruby gems, Ruby CLIs and Rails apps; for anything else, declare
+          a command in .reanimator.yml, or set required: true on one you already declare:
             acceptance:
               checks:
                 - id: tests

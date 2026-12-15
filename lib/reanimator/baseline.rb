@@ -127,8 +127,9 @@ module Reanimator
 
       code_checks = results.select(&:tests_the_code?)
       if code_checks.empty?
-        "No required check tests the code, so nothing here proves the repository works."
-      elsif code_checks.all?(&:accepted_risk?)
+        "No required check runs the code, so nothing here proves the repository works."
+      else
+        # Nothing is unresolved and none verified, so every one is waived.
         "Every required check of the code is waived, and accepted risk is not evidence."
       end
     end

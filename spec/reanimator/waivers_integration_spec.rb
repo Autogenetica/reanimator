@@ -44,7 +44,7 @@ RSpec.describe "waivers in a baseline" do
       .to include("Verified Vitality Rate: n/a (no required check left to verify, 1 accepted risk)")
       .and include("accepted risk is not evidence")
     # It has a check of the code, so it is not told to declare one.
-    expect(Reanimator::Reports::Baseline.new(baseline).render).not_to include("requires no check of the code")
+    expect(Reanimator::Reports::Baseline.new(baseline).render).not_to include("requires no check that runs the code")
   end
 
   it "still reads Alive when a waived check sits beside a verified one" do

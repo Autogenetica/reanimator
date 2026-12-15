@@ -1,4 +1,4 @@
-# ADR-013: Alive needs a verified check of the code
+# ADR-013: Alive needs a verified check that runs the code
 
 - Status: Accepted
 - Date: 2026-12-15
@@ -23,14 +23,24 @@ works:
 - **Only security evidence required.** Under `strict`, `SECURITY.md`, a
   Dependabot file and a gitleaks workflow read `ALIVE 100% (3/3)` with nothing
   executed: Alive earned by documents about controls.
+- **Only inspections required.** The built-in `rails-legacy` profile requires
+  a README and intact git history. Declared with `maintain`, it read
+  `ALIVE 100% (2/2)` on a read-only run.
 
 ## Decision
 
 A `maintain` or `incubate` contract reads **Alive only when at least one
-required check of the code is verified**. A check of the code is any required
-criterion that is not a security control the posture adds
-(`evaluator: security_evidence`). Otherwise, with nothing failing or waiting
-on evidence, it reads **Unproven**.
+required check that runs the code is verified**. Checks that run the code are
+those whose evaluator is `command` or `http_smoke`. The rest inspect files and
+history: `documentation_check`, `repository_integrity`, `security_evidence`,
+`support_matrix`. They show the repository is kept, not that the code works.
+Otherwise, with nothing failing or waiting on evidence, it reads
+**Unproven**.
+
+The list is an allowlist (`AcceptanceCriterion::EXERCISING_EVALUATORS`), so
+an evaluator added later earns nothing until someone decides it runs the
+code. `http_smoke` is on it because it would, but today it cannot verify
+anything: Reanimator does not start services, so it reports unavailable.
 
 - Only these two intents can reach Alive, so only they change. `monitor`,
   `preserve`, `upstream` and `ignore` still read Sleeping, which reports the
@@ -39,15 +49,17 @@ on evidence, it reads **Unproven**.
   cannot stand in for proof: a contract whose checks of the code are all
   waived reads Unproven, and one with a waived check beside a verified one
   reads Alive as before.
-- A check the owner declares required counts, whatever it checks, including
-  a `documentation_check`. The owner chose it and answers for it in the
-  contract. Reanimator does not judge which declared checks are "really"
-  about the code; it only refuses to let its own security obligations, or no
-  obligations at all, stand in for one.
+- The rule is about the evaluator, not who declared the check. An inspection
+  the owner declares required still blocks when it fails, and still counts in
+  the rate, but cannot earn Alive. This is the same reason the profile's own
+  inspections cannot.
 - `Baseline#verified_vitality_rate` is `nil` when no required check is left to
   rate. JSON prints `null`, and the text report prints `n/a (no required
   checks)`, or `n/a (no required check left to verify, …)` when every required
-  check is waived. It is never printed as 100%.
+  check is waived. It is never printed as 100%. When the rate exists but
+  covers only inspections, the report says so beside it
+  (`100% (3/3 required; none runs the code)`), so a full score of upkeep is
+  not read as proof.
 - `Baseline#proof_gap` gives the one sentence that explains this Unproven, and
   every surface that explains a state prints it: the baseline report, the
   GitHub check and Actions summary, `repair`'s no-op reason, and the
@@ -76,6 +88,13 @@ on evidence, it reads **Unproven**.
 - **Count security controls as proof.** Rejected: they show a control exists,
   not that the code runs. They stay required where the posture says so, and
   they still block when missing.
+- **Exclude only security controls, and count every other required check.**
+  This was the second version. Review showed `rails-legacy` under `maintain`
+  reading Alive from a README and the git log, so the rule moved from a
+  denylist of one evaluator to an allowlist of the ones that run the code.
+- **Let an owner-declared inspection count.** Simpler to explain, but an
+  owner declaring their README required is still a README. It would also make
+  the same check prove the code when declared and not when a profile adds it.
 - **Keep returning 1.0 for an empty rate.** An earlier draft kept it on the
   grounds that only the text report printed the rate. That was untrue:
   `--format json` carries it to every consumer, where 1.0 read as 100% for

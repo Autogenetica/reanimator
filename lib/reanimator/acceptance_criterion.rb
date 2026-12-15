@@ -54,10 +54,16 @@ module Reanimator
 
     def required? = @required
 
-    # Whether this is a security-evidence obligation the posture adds. Such a
-    # check proves a control exists, not that the code works, so it never
-    # earns Alive on its own (ADR-013).
-    def security_control? = evaluator.to_sym == :security_evidence
+    # Evaluators that run the code: a command, or a request to the running
+    # service. The rest inspect files and history - a README, a CI matrix, a
+    # security policy, the git log - which shows the repository is kept, not
+    # that the code works. An allowlist, so an evaluator added later earns
+    # nothing until someone decides it exercises the code (ADR-013).
+    EXERCISING_EVALUATORS = %i[command http_smoke].freeze
+
+    # Whether this check runs the code, and so can earn Alive (ADR-013),
+    # whoever declared it.
+    def exercises_the_code? = EXERCISING_EVALUATORS.include?(evaluator.to_sym)
 
     # Verifier and contract-touching criteria carry elevated risk by policy.
     def elevated? = risk_class == :elevated
