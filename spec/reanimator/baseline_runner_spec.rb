@@ -111,6 +111,29 @@ RSpec.describe Reanimator::BaselineRunner do
       expect(baseline.state.to_sym).to eq(:unproven)
     end
 
+    # Round 3 of review on #27: nothing pinned "required", so an optional
+    # command passing beside a required inspection could have earned Alive.
+    it "is not earned by an optional command, however well it passes" do
+      optional = files.merge(".reanimator.yml" => <<~YAML)
+        version: 1
+        intent: maintain
+        profile: generic
+        acceptance:
+          checks:
+            - id: docs
+              evaluator: documentation_check
+              target: README
+              required: true
+            - id: tests
+              run: "true"
+              required: false
+      YAML
+      baseline = baseline_for(optional, execute: true)
+
+      expect(baseline.result_for(:tests)).to be_verified
+      expect(baseline.state.to_sym).to eq(:unproven)
+    end
+
     it "is earned by a declared command that runs and passes" do
       ran = files.merge(".reanimator.yml" => <<~YAML)
         version: 1
