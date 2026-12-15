@@ -106,6 +106,9 @@ module Reanimator
     # Honest about what a no-op means: everything required passes, or what
     # does not is beyond Reanimator for now and no repair could change it.
     def no_op_reason(pre)
+      gap = pre.proof_gap
+      return "Nothing to repair, but nothing is proven either. #{gap}" if gap
+
       waiting = pre.unresolved_required.map { |r| r.criterion.id }
       return "All required criteria pass; no repair is needed." if waiting.empty?
 

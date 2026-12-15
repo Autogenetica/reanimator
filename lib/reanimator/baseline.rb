@@ -115,9 +115,27 @@ module Reanimator
       results.select { |r| r.required? && r.verified? }.map { |r| r.criterion.id }
     end
 
-    # Whether the contract required anything at all. Nothing required means
-    # nothing was proven, whatever passed (ADR-013).
+    # Whether the contract required anything at all.
     def nothing_required? = results.none?(&:required?)
+
+    # Why the baseline is Unproven when no required check is failing or
+    # waiting on evidence: nothing in it proves the code works (ADR-013).
+    # Every surface that explains the state uses this one sentence; nil when
+    # the state needs no such explanation.
+    def proof_gap
+      return unless state.to_sym == :unproven && unresolved_required.empty?
+
+      code_checks = results.select(&:tests_the_code?)
+      if code_checks.empty?
+        "No required check tests the code, so nothing here proves the repository works."
+      elsif code_checks.all?(&:accepted_risk?)
+        "Every required check of the code is waived, and accepted risk is not evidence."
+      end
+    end
+
+    # Whether no required check of the code exists at all - the case an owner
+    # fixes by declaring one.
+    def no_code_check? = results.none?(&:tests_the_code?)
 
     # The required criteria the Verified Vitality Rate is measured over.
     # Accepted risk is deliberately excluded so it is reported separately
@@ -128,10 +146,11 @@ module Reanimator
 
     # Verified Vitality Rate for active (required) obligations - the headline
     # dashboard metric from section 15, kept separate from accepted risk.
-    # @return [Float] 0.0..1.0
+    # @return [Float, nil] 0.0..1.0, or nil when nothing is left to rate -
+    #   a rate over no obligations is not 100% (ADR-013)
     def verified_vitality_rate
       rated = rated_required
-      return 1.0 if rated.empty?
+      return if rated.empty?
 
       rated.count(&:verified?).to_f / rated.size
     end
@@ -154,7 +173,7 @@ module Reanimator
         egress: egress&.mode,
         generated_at: generated_at.iso8601,
         policy_version: policy_version,
-        verified_vitality_rate: verified_vitality_rate.round(3),
+        verified_vitality_rate: verified_vitality_rate&.round(3),
         tally: tally,
         results: results.map(&:to_h)
       }

@@ -15,7 +15,7 @@ module Reanimator
         [
           header,
           criteria_section,
-          nothing_required_section,
+          proof_gap_section,
           accepted_risk_section,
           notes_section,
           "NO SOURCE CHANGES WERE MADE"
@@ -88,14 +88,19 @@ module Reanimator
       end
 
       # Unproven alone would leave the reader guessing what is missing, so
-      # say why nothing was proven and the one way to change that.
-      def nothing_required_section
-        return unless @baseline.nothing_required?
+      # say why nothing was proven and, where the owner can fix it by
+      # declaring a check, how.
+      def proof_gap_section
+        gap = @baseline.proof_gap
+        return unless gap
+        return gap unless @baseline.no_code_check?
 
+        profile = @baseline.contract.profile.id
         <<~TEXT.chomp
-          No required check applies, so nothing above proves this repository works.
-          Reanimator infers required checks for Ruby gems, Ruby CLIs and Rails apps.
-          For anything else, declare one in .reanimator.yml:
+          #{gap}
+          The #{profile} profile requires no check of the code here. Reanimator infers
+          them for Ruby gems, Ruby CLIs and Rails apps; for anything else, declare one
+          in .reanimator.yml, or set required: true on a check you already declare:
             acceptance:
               checks:
                 - id: tests

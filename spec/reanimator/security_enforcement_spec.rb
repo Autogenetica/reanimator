@@ -65,7 +65,13 @@ RSpec.describe "security posture enforcement" do
   end
 
   it "lets an owner accept a missing control as attributable risk instead of faking the evidence" do
-    baseline = baseline_for({".reanimator.yml" => declaring(:local, <<~YAML)})
+    baseline = baseline_for({"README.md" => "# widget", ".reanimator.yml" => declaring(:local, <<~YAML)})
+      acceptance:
+        checks:
+          - id: readme
+            evaluator: documentation_check
+            target: README
+            required: true
       waivers:
         - target: security-secret-scanning
           reason: "no third-party scanners on this air-gapped runner; TICKET-7"
@@ -76,6 +82,22 @@ RSpec.describe "security posture enforcement" do
     expect(secrets).to be_accepted_risk
     expect(secrets.detail).to include("TICKET-7")
     expect(baseline.state.to_sym).to eq(:alive)
+  end
+
+  # Review of #27: under strict, three files earned "ALIVE 100% (3/3)" with
+  # nothing executed - Alive from documents about controls, not the code.
+  it "never reads Alive on security evidence alone" do
+    baseline = baseline_for({
+      "SECURITY.md" => "Mail security@example.com.",
+      ".github/dependabot.yml" => "version: 2\n",
+      ".github/workflows/ci.yml" => "jobs:\n  scan:\n    steps:\n      - uses: gitleaks/gitleaks-action@v2\n",
+      ".reanimator.yml" => declaring(:strict)
+    })
+
+    expect(baseline.unresolved_required).to be_empty
+    expect(baseline.verified_vitality_rate).to eq(1.0)
+    expect(baseline.state.to_sym).to eq(:unproven)
+    expect(baseline.proof_gap).to include("No required check tests the code")
   end
 
   it "treats a contract naming an unknown control as an error, and an error as unproven" do

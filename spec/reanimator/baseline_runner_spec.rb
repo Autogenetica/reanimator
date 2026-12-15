@@ -49,13 +49,45 @@ RSpec.describe Reanimator::BaselineRunner do
 
       expect(report).to include("Verified Vitality Rate: n/a (no required checks)")
       expect(report).not_to include("100%")
-      expect(report).to include("No required check applies").and include("acceptance:")
+      expect(report).to include("No required check tests the code")
+        .and include("The generic profile requires no check")
+        .and include("set required: true on a check you already declare")
+        .and include("acceptance:")
+      expect(baseline_for(files).to_h[:verified_vitality_rate]).to be_nil
+    end
+
+    it "reads Unproven under incubate too, the intent such repositories are given" do
+      incubating = files.merge(".reanimator.yml" => "version: 1\nintent: incubate\nprofile: generic\n")
+
+      expect(baseline_for(incubating).state.to_sym).to eq(:unproven)
+    end
+
+    it "explains itself on the check surface, in repair, and in a portfolio" do
+      root = make_repo(files: files.merge(".reanimator.yml" => "version: 1\nintent: maintain\nprofile: generic\n"))
+      contract = Reanimator::EffectivePolicyResolver.new(Reanimator::Repository.at(root)).resolve
+      gap = "No required check tests the code"
+
+      [false, true].each do |execute|
+        check = Reanimator::Reports::GitHubCheck.new(described_class.new(contract, execute: execute).run).render
+        expect(check).to include("Not proven: #{gap}")
+        expect(check).not_to include("run with execution to confirm")
+        expect(check).not_to include("No maintenance change")
+      end
+
+      run = Reanimator::RepairRun.new(contract).run
+      expect(run.reason).to include("nothing is proven either").and include(gap)
+
+      portfolio = Reanimator::Reports::PortfolioBaseline.new([described_class.new(contract).run]).render
+      expect(portfolio).to include(gap)
     end
 
     it "keeps an intent that never reads Alive where it was" do
       files_preserved = files.merge(".reanimator.yml" => "version: 1\nintent: monitor\nprofile: generic\n")
 
-      expect(baseline_for(files_preserved).state.to_sym).to eq(:sleeping)
+      sleeping = baseline_for(files_preserved)
+      expect(sleeping.state.to_sym).to eq(:sleeping)
+      expect(sleeping.proof_gap).to be_nil
+      expect(Reanimator::Reports::Baseline.new(sleeping).render).not_to include("tests the code")
     end
   end
 

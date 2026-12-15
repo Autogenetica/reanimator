@@ -54,6 +54,11 @@ module Reanimator
 
     def required? = @required
 
+    # Whether this is a security-evidence obligation the posture adds. Such a
+    # check proves a control exists, not that the code works, so it never
+    # earns Alive on its own (ADR-013).
+    def security_control? = evaluator.to_sym == :security_evidence
+
     # Verifier and contract-touching criteria carry elevated risk by policy.
     def elevated? = risk_class == :elevated
 
