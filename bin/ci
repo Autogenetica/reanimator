@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Run the jobs of .github/workflows/main.yml on this machine, in Linux
+# containers, so a pull request can be gated without hosted CI minutes.
+#
+#   bin/ci            every job: Ruby 3.3, Ruby 3.4, self-stewardship, secrets
+#   bin/ci test       the Ruby matrix only
+#   bin/ci steward    self-stewardship only
+#   bin/ci secrets    secret scanning only
+#
+# Each job works on a throwaway copy of the committed tree (HEAD), never on the
+# working directory, so uncommitted edits cannot make a run pass and nothing a
+# job writes lands here. Commit first, then run. Needs Docker.
+set -euo pipefail
+IFS=$'\n\t'
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+RUBIES=("3.3" "3.4")
+STEWARD_RUBY="3.4"
+TRUFFLEHOG="ghcr.io/trufflesecurity/trufflehog:3.99.2"
+
+# The network-namespace specs need unprivileged user namespaces, which
+# Docker's default seccomp and AppArmor profiles deny; main.yml lifts the
+# same restriction on its runner with sysctl.
+NAMESPACES=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined)
+
+# Clone HEAD inside the container: the job sees only what is committed, and
+# keeps origin's URL so drift can recognise the repository.
+prepare='set -e
+git config --global --add safe.directory "*"
+git clone --quiet --no-local /src ~/work
+git -C ~/work remote set-url origin "$(git -C /src remote get-url origin)"
+cd ~/work
+bundle config set --local path /bundle >/dev/null
+bundle install --quiet'
+
+# Hosted runners are not root, and specs that expect a permission error only
+# get one from an unprivileged user, so the job runs as one.
+in_ruby() {
+  local ruby="$1" script="$2"
+  docker run --rm "${NAMESPACES[@]}" \
+    -v "$ROOT:/src:ro" \
+    -v "reanimator-ci-bundle-$ruby:/bundle" \
+    -e PREPARE="$prepare" -e SCRIPT="$script" \
+    "ruby:$ruby" bash -c 'set -e
+useradd --create-home runner
+chown -R runner /bundle
+exec runuser -u runner -- bash -c "$PREPARE
+$SCRIPT"'
+}
+
+# Callers run jobs as `job || ...`, where bash ignores set -e, so a job with
+# more than one step must carry each step's failure itself.
+job_test() {
+  local status=0
+  for ruby in "${RUBIES[@]}"; do
+    echo "== Ruby $ruby"
+    in_ruby "$ruby" "bundle exec rake" || status=1
+  done
+  return "$status"
+}
+
+job_steward() {
+  echo "== Self-stewardship (Ruby $STEWARD_RUBY)"
+  in_ruby "$STEWARD_RUBY" "bundle exec exe/reanimator baseline . --execute --format check
+bundle exec exe/reanimator drift ."
+}
+
+# main.yml scans only a pull request's new commits; here every commit is
+# scanned, as its workflow_dispatch run does. --fail turns a finding into a
+# failed job, which the action does on its own.
+job_secrets() {
+  echo "== Secret scanning"
+  docker run --rm -v "$ROOT:/repo:ro" "$TRUFFLEHOG" \
+    git file:///repo --results=verified,unknown --fail --no-update
+}
+
+if [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
+  echo "bin/ci: uncommitted changes are not part of this run; it checks HEAD." >&2
+fi
+
+jobs=("$@")
+[ ${#jobs[@]} -gt 0 ] || jobs=(test steward secrets)
+
+failed=()
+for job in "${jobs[@]}"; do
+  case "$job" in
+    test | steward | secrets) "job_$job" || failed+=("$job") ;;
+    *) echo "bin/ci: unknown job '$job' (test, steward, secrets)" >&2; exit 64 ;;
+  esac
+done
+
+if [ ${#failed[@]} -gt 0 ]; then
+  echo "bin/ci: FAILED: $(printf '%s ' "${failed[@]}")" >&2
+  exit 1
+fi
+echo "bin/ci: all jobs passed: $(printf '%s ' "${jobs[@]}")"
