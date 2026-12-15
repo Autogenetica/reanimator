@@ -34,8 +34,14 @@ NAMESPACES=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined
 build_tree() {
   TREE="$(mktemp -d "${TMPDIR:-/tmp}/reanimator-ci.XXXXXX")"
   trap 'rm -rf "$TREE"' EXIT
+  # Docker's PID 1 ignores SIGINT, so without this Ctrl-C would end one
+  # container and bash would start the next job.
+  trap 'echo "bin/ci: interrupted" >&2; exit 130' INT TERM
 
-  git -C "$ROOT" fetch --quiet origin main
+  if ! git -C "$ROOT" fetch --quiet origin main; then
+    echo "bin/ci: could not fetch origin/main, so there is nothing to test the merge against." >&2
+    exit 1
+  fi
   git clone --quiet --no-local "$ROOT" "$TREE/repo"
   git -C "$TREE/repo" checkout --quiet --detach "$(git -C "$ROOT" rev-parse HEAD)"
   git -C "$TREE/repo" fetch --quiet "$ROOT" "refs/remotes/origin/main:refs/ci/main"
@@ -69,7 +75,7 @@ bundle install --quiet'
 # get one from an unprivileged user, so the job runs as one.
 in_ruby() {
   local ruby="$1" script="$2"
-  docker run --rm --pull always --quiet "${NAMESPACES[@]}" \
+  docker run --rm --init --pull always --quiet "${NAMESPACES[@]}" \
     -v "$TREE/repo:/src:ro" \
     -v "reanimator-ci-bundle-$ruby:/bundle" \
     -e PREPARE="$prepare" -e SCRIPT="$script" \
@@ -102,7 +108,7 @@ bundle exec exe/reanimator drift ."
 # finding into a failed job, which the action does on its own.
 job_secrets() {
   echo "== Secret scanning"
-  docker run --rm -v "$TREE/repo:/repo:ro" "$TRUFFLEHOG" \
+  docker run --rm --init -v "$TREE/repo:/repo:ro" "$TRUFFLEHOG" \
     git file:///repo --branch HEAD --results=verified,unknown --fail --no-update
 }
 
@@ -115,8 +121,8 @@ for job in "${jobs[@]}"; do
   esac
 done
 
-if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]; then
-  echo "bin/ci: uncommitted changes are not part of this run; it checks HEAD." >&2
+if [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
+  echo "bin/ci: uncommitted or untracked files are not part of this run; it checks HEAD." >&2
 fi
 build_tree
 echo "bin/ci: testing $SUBJECT"
