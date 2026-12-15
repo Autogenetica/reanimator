@@ -8,6 +8,10 @@ module Reanimator
   # policy version it was measured against so later runs can detect genuine
   # improvement or regression rather than noise.
   class Baseline
+    # The intents that can read Alive, and so the only ones told what keeps
+    # them from it (ADR-013).
+    ALIVE_INTENTS = %i[maintain incubate].freeze
+
     attr_reader :contract, :results, :state, :generated_at, :executed, :egress
 
     # @param egress [EgressControl::Decision, nil] how execution was held to the
@@ -122,13 +126,16 @@ module Reanimator
     # waiting on evidence: nothing in it proves the code works (ADR-013).
     # Every surface that explains the state uses this one sentence; nil when
     # the state needs no such explanation.
+    #
+    # A contract with no check that runs the code is told so even while other
+    # findings are open - a shallow clone's history, a missing README - or
+    # fixing those would only reveal, a run later, that it can never be Alive.
     def proof_gap
-      return unless state.to_sym == :unproven && unresolved_required.empty?
+      return unless ALIVE_INTENTS.include?(contract.intent.to_sym)
 
-      code_checks = results.select(&:tests_the_code?)
-      if code_checks.empty?
+      if no_code_check?
         "No required check runs the code, so nothing here proves the repository works."
-      else
+      elsif state.to_sym == :unproven && unresolved_required.empty?
         # Nothing is unresolved and none verified, so every one is waived.
         "Every required check of the code is waived, and accepted risk is not evidence."
       end

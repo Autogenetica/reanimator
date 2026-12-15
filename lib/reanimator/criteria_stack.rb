@@ -51,7 +51,7 @@ module Reanimator
         id: criterion.id, claim: criterion.claim, evaluator: criterion.evaluator,
         run: run, target: criterion.target, required: criterion.required,
         scope: criterion.scope, freshness: criterion.freshness, owner: criterion.owner,
-        risk_class: criterion.risk_class,
+        risk_class: criterion.risk_class, runs_code: criterion.runs_code?,
         provenance: discovery.command_fact(criterion.id)&.provenance
       )
     end

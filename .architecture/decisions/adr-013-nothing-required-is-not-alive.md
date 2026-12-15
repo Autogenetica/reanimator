@@ -42,6 +42,14 @@ an evaluator added later earns nothing until someone decides it runs the
 code. `http_smoke` is on it because it would, but today it cannot verify
 anything: Reanimator does not start services, so it reports unavailable.
 
+Not every command runs the code either. `bundle check` runs Bundler and
+`gem build` runs RubyGems; a gem whose suite is waived would otherwise read
+Alive on those two. The profiles mark such commands `runs_code: false` - the
+`ruby-gem` profile's `dependencies` and `build`, and `constrained-hardware`'s
+`package-build` - so they still block when they fail but cannot earn Alive.
+A command the owner declares counts: Reanimator cannot tell what an arbitrary
+command runs, and the owner answers for the contract.
+
 - Only these two intents can reach Alive, so only they change. `monitor`,
   `preserve`, `upstream` and `ignore` still read Sleeping, which reports the
   owner's choice, not evidence. `retire` is untouched.
@@ -49,10 +57,9 @@ anything: Reanimator does not start services, so it reports unavailable.
   cannot stand in for proof: a contract whose checks of the code are all
   waived reads Unproven, and one with a waived check beside a verified one
   reads Alive as before.
-- The rule is about the evaluator, not who declared the check. An inspection
-  the owner declares required still blocks when it fails, and still counts in
-  the rate, but cannot earn Alive. This is the same reason the profile's own
-  inspections cannot.
+- An inspection is never proof, whoever declared it. It still blocks when it
+  fails, and still counts in the rate, but cannot earn Alive. This is the
+  same reason the profile's own inspections cannot.
 - `Baseline#verified_vitality_rate` is `nil` when no required check is left to
   rate. JSON prints `null`, and the text report prints `n/a (no required
   checks)`, or `n/a (no required check left to verify, …)` when every required
@@ -61,7 +68,10 @@ anything: Reanimator does not start services, so it reports unavailable.
   (`100% (3/3 required; none runs the code)`), so a full score of upkeep is
   not read as proof.
 - `Baseline#proof_gap` gives the one sentence that explains this Unproven, and
-  every surface that explains a state prints it: the baseline report, the
+  every surface that explains a state prints it. When no required check runs
+  the code at all, it is given even while other findings are open, such as a
+  shallow clone's history; otherwise fixing those would only show, a run
+  later, that the contract can never be Alive. The surfaces: the baseline report, the
   GitHub check and Actions summary, `repair`'s no-op reason, and the
   portfolio's gap list. When no check of the code exists, the baseline report
   also names the profile and shows how to declare one, or to mark an existing
@@ -92,6 +102,11 @@ anything: Reanimator does not start services, so it reports unavailable.
   This was the second version. Review showed `rails-legacy` under `maintain`
   reading Alive from a README and the git log, so the rule moved from a
   denylist of one evaluator to an allowlist of the ones that run the code.
+- **Count every command.** The third version. Review showed a `ruby-gem`
+  with its test suite waived reading Alive on `bundle check` and `gem build`,
+  so the profiles now mark the commands that only resolve or package the code.
+  Documenting the case instead was turned down: it would leave this ADR's
+  headline false.
 - **Let an owner-declared inspection count.** Simpler to explain, but an
   owner declaring their README required is still a README. It would also make
   the same check prove the code when declared and not when a profile adds it.

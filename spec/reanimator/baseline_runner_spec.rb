@@ -134,6 +134,28 @@ RSpec.describe Reanimator::BaselineRunner do
       expect(baseline.state.to_sym).to eq(:unproven)
     end
 
+    it "tells a contract that runs nothing so, even while other findings are open (rails-legacy, shallow)" do
+      legacy = {"README.md" => "# app", ".reanimator.yml" => "version: 1\nintent: maintain\nprofile: rails-legacy\n"}
+      _full, shallow = make_shallow_clone(files: legacy, commits: 3)
+      contract = Reanimator::EffectivePolicyResolver.new(Reanimator::Repository.at(shallow)).resolve
+      baseline = described_class.new(contract).run
+
+      expect(baseline.result_for(:"source-readable").status).to eq(:missing_evidence)
+      expect(Reanimator::Reports::Baseline.new(baseline).render)
+        .to include("No required check runs the code")
+        .and include("The rails-legacy profile requires no check that runs the code")
+    end
+
+    it "does not say nothing runs the code where checks that run it were only planned" do
+      gem = baseline_for({"Gemfile" => "gemspec\n", "widget.gemspec" => "x"})
+      report = Reanimator::Reports::Baseline.new(gem).render
+
+      expect(gem.state.to_sym).to eq(:unproven)
+      expect(gem.proof_gap).to be_nil
+      expect(report).not_to include("none runs the code")
+      expect(report).not_to include("No required check runs the code")
+    end
+
     it "is earned by a declared command that runs and passes" do
       ran = files.merge(".reanimator.yml" => <<~YAML)
         version: 1

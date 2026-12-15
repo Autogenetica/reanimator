@@ -35,7 +35,7 @@ module Reanimator
     attr_reader :provenance
 
     def initialize(id:, claim:, evaluator:, run: nil, target: nil, required: true,
-      scope: {}, freshness: nil, owner: "repository", risk_class: :normal, provenance: nil)
+      scope: {}, freshness: nil, owner: "repository", risk_class: :normal, provenance: nil, runs_code: true)
       @id = id.to_sym
       @claim = claim
       @evaluator = evaluator.to_sym
@@ -46,6 +46,7 @@ module Reanimator
       @freshness = freshness
       @owner = owner
       @risk_class = risk_class.to_sym
+      @runs_code = runs_code
       unless RISK_CLASSES.include?(@risk_class)
         raise UnknownError, "Unknown risk class #{risk_class.inspect}. Known: #{RISK_CLASSES.join(", ")}."
       end
@@ -61,9 +62,15 @@ module Reanimator
     # nothing until someone decides it exercises the code (ADR-013).
     EXERCISING_EVALUATORS = %i[command http_smoke].freeze
 
-    # Whether this check runs the code, and so can earn Alive (ADR-013),
-    # whoever declared it.
-    def exercises_the_code? = EXERCISING_EVALUATORS.include?(evaluator.to_sym)
+    # Whether this check runs the code, and so can earn Alive (ADR-013): its
+    # evaluator runs something, and what it runs is the code. A profile marks
+    # the commands that only resolve or package it - `bundle check`, `gem
+    # build` - with runs_code: false. A command the owner declares counts.
+    def exercises_the_code? = @runs_code && EXERCISING_EVALUATORS.include?(evaluator.to_sym)
+
+    # False for a command that resolves or packages the code without running
+    # it. Set by profiles only; not part of the contract's serialized form.
+    def runs_code? = @runs_code
 
     # Verifier and contract-touching criteria carry elevated risk by policy.
     def elevated? = risk_class == :elevated

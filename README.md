@@ -418,7 +418,8 @@ waivers:
 ```
 
 The baseline then reports `boot` under "Accepted risk (waived)" instead of as a
-blocker, and the repository can be **Alive** with the risk shown separately. An
+blocker, and the repository can be **Alive** with the risk shown separately, as
+long as another required check that runs the code still passes (ADR-013). An
 expired waiver stops applying and the obligation is blocking again.
 
 ### Resolved autonomy — `permissions`

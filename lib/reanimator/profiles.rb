@@ -29,10 +29,10 @@ module Reanimator
     end
 
     # Convenience for building a criterion with profile-friendly defaults.
-    def criterion(id, claim, evaluator:, run: nil, target: nil, required: true, risk_class: :normal)
+    def criterion(id, claim, evaluator:, run: nil, target: nil, required: true, risk_class: :normal, runs_code: true)
       AcceptanceCriterion.new(
         id: id, claim: claim, evaluator: evaluator, run: run, target: target,
-        required: required, owner: "profile", risk_class: risk_class
+        required: required, owner: "profile", risk_class: risk_class, runs_code: runs_code
       )
     end
 
@@ -50,10 +50,12 @@ module Reanimator
           id: :"ruby-gem",
           summary: "A published Ruby gem: resolves, tests, lints, and builds.",
           criteria: [
-            criterion(:dependencies, "Dependencies resolve.", evaluator: :command, run: "bundle check"),
+            # Resolving and packaging run Bundler and RubyGems, not the gem:
+            # neither can earn Alive alone (ADR-013).
+            criterion(:dependencies, "Dependencies resolve.", evaluator: :command, run: "bundle check", runs_code: false),
             criterion(:tests, "Test suite passes.", evaluator: :command, run: "bundle exec rake spec"),
             criterion(:lint, "Lint passes.", evaluator: :command, run: "bundle exec standardrb", required: false),
-            criterion(:build, "Gem builds.", evaluator: :command, run: "gem build *.gemspec"),
+            criterion(:build, "Gem builds.", evaluator: :command, run: "gem build *.gemspec", runs_code: false),
             criterion(:support_matrix, "Declared Ruby versions are exercised.", evaluator: :support_matrix, required: false)
           ]
         ),
@@ -101,7 +103,7 @@ module Reanimator
           summary: "A hardware- or credential-dependent project verified within declared boundaries.",
           criteria: [
             criterion(:"unit-tests", "Unit tests pass on hosted runners.", evaluator: :command, run: "bundle exec rake test"),
-            criterion(:"package-build", "Package builds.", evaluator: :command, run: "gem build *.gemspec")
+            criterion(:"package-build", "Package builds.", evaluator: :command, run: "gem build *.gemspec", runs_code: false)
           ]
         )
       }
