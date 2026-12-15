@@ -41,8 +41,6 @@ module Reanimator
     private
 
     def decide
-      metadata = repository.metadata
-
       if repository.fork? || discovery&.fact?(:fork_of)
         [:fork_observation, :high, "The repository is a fork; defaulting to upstream observation."]
       elsif hardware?
@@ -63,6 +61,8 @@ module Reanimator
       end
     end
 
+    def metadata = repository.metadata
+
     def hardware?
       body = repository.read("Gemfile").to_s + repository.read("Gemfile.lock").to_s
       HARDWARE_MARKERS.any? { |marker| body.include?(marker) } ||
@@ -70,20 +70,20 @@ module Reanimator
     end
 
     def readme_only?
-      repository.metadata.primary_language.nil? &&
+      metadata.primary_language.nil? &&
         !repository.any?("*.gemspec") &&
         !repository.exist?("package.json") &&
         repository.any?("README*")
     end
 
     def stale?
-      days = repository.metadata.days_since_activity
+      days = metadata.days_since_activity
       days && days > STALE_DAYS
     end
 
     def experiment?
-      days = repository.metadata.days_since_activity
-      count = repository.metadata.commit_count
+      days = metadata.days_since_activity
+      count = metadata.commit_count
       return false unless days && count
 
       days <= RECENT_DAYS && count < EXPERIMENT_COMMITS
