@@ -144,7 +144,36 @@ RSpec.describe Reanimator::Discovery do
       expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 10
     end
 
-    it "still counts exe/ without asking, and offers it first" do
+    # Round 2 of review on #29: the strings a gemspec removes were read as
+    # names, so bin/console became the boot check.
+    it "takes the scripts a gemspec leaves out as left out" do
+      files = {"bin/console" => "x", "bin/setup" => "x", "bin/mytool" => "x"}
+      [
+        "s.executables = s.files.grep(%r{\\Abin/}).map { |f| File.basename(f) } - %w[console setup]\n",
+        "s.executables = Dir['bin/*'].map { |f| File.basename(f) }.reject { |f| %w[console setup].include?(f) }\n"
+      ].each do |gemspec|
+        result = shipped(gemspec, files)
+        expect(result.value(:executables)).to eq(%w[bin/mytool]), gemspec
+        expect(result.discovered_commands).not_to have_key(:executable), gemspec
+      end
+
+      # The "\n" a list is split on is no executable either.
+      split = make_repository(files: {"widget.gemspec" => "s.executables = `git ls-files -- bin/*`.split(\"\\n\")\n"})
+      expect(Reanimator::ShippedExecutables.declaration(split)).to include(names: [], from_bin: true)
+    end
+
+    it "reads names written as a sum or a frozen list" do
+      result = shipped("s.executables = %w[widget] + ['widgetctl'].freeze\n",
+        "bin/widget" => "x", "bin/widgetctl" => "x", "bin/test" => "x")
+      expect(result.value(:executables)).to eq(%w[bin/widget bin/widgetctl])
+    end
+
+    it "takes ./bin as bin" do
+      result = shipped("s.bindir = './bin/'\ns.executables = ['widget']\n", "bin/widget" => "x")
+      expect(result.value(:executables)).to eq(%w[bin/widget])
+    end
+
+    it "still counts exe/ without asking, and boots it ahead of a bin/ copy" do
       result = shipped(%(s.executables = ["widget"]\n), "exe/widget" => "x", "bin/widget" => "x")
       expect(result.value(:executables)).to eq(%w[exe/widget bin/widget])
       expect(result.discovered_commands[:executable]).to eq("ruby -Ilib exe/widget --help")

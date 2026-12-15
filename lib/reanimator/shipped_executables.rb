@@ -30,8 +30,7 @@ module Reanimator
     # @param repository [Repository]
     # @return [Array<String>] repository-relative paths, exe/ first, each
     #   group in name order
-    def call(repository)
-      declaration = declaration(repository)
+    def call(repository, declaration = declaration(repository))
       files(repository, "exe/*") + files(repository, "bin/*").select { |path| shipped?(path, declaration) }
     end
 
@@ -42,7 +41,7 @@ module Reanimator
     def bootable(repository)
       declaration = declaration(repository)
       gems = gem_names(repository)
-      candidates = call(repository).select do |path|
+      candidates = call(repository, declaration).select do |path|
         name = File.basename(path)
         path.start_with?("exe/") || declaration[:names].include?(name) || gems.include?(name)
       end
@@ -76,7 +75,7 @@ module Reanimator
       {
         names: readings.flat_map { |r| r[:names] }.uniq,
         from_bin: readings.any? { |r| r[:from_bin] },
-        bin: bindirs.empty? || bindirs.any? { |dir| dir.nil? || dir.delete_suffix("/") == "bin" }
+        bin: bindirs.empty? || bindirs.any? { |dir| dir.nil? || dir.delete_prefix("./").delete_suffix("/") == "bin" }
       }
     end
 
@@ -119,22 +118,33 @@ module Reanimator
 
     def values(call) = call.arguments&.arguments || []
 
-    def executables?(node) = node.is_a?(Prism::CallNode) && node.name == :executables && !node.arguments
+    def executables?(node) = node.is_a?(Prism::CallNode) && node.name == :executables
 
-    # The names written as literals in an executables value, and whether a
-    # string, command or pattern in it reaches into bin/.
+    # What an executables value contributes: whether a string, command or
+    # pattern anywhere in it reaches into bin/, and the names it writes as
+    # literals at its top.
     def read_value(value, reading)
-      ChildProcess.nodes(value).each do |node|
-        text = case node
-        when Prism::StringNode, Prism::XStringNode, Prism::RegularExpressionNode then node.unescaped
+      reading[:from_bin] ||= ChildProcess.nodes(value).any? do |node|
+        case node
+        when Prism::StringNode, Prism::XStringNode, Prism::RegularExpressionNode then node.unescaped.include?("bin/")
         end
-        next unless text
+      end
+      reading[:names].concat(names(value))
+    end
 
-        if text.include?("bin/")
-          reading[:from_bin] = true
-        elsif node.is_a?(Prism::StringNode) # a pattern or a command names no file
-          reading[:names] << text
+    # The names a value is made of: a string, an array's strings, or the parts
+    # of a sum. Never strings inside a call or a block - in `... - %w[console
+    # setup]` or `.reject { ... %w[console] }` they are what is left out.
+    def names(node)
+      case node
+      when Prism::StringNode then [node.unescaped]
+      when Prism::ArrayNode then node.elements.flat_map { |element| names(element) }
+      when Prism::CallNode
+        if node.name == :+ then names(node.receiver) + values(node).flat_map { |part| names(part) }
+        elsif node.name == :freeze && !node.arguments then names(node.receiver)
+        else []
         end
+      else []
       end
     end
   end
