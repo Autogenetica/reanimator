@@ -54,13 +54,13 @@ module Reanimator
       end
 
       # A rate over no required checks is not 100%: there was nothing to
-      # verify. The baseline keeps 1.0 for its own arithmetic; the report
-      # does not print it as a score.
+      # verify, and the baseline says so by having no rate (ADR-013).
       def rate_of(rated)
         return "n/a (no required checks" if @baseline.nothing_required?
-        return "n/a (no required check left to verify" if rated.empty?
+        rate = @baseline.verified_vitality_rate
+        return "n/a (no required check left to verify" unless rate
 
-        rate = (@baseline.verified_vitality_rate * 100).round
+        rate = (rate * 100).round
         "#{rate}% (#{rated.count(&:verified?)}/#{rated.size} required"
       end
 
