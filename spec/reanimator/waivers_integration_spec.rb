@@ -36,6 +36,10 @@ RSpec.describe "waivers in a baseline" do
     expect(baseline.unresolved_required).to be_empty
     expect(baseline.accepted_risks.map { |r| r.criterion.id }).to eq([:must])
     expect(baseline.verified_vitality_rate).to eq(1.0)
+    # The waived check is still required, so the report must not claim there
+    # were none, nor score what nobody verified.
+    expect(Reanimator::Reports::Baseline.new(baseline).render)
+      .to include("Verified Vitality Rate: n/a (no required check left to verify, 1 accepted risk)")
   end
 
   it "fails closed when the waiver has expired" do

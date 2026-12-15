@@ -19,10 +19,10 @@ module Reanimator
       unproven = required.select(&:unproven?)
       intent = contract.intent.to_sym
 
-      RepositoryState.fetch(state_key(intent, failed, unproven))
+      RepositoryState.fetch(state_key(intent, failed, unproven, required.empty?))
     end
 
-    def state_key(intent, failed, unproven)
+    def state_key(intent, failed, unproven, nothing_required)
       return :retired if intent == :retire
 
       if failed.any?
@@ -30,14 +30,18 @@ module Reanimator
       elsif unproven.any?
         (intent == :upstream) ? :sleeping : :unproven
       else
-        proven_state(intent)
+        proven_state(intent, nothing_required)
       end
     end
 
-    # State for a repository whose required criteria are all verified.
-    def proven_state(intent)
+    # State for a repository whose required criteria are all verified. Alive
+    # has to be earned, and a contract that requires nothing has earned
+    # nothing: every one of its zero checks passing proves no claim. The
+    # Sleeping intents are untouched, because Sleeping reports what the owner
+    # chose rather than evidence that the code works.
+    def proven_state(intent, nothing_required)
       case intent
-      when :maintain, :incubate then :alive
+      when :maintain, :incubate then nothing_required ? :unproven : :alive
       else :sleeping # monitor, preserve, upstream, ignore
       end
     end

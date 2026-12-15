@@ -15,6 +15,7 @@ module Reanimator
         [
           header,
           criteria_section,
+          nothing_required_section,
           accepted_risk_section,
           notes_section,
           "NO SOURCE CHANGES WERE MADE"
@@ -38,8 +39,7 @@ module Reanimator
         # fraction and the percentage cannot drift apart.
         rated = @baseline.rated_required
         accepted = @baseline.accepted_risks.size
-        rate = (@baseline.verified_vitality_rate * 100).round
-        vvr = "Verified Vitality Rate: #{rate}% (#{rated.count(&:verified?)}/#{rated.size} required"
+        vvr = "Verified Vitality Rate: #{rate_of(rated)}"
         vvr += ", #{accepted} accepted risk" if accepted.positive?
         vvr += ")"
         [
@@ -51,6 +51,17 @@ module Reanimator
           "Contract: #{@baseline.policy_version}",
           vvr
         ].join("\n")
+      end
+
+      # A rate over no required checks is not 100%: there was nothing to
+      # verify. The baseline keeps 1.0 for its own arithmetic; the report
+      # does not print it as a score.
+      def rate_of(rated)
+        return "n/a (no required checks" if nothing_required?
+        return "n/a (no required check left to verify" if rated.empty?
+
+        rate = (@baseline.verified_vitality_rate * 100).round
+        "#{rate}% (#{rated.count(&:verified?)}/#{rated.size} required"
       end
 
       # States what actually happened, including the network rule: an executed
@@ -74,6 +85,25 @@ module Reanimator
           "  #{Reports.glyph(result.status)}#{mark} #{result.criterion.id}: #{result.criterion.claim}#{detail}#{timing}"
         end
         (["Criteria (* = required):"] + lines).join("\n")
+      end
+
+      def nothing_required? = @baseline.results.none?(&:required?)
+
+      # Unproven alone would leave the reader guessing what is missing, so
+      # say why nothing was proven and the one way to change that.
+      def nothing_required_section
+        return unless nothing_required?
+
+        <<~TEXT.chomp
+          No required check applies, so nothing above proves this repository works.
+          Reanimator infers required checks for Ruby gems, Ruby CLIs and Rails apps.
+          For anything else, declare one in .reanimator.yml:
+            acceptance:
+              checks:
+                - id: tests
+                  run: "<your test command>"
+                  required: true
+        TEXT
       end
 
       def notes_section

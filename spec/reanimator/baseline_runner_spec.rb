@@ -29,6 +29,36 @@ RSpec.describe Reanimator::BaselineRunner do
     end
   end
 
+  # Found running against psf/requests: the generic profile requires nothing,
+  # so a repository it cannot speak for read "ALIVE — 100% (0/0 required)".
+  # Having nothing to prove is not proof.
+  describe "a repository nothing is required of" do
+    let(:files) { {"README.md" => "# x", "LICENSE" => "MIT", "setup.py" => ""} }
+
+    it "is Unproven, not Alive, though its README and licence are found" do
+      baseline = baseline_for(files)
+
+      expect(baseline.result_for(:documented)).to be_verified
+      expect(baseline.result_for(:licensed)).to be_verified
+      expect(baseline.results.none?(&:required?)).to be(true)
+      expect(baseline.state.to_sym).to eq(:unproven)
+    end
+
+    it "says no rate applies, and how to give it something to prove" do
+      report = Reanimator::Reports::Baseline.new(baseline_for(files)).render
+
+      expect(report).to include("Verified Vitality Rate: n/a (no required checks)")
+      expect(report).not_to include("100%")
+      expect(report).to include("No required check applies").and include("acceptance:")
+    end
+
+    it "keeps an intent that never reads Alive where it was" do
+      files_preserved = files.merge(".reanimator.yml" => "version: 1\nintent: monitor\nprofile: generic\n")
+
+      expect(baseline_for(files_preserved).state.to_sym).to eq(:sleeping)
+    end
+  end
+
   describe "a preserved artifact" do
     it "is Sleeping once integrity and documentation are proven, without executing anything" do
       root = make_repo(files: {

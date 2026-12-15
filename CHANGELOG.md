@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **A contract that requires nothing is no longer Alive** (ADR-013). A
+  `maintain` or `incubate` repository with no required check, such as one in a
+  language Reanimator does not infer checks for yet, read `ALIVE` with a
+  `100% (0/0 required)` rate. It now reads `UNPROVEN`, prints the rate as
+  `n/a (no required checks)`, and shows how to declare a required check in
+  `.reanimator.yml`. The exit status stays 0. Sleeping intents are unchanged.
+
 ## [0.2.0] - 2026-11-02
 
 ### Added

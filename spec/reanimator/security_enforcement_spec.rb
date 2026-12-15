@@ -33,7 +33,18 @@ RSpec.describe "security posture enforcement" do
   end
 
   it "reports the same gaps under balanced without blocking, because the posture is the knob" do
-    baseline = baseline_for({"README.md" => "# widget", ".reanimator.yml" => declaring(:balanced)})
+    # One proven required check, so Alive is earned and only the posture's
+    # demands can stand in its way: a contract requiring nothing reads
+    # Unproven whatever the posture.
+    readme_required = <<~YAML.gsub(/^/, "  ").lstrip
+      acceptance:
+        checks:
+          - id: readme
+            evaluator: documentation_check
+            target: README
+            required: true
+    YAML
+    baseline = baseline_for({"README.md" => "# widget", ".reanimator.yml" => declaring(:balanced, readme_required)})
 
     expect(baseline.state.to_sym).to eq(:alive)
     expect(baseline.unresolved_required).to be_empty
