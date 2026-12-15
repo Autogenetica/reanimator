@@ -41,8 +41,6 @@ module Reanimator
     private
 
     def decide
-      metadata = repository.metadata
-
       if repository.fork? || discovery&.fact?(:fork_of)
         [:fork_observation, :high, "The repository is a fork; defaulting to upstream observation."]
       elsif hardware?
@@ -55,9 +53,21 @@ module Reanimator
         [:old_unarchived, :medium, "No activity for over a year; intent is ambiguous rather than clearly maintained."]
       elsif experiment?
         [:recent_experiment, :medium, "Recent, low-commit repository; likely still an experiment."]
+      elsif shallow_and_short?
+        [:active_original, :medium, "Active repository with recognizable structure; its history is shallow, " \
+          "so its age in commits is unknown. Fetch full history (fetch-depth: 0) to classify it fully."]
       else
         [:active_original, :high, "Active original repository with recognizable structure."]
       end
+    end
+
+    def metadata = repository.metadata
+
+    # A shallow clone holding fewer commits than an experiment may have could
+    # be either; one holding more has proven it is not one, since the commits
+    # it fetched are a lower bound on the history.
+    def shallow_and_short?
+      metadata.shallow? && metadata.commits_fetched.to_i < EXPERIMENT_COMMITS
     end
 
     def hardware?
@@ -67,20 +77,20 @@ module Reanimator
     end
 
     def readme_only?
-      repository.metadata.primary_language.nil? &&
+      metadata.primary_language.nil? &&
         !repository.any?("*.gemspec") &&
         !repository.exist?("package.json") &&
         repository.any?("README*")
     end
 
     def stale?
-      days = repository.metadata.days_since_activity
+      days = metadata.days_since_activity
       days && days > STALE_DAYS
     end
 
     def experiment?
-      days = repository.metadata.days_since_activity
-      count = repository.metadata.commit_count
+      days = metadata.days_since_activity
+      count = metadata.commit_count
       return false unless days && count
 
       days <= RECENT_DAYS && count < EXPERIMENT_COMMITS
