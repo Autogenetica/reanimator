@@ -42,6 +42,61 @@ RSpec.describe Reanimator::Discovery do
     end
   end
 
+  # Each case is a layout found in a real gem: bin/ holds test runners,
+  # Rails binstubs and placeholders as often as it holds a CLI, and only the
+  # gemspec says which.
+  describe "what a gem ships from bin/" do
+    def shipped(gemspec, files)
+      root = make_repo(files: {"widget.gemspec" => gemspec}.merge(files))
+      files.each_key { |path| File.chmod(0o755, File.join(root, path)) }
+      Reanimator::Discovery.new(Reanimator::Repository.at(root)).run
+    end
+
+    it "leaves out a test runner the gemspec never declares (heartcombo/devise)" do
+      result = shipped("Gem::Specification.new { |s| s.name = 'widget' }\n", "bin/test" => "#!/bin/sh\n")
+      expect(result.fact?(:executables)).to be(false)
+      expect(result.suggested_profile).to eq(:"ruby-gem")
+      expect(result.discovered_commands).not_to have_key(:executable)
+    end
+
+    it "leaves out a Rails binstub and a placeholder (rails/solid_queue, dry-rb/dry-types)" do
+      result = shipped("s.bindir = 'exe'\ns.executables = Dir['exe/*'].map { |f| File.basename(f) }\n",
+        "bin/rails" => "#!/usr/bin/env ruby\n", "bin/.gitkeep" => "")
+      expect(result.fact?(:executables)).to be(false)
+    end
+
+    it "takes the executables the gemspec names, and only those (faker, sidekiq)" do
+      result = shipped(%(s.executables = ["widget", "widgetmon"]\n),
+        "bin/widget" => "x", "bin/widgetmon" => "x", "bin/widgetload" => "x", "bin/lint-herb" => "x", "bin/mon" => "x", "bin/wid" => "x")
+      expect(result.value(:executables)).to eq(%w[bin/widget bin/widgetmon])
+      expect(result.suggested_profile).to eq(:"ruby-cli")
+      expect(result.discovered_commands[:executable]).to eq("ruby -Ilib bin/widget --help")
+    end
+
+    it "reads a %w list spread over several lines (basecamp/kamal)" do
+      result = shipped("s.executables = %w[\n  widget\n  widgetctl\n]\n",
+        "bin/widget" => "x", "bin/widgetctl" => "x", "bin/release" => "x")
+      expect(result.value(:executables)).to eq(%w[bin/widget bin/widgetctl])
+    end
+
+    it "takes all of bin/ but bundler's own scripts when the list is built from it (jnunemaker/httparty)" do
+      result = shipped("s.executables = `git ls-files -- bin/*`.split(\"\\n\").map { |f| File.basename(f) }\n",
+        "bin/widget" => "x", "bin/setup" => "x", "bin/console" => "x")
+      expect(result.value(:executables)).to eq(%w[bin/widget])
+    end
+
+    it "offers the executable named after the gem to prove it boots (sidekiq's kiq sorts first)" do
+      result = shipped(%(s.executables = ["widget", "aaa"]\n), "bin/widget" => "x", "bin/aaa" => "x")
+      expect(result.discovered_commands[:executable]).to eq("ruby -Ilib bin/widget --help")
+    end
+
+    it "still counts exe/ without asking, and offers it first" do
+      result = shipped(%(s.executables = ["widget"]\n), "exe/widget" => "x", "bin/widget" => "x")
+      expect(result.value(:executables)).to eq(%w[exe/widget bin/widget])
+      expect(result.discovered_commands[:executable]).to eq("ruby -Ilib exe/widget --help")
+    end
+  end
+
   describe "a gem's shipped executable" do
     # Checkouts carry the executable bit; fixtures have to set it.
     def discover_gem(files, executable: [])

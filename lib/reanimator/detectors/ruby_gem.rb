@@ -28,13 +28,7 @@ module Reanimator
 
       private
 
-      # Executables shipped in exe/ or bin/ (excluding the developer scripts
-      # bundler generates - setup and console are not product surface).
-      def executables
-        (repository.glob("exe/*") + repository.glob("bin/*"))
-          .reject { |p| %w[bin/setup bin/console].include?(p) }
-          .select { |p| File.file?(repository.absolute(p)) }
-      end
+      def executables = ShippedExecutables.call(repository)
     end
   end
 end
