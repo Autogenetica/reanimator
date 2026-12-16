@@ -6,6 +6,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A malformed waiver or declared check in `.reanimator.yml` is a contract
+  error, not a crash.** A waiver written with `criterion:` or `check:` instead
+  of `target:` crashed every command with `undefined method 'to_sym' for nil`,
+  and a check whose `evaluator:` was a number or a list crashed the same way.
+  Both now stop with one line naming the field and what was expected (for
+  example `Waiver 2 has no target; name the acceptance criterion it waives
+  with \`target:\`. It says \`criterion: boot\`; rename that key to
+  \`target:\`.`) and exit 1, as an unknown intent does. The same holds for
+  siblings that crashed with a `TypeError` or `NoMethodError`: waivers or
+  checks that are not a list of mappings, `acceptance:` that is not a mapping,
+  a waiver target or check id that is not a name, a list for `run:` (which
+  crashed only under `--execute`) or for a waiver's `expires:`, and a number
+  for `risk_class:`. A check whose `required:` is blank or not `true`/`false`
+  is now refused too: a blank was read as optional, so an honest slip quietly
+  stopped a check from blocking.
+
 ## [0.3.0] - 2026-12-16
 
 ### Changed

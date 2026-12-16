@@ -65,4 +65,89 @@ RSpec.describe Reanimator::ContractFile do
     expect(waiver[:reason]).to match(/hardware/)
     expect(waiver[:expires]).to be_a(Date)
   end
+  describe "a malformed waiver or check" do
+    def load_contract(yaml)
+      described_class.load(make_repo(files: {".reanimator.yml" => "version: 1\nintent: maintain\n#{yaml}"}))
+    end
+
+    def rejects(yaml, message)
+      expect { load_contract(yaml) }.to raise_error(Reanimator::ContractError, message)
+    end
+
+    it "names the key a waiver used instead of target" do
+      rejects(<<~YAML, /Waiver 2 has no target; name the acceptance criterion it waives with `target:`.*`criterion: boot`/)
+        waivers:
+          - target: tests
+            reason: fine
+          - criterion: boot
+            reason: hardware unavailable
+      YAML
+      rejects(<<~YAML, /Waiver 1 has no target.*`check: boot`/)
+        waivers:
+          - check: boot
+            reason: hardware unavailable
+      YAML
+    end
+
+    it "refuses a waiver whose target is not a criterion name" do
+      rejects("waivers:\n  - target: 5\n    reason: x\n", /Waiver 1 has target 5/)
+      rejects("waivers:\n  - target: \"\"\n    reason: x\n", /Waiver 1 has no target/)
+    end
+
+    it "refuses waivers that are not a list of mappings" do
+      rejects("waivers:\n  - boot\n", /Waiver 1 must be a mapping/)
+      rejects("waivers:\n  target: boot\n  reason: x\n", /waivers must be a list/)
+    end
+
+    it "refuses a waiver whose expiry is not a single date" do
+      rejects("waivers:\n  - target: tests\n    reason: x\n    expires: [2020-01-01, 2999-01-01]\n", /Waiver 1 has a list for expires; give a single date/)
+    end
+
+    it "refuses a check whose evaluator is not a name" do
+      rejects(<<~YAML, /Check smoke has evaluator 5; name one such as `evaluator: command`/)
+        acceptance:
+          checks:
+            - id: smoke
+              run: "true"
+              evaluator: 5
+      YAML
+      rejects("acceptance:\n  checks:\n    - id: smoke\n      evaluator: [command]\n", /Check smoke has evaluator \["command"\]/)
+    end
+
+    it "refuses a check whose id, command, or risk class has the wrong shape" do
+      rejects("acceptance:\n  checks:\n    - id: 5\n      run: \"true\"\n", /Check 1 has id 5/)
+      rejects("acceptance:\n  checks:\n    - id: \" \"\n      run: \"true\"\n", /Check 1 has id " "/)
+      rejects("acceptance:\n  checks:\n    - id: smoke\n      run: [bundle, exec, rspec]\n", /Check smoke has run .*single string/)
+      rejects("acceptance:\n  checks:\n    - id: smoke\n      run: \"true\"\n      risk_class: 3\n", /Check smoke has risk_class 3/)
+    end
+
+    it "refuses a required flag that is not true or false, rather than reading a blank as optional" do
+      rejects("acceptance:\n  checks:\n    - id: smoke\n      run: \"false\"\n      required:\n", /Check smoke has required nil; use `required: true` or `required: false`/)
+      rejects("acceptance:\n  checks:\n    - id: smoke\n      run: \"false\"\n      required: \"no\"\n", /Check smoke has required "no"/)
+    end
+
+    it "refuses acceptance checks that are not a list of mappings" do
+      rejects("acceptance:\n  checks:\n    - bundle exec rspec\n", /Check 1 must be a mapping/)
+      rejects("acceptance:\n  checks:\n    id: smoke\n    run: \"true\"\n", /acceptance checks must be a list/)
+      rejects("acceptance:\n  - id: smoke\n", /acceptance must be a mapping/)
+    end
+
+    it "still reads well-formed waivers and checks" do
+      contract = load_contract(<<~YAML)
+        acceptance:
+          checks:
+            - id: smoke
+              run: "true"
+              evaluator: command
+              required: false
+              risk_class: low
+        waivers:
+          - id: smoke
+            reason: legacy alias for target
+            expires: 2999-01-01
+      YAML
+      expect(contract.acceptance[:checks].size).to eq(1)
+      expect(contract.waivers.size).to eq(1)
+    end
+  end
 end
