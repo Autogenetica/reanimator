@@ -64,12 +64,15 @@ module Reanimator
 
     # Whether this check runs the code, and so can earn Alive (ADR-013): its
     # evaluator runs something, and what it runs is the code. A profile marks
-    # the commands that only resolve or package it - `bundle check`, `gem
-    # build` - with runs_code: false. A command the owner declares counts.
+    # the commands that only resolve, lint, build assets for or package it -
+    # `bundle check`, `standardrb`, `yarn build`, `gem build` - with
+    # runs_code: false, and an owner check reusing one of their ids keeps the
+    # mark. Any other command the owner declares counts.
     def exercises_the_code? = @runs_code && EXERCISING_EVALUATORS.include?(evaluator.to_sym)
 
-    # False for a command that resolves or packages the code without running
-    # it. Set by profiles only; not part of the contract's serialized form.
+    # False for a command that resolves, lints or packages the code without
+    # running it. Set by profiles, and carried to an owner check that reuses
+    # such an id (CriteriaStack); not part of the contract's serialized form.
     def runs_code? = @runs_code
 
     # Verifier and contract-touching criteria carry elevated risk by policy.

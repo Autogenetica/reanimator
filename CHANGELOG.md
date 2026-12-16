@@ -12,11 +12,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `maintain` or `incubate` repository read `ALIVE` without one in several
   cases: when nothing was required of it (any language Reanimator does not
   infer checks for yet, at `100% (0/0 required)`); when every required check
-  was waived; when only the posture's security evidence was required; and
-  when only inspections were required, such as `rails-legacy`'s README and git
-  history; or when only `bundle check` and `gem build` passed beside a waived
-  test suite. Only a `command` or `http_smoke` check that runs the code
-  earns Alive now. The profiles' resolve and package commands do not, even
+  was waived; when only the posture's security evidence was required; when
+  only inspections were required, such as `rails-legacy`'s README and git
+  history; or when only commands that resolve, lint or package the gem
+  (`bundle check`, `standardrb`, `gem build`) passed beside a waived test
+  suite. Only a `command` or `http_smoke` check that runs the code earns Alive
+  now. The profiles' resolve, lint, asset and package commands do not, even
   when the owner re-declares them under the same id; any other command the
   owner declares does. Each of these cases reads `UNPROVEN`. The text report,
   GitHub check, `repair` and `portfolio` say why. When the rate counts only

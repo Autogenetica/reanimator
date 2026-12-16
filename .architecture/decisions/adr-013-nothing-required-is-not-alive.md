@@ -42,11 +42,12 @@ an evaluator added later earns nothing until someone decides it runs the
 code. `http_smoke` is on it because it would, but today it cannot verify
 anything: Reanimator does not start services, so it reports unavailable.
 
-Not every command runs the code either. `bundle check` runs Bundler and
-`gem build` runs RubyGems; a gem whose suite is waived would otherwise read
-Alive on those two. The profiles mark such commands `runs_code: false` - the
-`ruby-gem` profile's `dependencies` and `build`, and `constrained-hardware`'s
-`package-build` - so they still block when they fail but cannot earn Alive.
+Not every command runs the code either. `bundle check` runs Bundler,
+`standardrb` a linter, `yarn build` a bundler, and `gem build` RubyGems; a gem
+whose suite is waived would otherwise read Alive on those. The profiles mark
+such commands `runs_code: false` - `ruby-gem`'s `dependencies`, `lint` and
+`build`, `rails-app`'s `assets`, and `constrained-hardware`'s `package-build`
+- so they still block when they fail but cannot earn Alive.
 A command the owner declares counts: Reanimator cannot tell what an arbitrary
 command runs, and the owner answers for the contract. The exception is a
 check declared under the id of one of those profile commands, such as
@@ -109,7 +110,10 @@ the mark.
   with its test suite waived reading Alive on `bundle check` and `gem build`,
   so the profiles now mark the commands that only resolve or package the code.
   Documenting the case instead was turned down: it would leave this ADR's
-  headline false.
+  headline false. Review then found the same in an owner re-declaring
+  `build`, and in making the optional `lint` required, so the mark covers
+  every profile command that does not run the code and passes to an owner
+  check under the same id.
 - **Let an owner-declared inspection count.** Simpler to explain, but an
   owner declaring their README required is still a README. It would also make
   the same check prove the code when declared and not when a profile adds it.

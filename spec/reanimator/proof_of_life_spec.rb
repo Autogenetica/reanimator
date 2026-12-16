@@ -64,23 +64,34 @@ RSpec.describe "a resolved contract's checks that run the code" do
 
   # Round 5 of review on #27: re-pinning `build` to one gemspec dropped the
   # mark, so a waived suite read Alive again on the same two commands.
-  it "keeps the mark on a check the owner re-declares under a profile command's id" do
-    root = make_repo(files: {"Gemfile" => "gemspec\n", "widget.gemspec" => "x", ".reanimator.yml" => <<~YAML})
-      version: 1
-      intent: maintain
-      profile: ruby-gem
-      acceptance:
-        checks:
-          - id: build
-            run: "gem build widget.gemspec"
-          - id: smoke
-            run: "ruby -e 1"
-    YAML
-    contract = Reanimator::EffectivePolicyResolver.new(Reanimator::Repository.at(root)).resolve
-    by_id = contract.criteria.to_h { |c| [c.id, c] }
+  it "keeps the mark on a check the owner re-declares under a profile command's id, inherited or not" do
+    %w[ruby-gem ruby-cli].each do |profile|
+      root = make_repo(files: {"Gemfile" => "gemspec\n", "widget.gemspec" => "x", ".reanimator.yml" => <<~YAML})
+        version: 1
+        intent: maintain
+        profile: #{profile}
+        acceptance:
+          checks:
+            - id: build
+              run: "gem build widget.gemspec"
+            - id: lint
+              run: "bundle exec standardrb"
+              required: true
+            - id: smoke
+              run: "ruby -e 1"
+      YAML
+      contract = Reanimator::EffectivePolicyResolver.new(Reanimator::Repository.at(root)).resolve
+      by_id = contract.criteria.to_h { |c| [c.id, c] }
 
-    expect(by_id[:build].owner).to eq("repository")
-    expect(by_id[:build].exercises_the_code?).to be(false)
-    expect(by_id[:smoke].exercises_the_code?).to be(true)
+      expect(by_id[:build].owner).to eq("repository")
+      expect(by_id[:build].exercises_the_code?).to be(false), profile
+      expect(by_id[:lint].exercises_the_code?).to be(false), profile
+      expect(by_id[:smoke].exercises_the_code?).to be(true), profile
+    end
+  end
+
+  it "does not count rails-app's asset build" do
+    assets = Reanimator::Profiles.fetch(:"rails-app").resolved_criteria.find { |c| c.id == :assets }
+    expect(assets.exercises_the_code?).to be(false)
   end
 end

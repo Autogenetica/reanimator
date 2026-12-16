@@ -50,11 +50,11 @@ module Reanimator
           id: :"ruby-gem",
           summary: "A published Ruby gem: resolves, tests, lints, and builds.",
           criteria: [
-            # Resolving and packaging run Bundler and RubyGems, not the gem:
-            # neither can earn Alive alone (ADR-013).
+            # Resolving, linting and packaging run Bundler, StandardRB and
+            # RubyGems, not the gem: none can earn Alive alone (ADR-013).
             criterion(:dependencies, "Dependencies resolve.", evaluator: :command, run: "bundle check", runs_code: false),
             criterion(:tests, "Test suite passes.", evaluator: :command, run: "bundle exec rake spec"),
-            criterion(:lint, "Lint passes.", evaluator: :command, run: "bundle exec standardrb", required: false),
+            criterion(:lint, "Lint passes.", evaluator: :command, run: "bundle exec standardrb", required: false, runs_code: false),
             criterion(:build, "Gem builds.", evaluator: :command, run: "gem build *.gemspec", runs_code: false),
             criterion(:support_matrix, "Declared Ruby versions are exercised.", evaluator: :support_matrix, required: false)
           ]
@@ -80,7 +80,7 @@ module Reanimator
           inherits: [:"web-application"],
           criteria: [
             criterion(:tests, "Test suite passes.", evaluator: :command, run: "bin/rails test"),
-            criterion(:assets, "Frontend assets build.", evaluator: :command, run: "yarn build", required: false)
+            criterion(:assets, "Frontend assets build.", evaluator: :command, run: "yarn build", required: false, runs_code: false)
           ]
         ),
         "rails-legacy": VitalityProfile.new(
