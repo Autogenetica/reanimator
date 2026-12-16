@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-16
+
 ### Changed
 
 - **Alive now needs a verified check that runs the code** (ADR-013). A
@@ -55,7 +57,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `fetch-depth: 0`. In JSON, repository metadata gains `shallow`, and its
   `commit_count` is `null` on a shallow clone.
 
-## [0.2.0] - 2026-11-02
+## 0.2.0 - 2026-11-02 (never published)
+
+Cut but never pushed to RubyGems; these changes first ship in 0.3.0.
 
 ### Added
 
@@ -422,6 +426,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `first_failing_required_criterion`, `result_for`, and `verified_required_ids`,
   removing duplicated result-digging from the repair flow and reporters.
 
-[Unreleased]: https://github.com/Autogenetica/reanimator/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/Autogenetica/reanimator/compare/v0.1.0...v0.2.0
+[Unreleased]: https://github.com/Autogenetica/reanimator/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Autogenetica/reanimator/compare/v0.1.0...v0.3.0
 [0.1.0]: https://github.com/Autogenetica/reanimator/releases/tag/v0.1.0
