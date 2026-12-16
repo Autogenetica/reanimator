@@ -44,21 +44,22 @@ bundle exec exe/reanimator drift . --record      # re-record after an intended c
 bin/ci                                          # main.yml's jobs in Docker, against HEAD
 ```
 
-Hosted Actions minutes are not available, so **`bin/ci` is the CI gate**: run
-it on the pull request's head commit and quote its last line, which names the
-commits tested, in the PR before merging; re-run it after any push. Like a
-`pull_request` run, it tests HEAD merged into a freshly fetched `origin/main`,
-and works from a worktree. It runs the Ruby 3.3/3.4 matrix as an unprivileged Linux user with
-user namespaces allowed, self-stewardship and drift, and TruffleHog over the
-whole history. On Linux the one pending spec is the case-insensitive
-filesystem one.
+Hosted CI (`main.yml`) gates pull requests. **`bin/ci`** runs the same jobs
+locally in Docker, for when hosted runs are unavailable or to check before
+pushing: it tests HEAD merged into a freshly fetched `origin/main`, like a
+`pull_request` run, works from a worktree, and its last line names the
+commits tested - quote it in the PR when it stands in for hosted CI. It runs
+the Ruby 3.3/3.4 matrix as an unprivileged Linux user with user namespaces
+allowed, self-stewardship and drift, and TruffleHog over the whole history.
+On Linux the one pending spec is the case-insensitive filesystem one.
 
 Ruby >= 3.3.0. CI exercises 3.3 and 3.4.
 
 ## State
 
-0.1.0 is published to RubyGems via trusted publishing (no stored API key); see
-`RELEASING.md` for the cut checklist. The README's specification-coverage table
+0.3.0 is published to RubyGems via trusted publishing (no stored API key); see
+`RELEASING.md` for the cut checklist. 0.2.0 was cut but never published; its
+changes first shipped in 0.3.0. The README's specification-coverage table
 is the authoritative map of what is implemented. Two files still say
 "Frankenstein" on purpose: `ADR-006`, which records the rename, and the
 changelog note explaining it.
