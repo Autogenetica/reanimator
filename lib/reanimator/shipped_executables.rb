@@ -15,9 +15,9 @@ module Reanimator
   # list from bin/ itself (`Dir["bin/*"]`, `git ls-files -- bin/*`), and its
   # `bindir` is not set to somewhere else. The gemspec is parsed with Prism in
   # a child process, never run (ADR-011). A gemspec that cannot be parsed, or
-  # a list built in a way the parse cannot see, names nothing, and the
-  # repository reads as a library - the cautious direction, since ruby-cli
-  # only adds an optional check.
+  # a list built in a way the parse cannot see, ships nothing from bin/, so
+  # without exe/ the repository reads as a library - the cautious direction,
+  # since ruby-cli only adds an optional check.
   module ShippedExecutables
     # Bundler-generated developer scripts, left out even when a gemspec builds
     # its list from all of bin/.

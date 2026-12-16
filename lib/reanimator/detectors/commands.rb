@@ -73,9 +73,10 @@ module Reanimator
       end
 
       # A gem's shipped executable proves it boots by answering --help.
-      # ShippedExecutables decides what ships - exe/, and bin/ only where the
-      # gemspec names it - and a file without the executable bit is left out
-      # here too. The path is shell-escaped because it comes from the
+      # ShippedExecutables#bootable decides which may be run - exe/, and from
+      # bin/ only what the gemspec names outright or what carries the gem's
+      # name, never a script swept up with the rest of bin/ - and a file
+      # without the executable bit is left out here too. The path is shell-escaped because it comes from the
       # repository and is run through `sh -c`.
       def executable_command
         return unless first_path("*.gemspec")

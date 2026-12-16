@@ -171,14 +171,15 @@ RSpec.describe Reanimator::Discovery do
       expect(minus.discovered_commands[:executable]).to eq("ruby -Ilib bin/wdg --help")
 
       [
-        "s.executables ||= ['wdg']\n", "s.executables |= ['wdg']\n",
+        "s.executables ||= ['wdg']\n", "s.executables &&= ['wdg']\n", "s.executables |= ['wdg']\n",
         "s.executables.concat(['wdg'])\n", "s.executables.append('wdg')\n", "s.executables.unshift('wdg')\n"
       ].each do |gemspec|
         expect(shipped(gemspec, files).value(:executables)).to eq(%w[bin/wdg]), gemspec
       end
 
       [
-        "s.files += ['console']\n", "s.files << 'console'\n", "s.require_paths.push('setup')\n",
+        "s.files += ['console']\n", "s.files ||= ['console']\n", "s.files << 'console'\n",
+        "s.require_paths.push('setup')\n",
         "s.executables + ['console']\n",
         "s.executables = %w[wdg console setup] - %w[console setup]\n"
       ].each do |gemspec|
