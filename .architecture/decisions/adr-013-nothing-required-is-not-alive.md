@@ -47,7 +47,8 @@ Not every command runs the code either. `bundle check` runs Bundler,
 whose suite is waived would otherwise read Alive on those. The profiles mark
 such commands `runs_code: false` - `ruby-gem`'s `dependencies`, `lint` and
 `build`, `rails-app`'s `assets`, and `constrained-hardware`'s `package-build`
-- so they still block when they fail but cannot earn Alive.
+- so, where required, they still block when they fail, but none can earn
+Alive.
 A command the owner declares counts: Reanimator cannot tell what an arbitrary
 command runs, and the owner answers for the contract. The exception is a
 check declared under the id of one of those profile commands, such as
@@ -68,7 +69,7 @@ the mark.
   rate. JSON prints `null`, and the text report prints `n/a (no required
   checks)`, or `n/a (no required check left to verify, …)` when every required
   check is waived. It is never printed as 100%. When the rate exists but
-  covers only inspections, the report says so beside it
+  covers no check that runs the code, the report says so beside it
   (`100% (3/3 required; none runs the code)`), so a full score of upkeep is
   not read as proof.
 - `Baseline#proof_gap` gives the one sentence that explains this Unproven, and

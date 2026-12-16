@@ -146,6 +146,30 @@ RSpec.describe Reanimator::BaselineRunner do
         .and include("The rails-legacy profile requires no check that runs the code")
     end
 
+    # Round 7 of review on #27: the note was keyed on proof_gap, and keying it
+    # on "no check runs the code" passed every spec while dropping it here.
+    it "marks a full rate as none running the code when the only check that would is waived" do
+      waived = files.merge(".reanimator.yml" => <<~YAML)
+        version: 1
+        intent: maintain
+        profile: generic
+        acceptance:
+          checks:
+            - id: tests
+              run: "false"
+            - id: docs
+              evaluator: documentation_check
+              target: README
+        waivers:
+          - target: tests
+            reason: "suite broken; TICKET-1"
+            expires: 2999-01-01
+      YAML
+      report = Reanimator::Reports::Baseline.new(baseline_for(waived, execute: true)).render
+
+      expect(report).to include("Verified Vitality Rate: 100% (1/1 required; none runs the code, 1 accepted risk)")
+    end
+
     it "does not say nothing runs the code where checks that run it were only planned" do
       gem = baseline_for({"Gemfile" => "gemspec\n", "widget.gemspec" => "x"})
       report = Reanimator::Reports::Baseline.new(gem).render

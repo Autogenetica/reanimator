@@ -20,8 +20,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   now. The profiles' resolve, lint, asset and package commands do not, even
   when the owner re-declares them under the same id; any other command the
   owner declares does. Each of these cases reads `UNPROVEN`. The text report,
-  GitHub check, `repair` and `portfolio` say why. When the rate counts only
-  inspections, the report marks it `none runs the code`. `verified_vitality_rate`
+  GitHub check, `repair` and `portfolio` say why. When the rate covers no
+  check that runs the code, the report marks it `none runs the code`. `verified_vitality_rate`
   is `null` in JSON and `n/a` in text when no required check is left to rate;
   it used to be 1.0. The exit status stays 0, and Sleeping intents are
   unchanged.
