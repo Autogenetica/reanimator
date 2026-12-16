@@ -56,8 +56,9 @@ module Reanimator
       def gaps(baseline)
         return [] if baseline.state.alive?
 
-        baseline.unresolved_required
+        gaps = baseline.unresolved_required
           .map { |r| r.detail || "#{r.criterion.id} #{Reports.status_label(r.status)}" }
+        [*gaps, baseline.proof_gap].compact
       end
 
       def footer

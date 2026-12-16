@@ -6,10 +6,10 @@
 # show, and a repository with none of it can no longer read as fully alive
 # under a posture that asks for it.
 RSpec.describe "security posture enforcement" do
-  def baseline_for(files)
+  def baseline_for(files, execute: false)
     repository = Reanimator::Repository.at(make_repo(files: files))
     contract = Reanimator::EffectivePolicyResolver.new(repository).resolve
-    Reanimator::BaselineRunner.new(contract).run
+    Reanimator::BaselineRunner.new(contract, execute: execute).run
   end
 
   def declaring(posture, extra = "")
@@ -33,7 +33,17 @@ RSpec.describe "security posture enforcement" do
   end
 
   it "reports the same gaps under balanced without blocking, because the posture is the knob" do
-    baseline = baseline_for({"README.md" => "# widget", ".reanimator.yml" => declaring(:balanced)})
+    # One required check that runs and passes, so Alive is earned and only
+    # the posture's demands could stand in its way: a contract that runs
+    # nothing reads Unproven whatever the posture (ADR-013).
+    code_check = <<~YAML
+      acceptance:
+        checks:
+          - id: works
+            run: "true"
+            required: true
+    YAML
+    baseline = baseline_for({"README.md" => "# widget", ".reanimator.yml" => declaring(:balanced, code_check)}, execute: true)
 
     expect(baseline.state.to_sym).to eq(:alive)
     expect(baseline.unresolved_required).to be_empty
@@ -64,7 +74,28 @@ RSpec.describe "security posture enforcement" do
     secrets = baseline.result_for(:"security-secret-scanning")
     expect(secrets).to be_accepted_risk
     expect(secrets.detail).to include("TICKET-7")
-    expect(baseline.state.to_sym).to eq(:alive)
+    # Accepted, so it neither blocks nor counts as failed; nothing runs the
+    # code here, so the run is Unproven rather than Alive (ADR-013).
+    expect(baseline.unresolved_required).to be_empty
+    expect(baseline.state.to_sym).to eq(:unproven)
+  end
+
+  # Review of #27: under strict, three files earned "ALIVE 100% (3/3)" with
+  # nothing executed - Alive from documents about controls, not the code.
+  it "never reads Alive on security evidence alone" do
+    baseline = baseline_for({
+      "SECURITY.md" => "Mail security@example.com.",
+      ".github/dependabot.yml" => "version: 2\n",
+      ".github/workflows/ci.yml" => "jobs:\n  scan:\n    steps:\n      - uses: gitleaks/gitleaks-action@v2\n",
+      ".reanimator.yml" => declaring(:strict)
+    })
+
+    expect(baseline.unresolved_required).to be_empty
+    expect(baseline.verified_vitality_rate).to eq(1.0)
+    expect(baseline.state.to_sym).to eq(:unproven)
+    expect(baseline.proof_gap).to include("No required check runs the code")
+    expect(Reanimator::Reports::Baseline.new(baseline).render)
+      .to include("Verified Vitality Rate: 100% (3/3 required; none runs the code)")
   end
 
   it "treats a contract naming an unknown control as an error, and an error as unproven" do

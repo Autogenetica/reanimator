@@ -6,6 +6,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Alive now needs a verified check that runs the code** (ADR-013). A
+  `maintain` or `incubate` repository read `ALIVE` without one in several
+  cases: when nothing was required of it (any language Reanimator does not
+  infer checks for yet, at `100% (0/0 required)`); when every required check
+  was waived; when only the posture's security evidence was required; when
+  only inspections were required, such as `rails-legacy`'s README and git
+  history; or when only commands that resolve, lint or package the gem
+  (`bundle check`, `standardrb`, `gem build`) passed beside a waived test
+  suite. Only a `command` or `http_smoke` check that runs the code earns Alive
+  now. The profiles' resolve, lint, asset and package commands do not, even
+  when the owner re-declares them under the same id; any other command the
+  owner declares does. Each of these cases reads `UNPROVEN`. The text report,
+  GitHub check, `repair` and `portfolio` say why. When the rate covers no
+  check that runs the code, the report marks it `none runs the code`. `verified_vitality_rate`
+  is `null` in JSON and `n/a` in text when no required check is left to rate;
+  it used to be 1.0. The exit status stays 0, and Sleeping intents are
+  unchanged.
+
 ### Fixed
 
 - **Developer scripts in `bin/` no longer make a library a CLI.** Any file in

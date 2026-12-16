@@ -31,6 +31,11 @@ module Reanimator
     # waiver: not verified, but not blocking either.
     def accepted_risk? = status == :accepted_risk
 
+    # Whether this is a required check that runs the code - the kind of
+    # obligation Alive has to rest on (ADR-013). An inspection of files or
+    # history, or an optional check, however well it passes, is not one.
+    def tests_the_code? = required? && criterion.exercises_the_code?
+
     # Whether this result contributes proof (a verified required criterion).
     def proven? = verified?
 

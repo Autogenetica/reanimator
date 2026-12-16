@@ -410,15 +410,17 @@ vitality rate — without pretending it passed:
 # .reanimator.yml
 version: 1
 intent: maintain
-profile: ruby-gem
+profile: rails-app
 waivers:
   - target: boot                       # the acceptance-criterion id
-    reason: "hardware-only smoke; tracked in OPS-7"
+    reason: "needs a running service; tracked in OPS-7"
     expires: 2030-01-01                # optional; past this it fails closed
 ```
 
 The baseline then reports `boot` under "Accepted risk (waived)" instead of as a
-blocker, and the repository can be **Alive** with the risk shown separately. An
+blocker, and the repository can be **Alive** with the risk shown separately, as
+long as another required check that runs the code - here its tests - still
+passes (ADR-013). An
 expired waiver stops applying and the obligation is blocking again.
 
 ### Resolved autonomy — `permissions`

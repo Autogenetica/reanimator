@@ -38,6 +38,8 @@ module Reanimator
             ("#{planned} required check(s) were planned, not run; run with --execute to prove them" if planned.positive?),
             ("#{unavailable} need proof Reanimator cannot establish yet" if unavailable.positive?)
           ].compact.join("; ") + "."
+        elsif (gap = @baseline.proof_gap)
+          "Not proven: #{gap}"
         elsif @baseline.executed?
           "No maintenance change was required."
         else
