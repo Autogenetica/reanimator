@@ -112,43 +112,10 @@ module Reanimator
     def read_file(file, gemspec:)
       return parse_file(file, gemspec) unless Process.respond_to?(:fork)
 
-      in_child { parse_file(file, gemspec) } ||
+      ChildProcess.result(seconds: PARSE_SECONDS) { parse_file(file, gemspec) } ||
         refused(Reading.new([], nil, [], nil, false), "it could not be parsed safely")
     rescue Errno::EAGAIN, Errno::EMFILE, Errno::ENOMEM # no child to be had: parse here instead
       parse_file(file, gemspec)
-    end
-
-    # The block's result, computed in a forked child and passed back, or nil
-    # when the child did not finish - or did not finish in time, when it is
-    # stopped so that nothing a file holds can hang the run.
-    def in_child
-      reader, writer = IO.pipe
-      pid = Process.fork do
-        reader.close
-        begin
-          writer.binmode.write(Marshal.dump(yield))
-          writer.close
-          exit!(true)
-        rescue Exception # standard:disable Lint/RescueException - the child must end here, quietly
-          exit!(false) # neither a backtrace nor the parent's at_exit hooks
-        end
-      end
-      writer.close
-      return unless reader.wait_readable(PARSE_SECONDS)
-
-      data = reader.binmode.read
-      Process.wait(pid)
-      pid = nil
-      Marshal.load(data) if $?.success? && !data.empty? # standard:disable Security/MarshalLoad
-    ensure
-      reader&.close
-      writer&.close unless writer&.closed?
-      # A child still running - out of time, or its parent interrupted - is
-      # stopped and reaped, never left holding the run's output open.
-      if pid
-        Process.kill(:KILL, pid) rescue nil # standard:disable Style/RescueModifier
-        Process.wait(pid) rescue nil # standard:disable Style/RescueModifier
-      end
     end
 
     def parse_file(file, gemspec)
@@ -163,7 +130,7 @@ module Reanimator
       parsed = Prism.parse(body)
       return refused(reading, "it does not parse as Ruby") if parsed.failure?
 
-      flatten(parsed.value).each { |node| visit(node, file, body.lines, reading, gemspec) }
+      ChildProcess.nodes(parsed.value).each { |node| visit(node, file, body.lines, reading, gemspec) }
       reading
     rescue SystemStackError
       refused(reading, "it is nested too deeply to read")
@@ -173,17 +140,6 @@ module Reanimator
     def refused(reading, reason)
       reading.unreadable = reason
       reading
-    end
-
-    # Every node in the tree, in source order, walked without recursion so
-    # that deep nesting cannot exhaust the stack.
-    def flatten(tree)
-      nodes, pending = [], [tree]
-      while (node = pending.pop)
-        nodes << node
-        pending.concat(node.compact_child_nodes.reverse)
-      end
-      nodes
     end
 
     def visit(node, file, lines, reading, gemspec)

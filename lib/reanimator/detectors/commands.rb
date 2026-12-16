@@ -72,10 +72,11 @@ module Reanimator
           claim: "Assets build via the package.json build script.", source: "package.json")
       end
 
-      # A gem's shipped executable proves it boots by answering --help. Only
-      # exe/ counts: bin/ holds developer scripts, not product surface. Dotfiles
-      # (.DS_Store, .gitkeep) and files without the executable bit are not
-      # executables, and the path is shell-escaped because it comes from the
+      # A gem's shipped executable proves it boots by answering --help.
+      # ShippedExecutables#bootable decides which may be run - exe/, and from
+      # bin/ only what the gemspec names outright or what carries the gem's
+      # name, never a script swept up with the rest of bin/ - and a file
+      # without the executable bit is left out here too. The path is shell-escaped because it comes from the
       # repository and is run through `sh -c`.
       def executable_command
         return unless first_path("*.gemspec")
@@ -88,9 +89,9 @@ module Reanimator
       end
 
       def shipped_executable
-        repository.glob("exe/*").sort.find do |path|
-          !File.basename(path).start_with?(".") && File.file?(repository.absolute(path)) && executable?(path)
-        end
+        # Named after the gem first: a sibling such as sidekiq's kiq dashboard
+        # may not answer --help and exit.
+        ShippedExecutables.bootable(repository).find { |path| executable?(path) }
       end
 
       # In a git checkout, executable means committed with mode 100755 - what a

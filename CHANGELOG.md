@@ -8,6 +8,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Developer scripts in `bin/` no longer make a library a CLI.** Any file in
+  `bin/` counted as a shipped executable, so `bin/test` (devise), `bin/rails`
+  (solid_queue) and even `bin/.gitkeep` (dry-types) gave a library the
+  `ruby-cli` profile and an executable check with nothing to run. `exe/` still
+  counts as before. A file in `bin/` now counts only when the gemspec's
+  `executables` names it, however it adds to the list (`=`, `<<`, `+=`, `push`,
+  `concat` and the like), or builds
+  the list from `bin/`, and `bindir` is not set elsewhere. The gemspec is
+  parsed with Prism, never run. A gem that ships from `bin/`, such as faker,
+  thor or sidekiq, now also gets its `--help` boot check. That check runs only
+  an executable the gemspec names outright or one named after the gem, never
+  a script swept up by `Dir["bin/*"]`.
+
 - **A shallow clone is no longer read as a young repository.** In a default
   GitHub Actions checkout (`fetch-depth: 1`) the one fetched commit was counted
   as the whole history, so every active repository was suggested as a recent
