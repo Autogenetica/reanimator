@@ -162,6 +162,59 @@ RSpec.describe Reanimator::Discovery do
       expect(Reanimator::ShippedExecutables.declaration(split)).to include(names: [], from_bin: true)
     end
 
+    # Round 3 of review on #29: `-=` was read like `+=`, so the scripts it
+    # removes became named, and bin/console the boot check.
+    it "reads only the operators that add, and only on executables" do
+      files = {"bin/console" => "x", "bin/setup" => "x", "bin/wdg" => "x"}
+      minus = shipped("s.executables = ['wdg']\ns.executables -= %w[console setup]\n", files)
+      expect(minus.value(:executables)).to eq(%w[bin/wdg])
+      expect(minus.discovered_commands[:executable]).to eq("ruby -Ilib bin/wdg --help")
+
+      [
+        "s.executables ||= ['wdg']\n", "s.executables |= ['wdg']\n",
+        "s.executables.concat(['wdg'])\n", "s.executables.append('wdg')\n", "s.executables.unshift('wdg')\n"
+      ].each do |gemspec|
+        expect(shipped(gemspec, files).value(:executables)).to eq(%w[bin/wdg]), gemspec
+      end
+
+      [
+        "s.files += ['console']\n", "s.files << 'console'\n", "s.require_paths.push('setup')\n",
+        "s.executables + ['console']\n",
+        "s.executables = %w[wdg console setup] - %w[console setup]\n"
+      ].each do |gemspec|
+        expect(Array(shipped(gemspec, files).value(:executables))).not_to include("bin/console"), gemspec
+      end
+    end
+
+    it "boots a bin/ executable the gemspec names though it is not named after the gem" do
+      result = shipped("s.executables = ['wdg']\n", "bin/wdg" => "x", "bin/test" => "x")
+      expect(result.discovered_commands[:executable]).to eq("ruby -Ilib bin/wdg --help")
+    end
+
+    it "boots the gem-named script of a list built from bin/, and nothing else in it" do
+      result = shipped("s.executables = Dir['bin/*'].map { |f| File.basename(f) }\n", "bin/widget" => "x", "bin/test" => "x")
+      expect(result.discovered_commands[:executable]).to eq("ruby -Ilib bin/widget --help")
+    end
+
+    it "keeps bin/ when the bindir is computed, and not when it is set elsewhere" do
+      computed = shipped("s.bindir = File.join('b', 'in')\ns.executables = ['widget']\n", "bin/widget" => "x")
+      expect(computed.value(:executables)).to eq(%w[bin/widget])
+    end
+
+    it "takes no bin/ name from a gemspec whose bindir is elsewhere, beside one whose is not" do
+      root = make_repo(files: {
+        "widget.gemspec" => "s.executables = ['widget']\n",
+        "widget-tools.gemspec" => "s.bindir = 'exe'\ns.executables = ['console']\n",
+        "bin/widget" => "x", "bin/console" => "x"
+      })
+      expect(Reanimator::ShippedExecutables.call(Reanimator::Repository.at(root))).to eq(%w[bin/widget])
+    end
+
+    it "leaves out a dotfile or a directory in exe/" do
+      root = make_repo(files: {"widget.gemspec" => "x", "exe/.gitkeep" => "", "exe/tools/run" => "x", "exe/widget" => "x"})
+      expect(Reanimator::ShippedExecutables.call(Reanimator::Repository.at(root))).to eq(%w[exe/widget])
+    end
+
     it "reads names written as a sum or a frozen list" do
       result = shipped("s.executables = %w[widget] + ['widgetctl'].freeze\n",
         "bin/widget" => "x", "bin/widgetctl" => "x", "bin/test" => "x")

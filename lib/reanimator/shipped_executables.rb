@@ -22,8 +22,10 @@ module Reanimator
     # Bundler-generated developer scripts, left out even when a gemspec builds
     # its list from all of bin/.
     DEVELOPER_SCRIPTS = %w[setup console].freeze
-    # The ways a gemspec adds to its executables besides assigning them.
-    APPENDS = %i[<< push concat append unshift +].freeze
+    # The calls that add to a gemspec's executables in place.
+    APPENDS = %i[<< push concat append unshift].freeze
+    # The compound assignments that add to them; `-=` and `&=` take away.
+    ADDING_OPERATORS = %i[+ |].freeze
 
     module_function
 
@@ -66,17 +68,24 @@ module Reanimator
       repository.glob("*.gemspec").map { |path| File.basename(path, ".gemspec") }
     end
 
-    # What the root gemspecs say together: the executable names they write
-    # as literals, whether any builds its list from bin/, and whether bin/ is
-    # their bindir (the default, or not set to a literal elsewhere).
+    # What the root gemspecs whose bindir is bin/ say together: the
+    # executable names they write as literals, and whether any builds its
+    # list from bin/. A gemspec whose bindir is a literal elsewhere says
+    # nothing about bin/, even beside one that does.
     def declaration(repository)
-      readings = repository.glob("*.gemspec").sort.filter_map { |path| reading(repository, path) }
-      bindirs = readings.flat_map { |r| r[:bindirs] }
+      readings = repository.glob("*.gemspec").sort.filter_map { |path| reading(repository, path) }.select { |r| bin?(r) }
       {
         names: readings.flat_map { |r| r[:names] }.uniq,
         from_bin: readings.any? { |r| r[:from_bin] },
-        bin: bindirs.empty? || bindirs.any? { |dir| dir.nil? || dir.delete_prefix("./").delete_suffix("/") == "bin" }
+        bin: readings.any?
       }
+    end
+
+    # Whether a gemspec's executables live in bin/: its bindir is the
+    # default, computed, or a literal bin.
+    def bin?(reading)
+      bindirs = reading[:bindirs]
+      bindirs.empty? || bindirs.any? { |dir| dir.nil? || dir.delete_prefix("./").delete_suffix("/") == "bin" }
     end
 
     # One gemspec's reading, parsed in a child so that nothing it holds can
@@ -111,7 +120,9 @@ module Reanimator
           value = values(node).first
           reading[:bindirs] << (value.is_a?(Prism::StringNode) ? value.unescaped : nil)
         end
-      when Prism::CallOperatorWriteNode, Prism::CallOrWriteNode, Prism::CallAndWriteNode
+      when Prism::CallOperatorWriteNode
+        read_value(node.value, reading) if node.read_name == :executables && ADDING_OPERATORS.include?(node.binary_operator)
+      when Prism::CallOrWriteNode, Prism::CallAndWriteNode
         read_value(node.value, reading) if node.read_name == :executables
       end
     end
