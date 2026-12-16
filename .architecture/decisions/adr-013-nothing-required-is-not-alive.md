@@ -7,7 +7,7 @@
 
 Alive is meant to be earned: "all due obligations have fresh passing
 evidence". `ProofOfLife` read that as "no required criterion failed or is
-unproven", and three kinds of contract satisfied it without proving the code
+unproven", and four kinds of contract satisfied it without proving the code
 works:
 
 - **Nothing required.** The `generic` profile's README and licence checks are
@@ -48,7 +48,10 @@ Alive on those two. The profiles mark such commands `runs_code: false` - the
 `ruby-gem` profile's `dependencies` and `build`, and `constrained-hardware`'s
 `package-build` - so they still block when they fail but cannot earn Alive.
 A command the owner declares counts: Reanimator cannot tell what an arbitrary
-command runs, and the owner answers for the contract.
+command runs, and the owner answers for the contract. The exception is a
+check declared under the id of one of those profile commands, such as
+re-pinning `build` to one gemspec. It is still that obligation, so it keeps
+the mark.
 
 - Only these two intents can reach Alive, so only they change. `monitor`,
   `preserve`, `upstream` and `ignore` still read Sleeping, which reports the

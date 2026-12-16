@@ -61,4 +61,26 @@ RSpec.describe "a resolved contract's checks that run the code" do
     expect(by_id[:build].exercises_the_code?).to be(false)
     expect(by_id[:tests].exercises_the_code?).to be(true)
   end
+
+  # Round 5 of review on #27: re-pinning `build` to one gemspec dropped the
+  # mark, so a waived suite read Alive again on the same two commands.
+  it "keeps the mark on a check the owner re-declares under a profile command's id" do
+    root = make_repo(files: {"Gemfile" => "gemspec\n", "widget.gemspec" => "x", ".reanimator.yml" => <<~YAML})
+      version: 1
+      intent: maintain
+      profile: ruby-gem
+      acceptance:
+        checks:
+          - id: build
+            run: "gem build widget.gemspec"
+          - id: smoke
+            run: "ruby -e 1"
+    YAML
+    contract = Reanimator::EffectivePolicyResolver.new(Reanimator::Repository.at(root)).resolve
+    by_id = contract.criteria.to_h { |c| [c.id, c] }
+
+    expect(by_id[:build].owner).to eq("repository")
+    expect(by_id[:build].exercises_the_code?).to be(false)
+    expect(by_id[:smoke].exercises_the_code?).to be(true)
+  end
 end

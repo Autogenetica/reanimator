@@ -75,6 +75,10 @@ module Reanimator
     # A criterion that edits CI/verifier surfaces is elevated by policy.
     def declared_criteria
       checks = declared&.acceptance&.dig(:checks) || []
+      # A check declared under the id of a profile command that only resolves
+      # or packages the code is still that obligation, so it keeps the mark:
+      # re-pinning `build` must not let `gem build` earn Alive (ADR-013).
+      runs_nothing = profile.resolved_criteria.reject(&:runs_code?).map { |c| c.id.to_s }
       checks.map do |check|
         if check[:id].to_s == BaselineRunner::DISCOVERY_COMPLETE.id.to_s
           raise ContractError, "Check id #{check[:id]} is reserved for Reanimator's own discovery check."
@@ -87,7 +91,8 @@ module Reanimator
           run: check[:run], target: check[:target],
           required: check.fetch(:required, true),
           owner: "repository",
-          risk_class: check[:risk_class] || :normal
+          risk_class: check[:risk_class] || :normal,
+          runs_code: !runs_nothing.include?(check[:id].to_s)
         )
       end
     end

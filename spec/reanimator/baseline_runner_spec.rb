@@ -156,7 +156,7 @@ RSpec.describe Reanimator::BaselineRunner do
       expect(report).not_to include("No required check runs the code")
     end
 
-    it "is earned by a declared command that runs and passes" do
+    it "is earned by a declared command that runs and passes, and then explains nothing" do
       ran = files.merge(".reanimator.yml" => <<~YAML)
         version: 1
         intent: incubate
@@ -167,7 +167,31 @@ RSpec.describe Reanimator::BaselineRunner do
               run: "true"
               required: true
       YAML
-      expect(baseline_for(ran, execute: true).state.to_sym).to eq(:alive)
+      alive = baseline_for(ran, execute: true)
+      expect(alive.state.to_sym).to eq(:alive)
+      expect(alive.proof_gap).to be_nil
+      report = Reanimator::Reports::Baseline.new(alive).render
+      expect(report).not_to include("runs the code")
+      expect(report).not_to include("waived")
+      expect(Reanimator::Reports::GitHubCheck.new(alive).render).not_to include("Not proven")
+    end
+
+    it "tells an incubating contract with only an optional command that nothing required runs the code" do
+      optional = files.merge(".reanimator.yml" => <<~YAML)
+        version: 1
+        intent: incubate
+        profile: generic
+        acceptance:
+          checks:
+            - id: tests
+              run: "true"
+              required: false
+      YAML
+      baseline = baseline_for(optional, execute: true)
+
+      expect(baseline.state.to_sym).to eq(:unproven)
+      expect(baseline.proof_gap).to start_with("No required check runs the code")
+      expect(Reanimator::Reports::Baseline.new(baseline).render).to include("requires no check that runs the code")
     end
 
     it "keeps an intent that never reads Alive where it was" do
