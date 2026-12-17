@@ -38,11 +38,16 @@ module Reanimator
         raise ContractError, "waivers must be a list, each entry with target: and reason:; got #{list.inspect}."
       end
 
+      waived = {}
       list.each.with_index(1) do |waiver, number|
         unless waiver.is_a?(Hash)
           raise ContractError, "Waiver #{number} must be a mapping with target: and reason:, got #{waiver.inspect}."
         end
         waiver_target!(waiver, number)
+        once!(waived, (waiver[:target] || waiver[:id]).to_s, number) do |earlier, target|
+          "Waiver #{number} waives #{target}, which waiver #{earlier} already waives; keep one waiver per criterion " \
+            "and change its reason or expires instead."
+        end
         if waiver[:expires].is_a?(Array) || waiver[:expires].is_a?(Hash)
           shape = waiver[:expires].is_a?(Array) ? "a list" : "a mapping"
           raise ContractError, "Waiver #{number} has #{shape} for expires; give a single date such as `expires: 2030-12-31`."
@@ -54,7 +59,7 @@ module Reanimator
       target = waiver[:target] || waiver[:id]
       if target.nil? || target.to_s.strip.empty?
         misplaced = MISPLACED_TARGET_KEYS.find { |key| waiver.key?(key) }
-        hint = misplaced ? " It says `#{misplaced}: #{waiver[misplaced]}`; rename that key to `target:`." : ""
+        hint = misplaced ? " It says `#{misplaced}: #{shown(waiver[misplaced])}`; rename that key to `target:`." : ""
         raise ContractError, "Waiver #{number} has no target; name the acceptance criterion it waives with `target:`.#{hint}"
       end
       unless name?(target)
@@ -79,7 +84,16 @@ module Reanimator
         raise ContractError, "acceptance checks must be a list, each entry with id: and run:; got #{checks.inspect}."
       end
 
-      checks.each.with_index(1) { |check, number| check_entry!(check, number) }
+      declared = {}
+      checks.each.with_index(1) do |check, number|
+        check_entry!(check, number)
+        next unless check.key?(:id)
+
+        once!(declared, check[:id].to_s, number) do |earlier, id|
+          "Check #{id} is declared twice (checks #{earlier} and #{number}); a later entry would silently replace " \
+            "the earlier one, so keep one."
+        end
+      end
     end
 
     def check_entry!(check, number)
@@ -106,6 +120,16 @@ module Reanimator
           "#{AcceptanceCriterion::RISK_CLASSES.join(", ")}."
       end
     end
+
+    # Records the entry that first used a name, and refuses a second one with
+    # the message the block builds from the earlier entry's number and the name.
+    def once!(seen, name, number)
+      raise ContractError, yield(seen[name], name) if seen.key?(name)
+
+      seen[name] = number
+    end
+
+    def shown(value) = value.is_a?(String) ? value : value.inspect
 
     # A criterion, evaluator or risk-class name: text, not a number or a list.
     def name?(value) = (value.is_a?(String) || value.is_a?(Symbol)) && !value.to_s.strip.empty?

@@ -41,7 +41,27 @@ module Reanimator
       new(raw, source_path: full)
     rescue Psych::SyntaxError => e
       raise ContractError, "#{filename} is not valid YAML: #{e.message}"
+    rescue Psych::DisallowedClass => e
+      raise ContractError, disallowed_class_message(full, filename, e)
+    rescue Psych::BadAlias
+      raise ContractError, "#{filename} uses a YAML alias; write each value out in full, since anchors and aliases are not read."
     end
+
+    # safe_load refuses Ruby-specific values. The commonest is a symbol, which
+    # Ruby habit makes easy to write (`evaluator: :command`); the error Psych
+    # raises does not say which value it was, so find it in the document.
+    def self.disallowed_class_message(full, filename, error)
+      symbol = Psych.parse_file(full).each.find do |node|
+        node.is_a?(Psych::Nodes::Scalar) && node.plain && node.value.match?(/\A:[^\s:]/)
+      end
+      if symbol
+        "#{filename} uses a Ruby symbol (#{symbol.value}) on line #{symbol.start_line + 1}; " \
+          "write it as a plain string: #{symbol.value.delete_prefix(":")}"
+      else
+        "#{filename} asks YAML to build a Ruby object (#{error.message[/class: (.+)\z/, 1]}); write plain strings, numbers, lists and mappings."
+      end
+    end
+    private_class_method :disallowed_class_message
 
     # Serializes a contract hash (typically {EffectiveContract#to_contract_hash})
     # back to YAML. Keys are stringified and ordered for a stable, diff-friendly
@@ -97,12 +117,22 @@ module Reanimator
       DeclarationShape.new(data).check!
     end
 
-    def normalize(value)
+    def normalize(value, path = [])
       case value
-      when Hash then value.each_with_object({}) { |(k, v), h| h[k.to_sym] = normalize(v) }
-      when Array then value.map { |v| normalize(v) }
+      when Hash then value.each_with_object({}) { |(k, v), h| h[key(k, path)] = normalize(v, path + [k]) }
+      when Array then value.map { |v| normalize(v, path) }
       else value
       end
+    end
+
+    # YAML reads unquoted on, off, yes and no as booleans and digits as
+    # numbers, so a key the owner meant as a word can arrive as neither.
+    def key(name, path)
+      return name.to_sym if name.is_a?(String) || name.is_a?(Symbol)
+
+      where = path.empty? ? "at the top level" : "under #{path.join(".")}"
+      raise ContractError, "Contract has the key #{name.inspect} #{where}, which YAML did not read as a name; " \
+        "quote it so it stays text (YAML turns unquoted on, off, yes and no into true and false)."
     end
 
     def self.stringify(value)

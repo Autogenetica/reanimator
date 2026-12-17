@@ -82,6 +82,7 @@ RSpec.describe Reanimator::ContractFile do
           - criterion: boot
             reason: hardware unavailable
       YAML
+      rejects("waivers:\n  - check:\n    reason: x\n", /It says `check: nil`/)
       rejects(<<~YAML, /Waiver 1 has no target.*`check: boot`/)
         waivers:
           - check: boot
@@ -101,6 +102,7 @@ RSpec.describe Reanimator::ContractFile do
 
     it "refuses a waiver whose expiry is not a single date" do
       rejects("waivers:\n  - target: tests\n    reason: x\n    expires: [2020-01-01, 2999-01-01]\n", /Waiver 1 has a list for expires; give a single date/)
+      rejects("waivers:\n  - target: tests\n    reason: x\n    expires: {date: 2030-12-31}\n", /Waiver 1 has a mapping for expires; give a single date/)
     end
 
     it "refuses a check whose evaluator is not a name" do
@@ -148,6 +150,57 @@ RSpec.describe Reanimator::ContractFile do
       YAML
       expect(contract.acceptance[:checks].size).to eq(1)
       expect(contract.waivers.size).to eq(1)
+    end
+    it "refuses a check id declared twice, so a later entry cannot quietly replace an earlier one" do
+      rejects(<<~YAML, /Check smoke is declared twice \(checks 1 and 2\)/)
+        acceptance:
+          checks:
+            - id: smoke
+              run: "true"
+            - id: smoke
+              run: "false"
+              required: false
+      YAML
+    end
+
+    it "refuses two waivers for one criterion, so which one applies is never a matter of order" do
+      rejects(<<~YAML, /Waiver 2 waives smoke, which waiver 1 already waives/)
+        waivers:
+          - target: smoke
+            reason: lapsed
+            expires: 2000-01-01
+          - id: smoke
+            reason: open-ended
+      YAML
+    end
+  end
+
+  describe "YAML the contract cannot hold" do
+    def rejects(yaml, message)
+      root = make_repo(files: {".reanimator.yml" => "version: 1\n#{yaml}"})
+      expect { described_class.load(root) }.to raise_error(Reanimator::ContractError, message)
+    end
+
+    it "names a Ruby symbol and how to write it as a plain string" do
+      rejects("acceptance:\n  checks:\n    - id: smoke\n      evaluator: :command\n",
+        /\.reanimator\.yml uses a Ruby symbol \(:command\) on line 5; write it as a plain string: command/)
+    end
+
+    it "refuses other Ruby-specific tags in one line" do
+      rejects("intent: !ruby/object:Object {}\n", /\.reanimator\.yml asks YAML to build a Ruby object \(Object\)/)
+      # A quoted or !!str-tagged ":maintain" is a string, so it is not the value to blame.
+      rejects("profile: \":maintain\"\nintent: !ruby/object:Object {}\n", /build a Ruby object \(Object\)/)
+      rejects("profile: !!str :maintain\nintent: !ruby/object:Object {}\n", /build a Ruby object \(Object\)/)
+    end
+
+    it "refuses anchors and aliases in one line" do
+      rejects("defaults: &d\n  run: \"true\"\nacceptance:\n  checks:\n    - id: smoke\n      <<: *d\n",
+        /\.reanimator\.yml uses a YAML alias; write each value out in full/)
+    end
+
+    it "names a key YAML did not read as a name and suggests quoting it" do
+      rejects("notifications:\n  on: failure\n", /key true under notifications,.*quote it/)
+      rejects("acceptance:\n  checks:\n    - id: smoke\n      2: x\n", /key 2 under acceptance\.checks/)
     end
   end
 end
