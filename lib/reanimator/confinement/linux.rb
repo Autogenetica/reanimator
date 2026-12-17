@@ -134,15 +134,11 @@ module Reanimator
         held = [layout[:workspace], *layout[:keep]]
         [
           FUNCTIONS,
-          *layout[:covering].map do |path|
-            "fail #{q("the declared secret #{path} holds the check's workspace, so it cannot be hidden without hiding the check")}"
-          end,
+          *layout[:covering].map { |path| refuse_covering(path) },
           "[ -d #{STAGE} ] || fail 'there is no #{STAGE} to stage mounts in'",
           "mount -t proc proc /proc || fail 'could not mount /proc for the check'",
           "mount -t tmpfs -o mode=0700,size=1m reanimator-stage #{STAGE} || fail 'could not stage mounts'",
-          "mkdir #{SCRATCH} && mount -t tmpfs -o mode=0755,nosuid,nodev,size=#{limits[:memory_mb]}m reanimator-scratch #{SCRATCH} && " \
-            "mkdir -m 1777 #{SCRATCH}/tmp #{SCRATCH}/var-tmp #{SCRATCH}/shm && mkdir -m 0700 #{SCRATCH}/home " \
-            "|| fail 'could not make scratch space'",
+          make_scratch(limits[:memory_mb]),
           *held.each_with_index.map do |path, index|
             readonly = index.zero? ? "" : " && ro_at #{STAGE}/#{index}"
             "mkdir #{STAGE}/#{index} && mount --bind #{q path} #{STAGE}/#{index}#{readonly} || fail #{q("could not hold #{path}")}"
@@ -152,8 +148,7 @@ module Reanimator
           "  case \"$mp\" in #{STAGE}|#{STAGE}/*|/proc|/proc/*) continue ;; esac",
           "  ro \"$mp\" \"$opts\"",
           "done < /proc/self/mountinfo",
-          "[ ! -d /dev/pts ] || { mount -t devpts -o newinstance,ptmxmode=0666,mode=0620 devpts /dev/pts && " \
-            "mount --bind /dev/pts/ptmx /dev/ptmx; } || fail 'could not give the check terminals of its own'",
+          own_terminals,
           *layout[:scratch].map { |dir| scratch(dir, (dir == "/tmp") ? "tmp" : "var-tmp") },
           *layout[:sealed].map { |dir| tmpfs(dir, "ro,mode=0700,size=4k") },
           *(layout[:home] ? [scratch(layout[:home], "home")] : []),
@@ -170,6 +165,27 @@ module Reanimator
 
       def tmpfs(dir, options)
         "mkdir -p #{q dir} && mount -t tmpfs -o #{options} tmpfs #{q dir} || fail #{q("could not mask #{dir}")}"
+      end
+
+      # A declared secret that holds the workspace cannot be hidden without
+      # hiding the check, so the check does not start.
+      def refuse_covering(path)
+        "fail #{q("the declared secret #{path} holds the check's workspace, so it cannot be hidden without hiding the check")}"
+      end
+
+      # The one tmpfs, of the memory budget, that backs every private
+      # writable directory, with a directory for each.
+      def make_scratch(megabytes)
+        "mkdir #{SCRATCH} && mount -t tmpfs -o mode=0755,nosuid,nodev,size=#{megabytes}m reanimator-scratch #{SCRATCH} && " \
+          "mkdir -m 1777 #{SCRATCH}/tmp #{SCRATCH}/var-tmp #{SCRATCH}/shm && mkdir -m 0700 #{SCRATCH}/home " \
+          "|| fail 'could not make scratch space'"
+      end
+
+      # A devpts instance of the check's own, so no terminal of the user's
+      # is there to write to.
+      def own_terminals
+        "[ ! -d /dev/pts ] || { mount -t devpts -o newinstance,ptmxmode=0666,mode=0620 devpts /dev/pts && " \
+          "mount --bind /dev/pts/ptmx /dev/ptmx; } || fail 'could not give the check terminals of its own'"
       end
 
       # Covers dir with its directory of the shared scratch tmpfs.
