@@ -51,6 +51,10 @@ module Reanimator
     # Everything else here fails closed; an expiry nobody can read is not
     # evidence that the risk got smaller, so it is not treated as if it were.
     UNREADABLE_WAIVER = Verdict.new(:policy, "Accepted risk moved to an expiry that cannot be read, so it cannot be shown to be shorter.")
+    REVEALED_SECRET = Verdict.new(:policy, "Executed checks are no longer kept from this secret.")
+    HIDDEN_SECRET = Verdict.new(:benign, "Executed checks are kept from one more secret.")
+    RAISED_LIMIT = Verdict.new(:policy, "A resource limit was raised; a check may now use more before it is stopped.")
+    LOWERED_LIMIT = Verdict.new(:benign, "A resource limit was lowered.")
 
     # Scalar fields whose value simply must not change unnoticed.
     SCALAR_RULES = {
@@ -67,7 +71,9 @@ module Reanimator
     SET_RULES = [
       SetRule.new(:protected_paths, "protected path", UNPROTECTED_PATH, PROTECTED_PATH),
       SetRule.new(:support_matrix, "supported runtime", NARROWED_MATRIX, WIDENED_MATRIX),
-      SetRule.new(:security_controls, "security control", REMOVED_CONTROL, ADDED_CONTROL)
+      SetRule.new(:security_controls, "security control", REMOVED_CONTROL, ADDED_CONTROL),
+      SetRule.new(:secret_paths, "secret path", REVEALED_SECRET, HIDDEN_SECRET),
+      SetRule.new(:secret_env, "secret environment name", REVEALED_SECRET, HIDDEN_SECRET)
     ].freeze
 
     # One comparable field of a criterion that both snapshots record. Whether
@@ -115,7 +121,7 @@ module Reanimator
 
       DriftReport.new(
         repository: @current.repository, previous: @previous, current: @current,
-        changes: scalar_changes + autonomy_changes + set_changes + criteria_changes + waiver_changes
+        changes: scalar_changes + autonomy_changes + set_changes + limit_changes + criteria_changes + waiver_changes
       )
     end
 
@@ -179,6 +185,17 @@ module Reanimator
 
         (before - after).map { |value| change(rule.subject, :removed, rule.on_removed, from: value) } +
           (after - before).map { |value| change(rule.subject, :added, rule.on_added, to: value) }
+      end
+    end
+
+    def limit_changes
+      before = @previous.effective_limits
+      after = @current.effective_limits
+      ResourceLimits::KEYS.filter_map do |key|
+        next if before[key] == after[key]
+
+        verdict = (after[key] > before[key]) ? RAISED_LIMIT : LOWERED_LIMIT
+        change("limit #{key}", :changed, verdict, from: before[key], to: after[key])
       end
     end
 

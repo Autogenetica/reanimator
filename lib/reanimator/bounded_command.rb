@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require "open3"
 require "timeout"
 
 module Reanimator
@@ -11,9 +10,14 @@ module Reanimator
   # discovered commands with globs (for example `gem build *.gemspec`) behave as
   # they do in CI.
   #
-  # The child is started as its own process-group leader and, on timeout, the
-  # *entire group* is signalled - not just the `sh` parent - so a spawned
-  # grandchild (the actual test or build process) cannot outlive the bound.
+  # The child is started as the leader of a new session - and so of a new
+  # process group - and, on timeout, the *entire group* is signalled - not
+  # just the `sh` parent - so a spawned grandchild (the actual test or build
+  # process) cannot outlive the bound. The new session also takes away the
+  # terminal Reanimator was started from: a command that kept it could open
+  # /dev/tty and push keystrokes (TIOCSTI) for the user's shell to run once
+  # Reanimator exits (the bubblewrap --new-session fix, CVE-2017-5226). Its
+  # input is /dev/null.
   #
   # An optional argv prefix wraps the shell - {EgressControl} and
   # {Confinement} use it to run the command inside namespaces. An optional
@@ -42,10 +46,8 @@ module Reanimator
     # @return [Result]
     def run(command, chdir:, timeout:, prefix: [], env: nil, rlimits: {})
       started = clock
-      spawn = env ? [env, *prefix] : prefix
-      options = {chdir: chdir, pgroup: true, unsetenv_others: !env.nil?, **rlimits}
-      stdin, out_and_err, wait_thread = Open3.popen2e(*spawn, "sh", "-c", command, **options)
-      stdin.close
+      out_and_err, wait_thread = start([*(env ? [env] : []), *prefix, "sh", "-c", command],
+        chdir: chdir, unsetenv_others: !env.nil?, **rlimits)
       out_and_err.binmode
 
       output = +"".b
@@ -83,6 +85,24 @@ module Reanimator
         duration: (clock - started).round(2),
         timed_out: timed_out
       )
+    end
+
+    # Forks, makes the child a session leader with no terminal, and execs
+    # argv in it with output to a pipe. Ruby's spawn offers a new process
+    # group but not a new session, hence the fork.
+    # @return [Array(IO, Thread)] the output pipe and the child's waiter
+    def start(argv, **options)
+      reader, writer = IO.pipe
+      pid = Process.fork do
+        reader.close
+        Process.setsid
+        exec(*argv, in: File::NULL, out: writer, err: writer, **options)
+      rescue Exception => e # standard:disable Lint/RescueException - the child must end here, and say why
+        writer.write("reanimator: could not start the command: #{e.message}\n")
+        exit!(127)
+      end
+      writer.close
+      [reader, Process.detach(pid)]
     end
 
     # Signals the whole process group led by pid (the negative-pid form), so

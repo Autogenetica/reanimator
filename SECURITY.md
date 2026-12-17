@@ -33,44 +33,79 @@ disclosure timeline.
   confined (below). Under `balanced` the network is
   not restricted: its package-registry allowlist is advisory, and every executed
   baseline says so.
-- **Executed checks are confined on Linux** (ADR-010). With unprivileged user
-  namespaces, each check runs in its own user, mount, PID and IPC namespaces:
-  every mount read-only except its disposable copy; a private tmpfs on `/tmp`,
-  `/var/tmp` and `/dev/shm`; `$HOME` masked, with only the Ruby, gem and
-  Bundler directories under it bound back read-only; the user's runtime
-  directory and Docker's socket masked; a fresh `/proc` showing only the
-  check's own processes; and every process it started ended when it ends. The
-  command runs in a second, inner user namespace as the invoking user's own
-  uid with no capabilities, so it cannot unmount a mask or remount anything
-  writable. A probe proves each of these on the host, once per process,
-  before any check is trusted to it.
-- **Confinement follows the posture.** `strict` and `local` require it: where
-  it cannot be proven - macOS, or Linux without unprivileged user namespaces -
-  Reanimator refuses to execute and says why. `balanced` and `custom` confine
-  where it is proven and otherwise run checks unconfined, and the `Mode:` line
-  says so: such a check runs as you, can read your home directory and can
-  write outside its copy. A contract that declares secret paths
-  (`security.secrets.paths`) requires confinement under every posture.
+- **No terminal, for every executed check.** Each check starts in a new
+  session with `/dev/null` as input, so it cannot open the terminal
+  Reanimator was started from and inject keystrokes into the user's shell
+  (TIOCSTI).
+- **Executed checks are confined on Linux** (ADR-010). This needs
+  unprivileged user namespaces and an ordinary user: Reanimator refuses to
+  confine as root.
+  - Each check runs in its own user, mount, PID and IPC namespaces.
+  - Every mount is read-only except its disposable copy.
+  - `/tmp`, `/var/tmp`, `/dev/shm` and `$HOME` are replaced by one private
+    tmpfs. Only the Ruby, gem and Bundler directories under `$HOME` are
+    bound back, read-only, and known credential files in them are masked
+    again (`~/.gem/credentials`, `~/.local/share/gem/credentials`,
+    `~/.config/gem/credentials`, `~/.bundle/config`, `~/.netrc`,
+    `$GEM_HOME/credentials`).
+  - The user's runtime directory is masked, and so are the sockets of
+    Docker, containerd, Podman, the D-Bus system bus, systemd and snapd.
+  - It gets its own terminals (devpts) and a fresh `/proc` showing only its
+    own processes.
+  - Every process it started ends when it ends.
+  - The command runs in a second, inner user namespace as the invoking
+    user's own uid with no capabilities, so it cannot unmount a mask or
+    remount anything writable.
+  - A probe proves each of these on the host, once per process, before any
+    check is trusted to it. For the process limit, the probe starts more
+    processes than it allows and counts what ran.
+- **Confinement follows the posture.**
+  - `strict` and `local` require it. Where it cannot be proven (macOS, Linux
+    without unprivileged user namespaces, or running as root), Reanimator
+    refuses to execute and says why.
+  - `balanced` and `custom` confine where it is proven and otherwise run
+    checks unconfined, and the `Mode:` line says so. Such a check runs as
+    you, can read your home directory and Reanimator's own environment
+    (`/proc/<ppid>/environ`, `ps eww`), and can write outside its copy.
+  - A contract that declares secrets (`security.secrets.paths` or
+    `security.secrets.env`) requires confinement under every posture.
+  - A declared secret that holds the check's workspace stops the check with
+    an error.
 - **Environment allowlist, everywhere.** Executed checks receive only `PATH`,
   `HOME`, `USER`, `LOGNAME`, locale (`LANG`, `LANGUAGE`, `LC_*`), `TERM`, `TZ`,
   `CI`, `NO_COLOR`, `SSL_CERT_FILE`/`SSL_CERT_DIR`, and the Ruby, gem and
   Bundler settings that select a toolchain (`GEM_*`, `RUBY*`, `RBENV_*`, and
-  named `BUNDLE_*` settings - never `BUNDLE_<HOST>` credentials). Tokens,
+  named `BUNDLE_*` settings, never `BUNDLE_<HOST>` credentials). Tokens,
   proxy settings, `SSH_AUTH_SOCK` and `TMPDIR` are not passed. A contract can
-  drop more names (`security.secrets.env`) and cannot add one back.
-- **Resource limits.** Per check: 30 minutes of CPU, 4 GiB of address space,
-  512 processes, 1024 open files, configurable under `security.limits` and
-  capped by the safety floor (7200 s, 16 GiB, 4096, 65536). Address space is
-  limited on Linux only (macOS rejects the limit), and the process count only
-  inside confinement (outside it the kernel counts every process the user
-  owns). A check that runs into a limit is an error, unproven, never a failure
-  or a pass.
-- **Known limitations.** macOS has no confinement yet (Apple `container` is
-  planned). Under `balanced`, an unconfined check still runs as you. Confined
-  checks under `balanced` keep network access (the registry allowlist is
-  advisory), and with it the host's abstract Unix sockets. The process
-  running Reanimator is not itself confined. Treat `--execute` on untrusted
-  repositories accordingly; it is off by default.
+  drop more names (`security.secrets.env`) and cannot add one back. This
+  filters what the check is given; it does not stop an unconfined check
+  reading Reanimator's own environment (above), and Reanimator does not
+  scrub its own, since those interfaces show the environment it was started
+  with.
+- **Resource limits, per process.** 30 minutes of CPU, 4 GiB of address
+  space and 1024 open files per process, and, when confined, 512 processes
+  per check. Configure them under `security.limits`; the safety floor caps
+  them (7200 s, 16 GiB, 4096, 65536).
+  - Address space is limited on Linux only (macOS rejects the limit).
+  - The process count applies only inside confinement (outside it the
+    kernel counts every process the user owns).
+  - A confined check's scratch space (`/tmp`, `/var/tmp`, `/dev/shm`,
+    `$HOME`) is one tmpfs of `memory_mb` in total.
+  - **Not limited:** memory across a check's processes, and disk written
+    into its workspace.
+  - A check that runs into a limit is an error, unproven, never a failure
+    or a pass.
+- **Known limitations.**
+  - macOS has no confinement yet (Apple `container` is planned).
+  - Under `balanced`, an unconfined check still runs as you, and an
+    unconfined check that times out can leave a process that made its own
+    session running.
+  - Confined checks under `balanced` keep network access (the registry
+    allowlist is advisory), and with it the host's abstract Unix sockets.
+  - Filesystem sockets other than those listed above stay reachable.
+  - The process running Reanimator is not itself confined.
+  - Treat `--execute` on untrusted repositories accordingly; it is off by
+    default.
 - **Non-bypassable safety floor.** No configuration layer may loosen verifier
   isolation, remove protected paths (`.reanimator.yml`, workflows, CODEOWNERS),
   or enable automatic merge in v1.

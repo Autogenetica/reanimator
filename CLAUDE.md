@@ -36,7 +36,7 @@ changing a single line of code*. Read-only first, and read-only by default.
 
 ```bash
 bin/setup                                       # bundle install
-bundle exec rake                                # specs + StandardRB (expect 498 examples; 7 pending off Linux, 1 on it)
+bundle exec rake                                # specs + StandardRB (expect 515 examples; 12 pending off Linux, 2 on it as an ordinary user)
 bundle exec exe/reanimator baseline . --execute  # prove this repo on itself
 bundle exec exe/reanimator contract .            # resolved contract, incl. security posture
 bundle exec exe/reanimator drift .               # compare with the committed snapshot (CI does)
@@ -70,12 +70,13 @@ This repository stewards itself: the `stewardship` CI job runs
 snapshot is re-recorded in the same pull request: a changed intent, profile or
 posture, widened autonomy, an unprotected path, a narrowed Ruby matrix, a
 removed security control, a dropped or relaxed required criterion, a moved
-evaluator, a criterion whose command disappeared, or a waiver added, extended,
-or given an expiry that cannot be read. A lost command counts even on an optional
+evaluator, a criterion whose command disappeared, a waiver added, extended,
+or given an expiry that cannot be read, a secret path or environment name no
+longer hidden from executed checks, or a raised resource limit. A lost command counts even on an optional
 check, while dropping that check is benign: a criterion that stays but proves
 nothing is a silent hole, where a removed one is a visible decision. Benign
 changes — a renamed command, narrowed autonomy, a dropped optional check, a
-wider matrix — only show in the drift report, so re-record after those too, or
+wider matrix, a newly hidden secret, a lowered limit — only show in the drift report, so re-record after those too, or
 the snapshot goes stale. Drift recognises one repository across transports only
 on github.com, gitlab.com and bitbucket.org; other remotes must match exactly.
 The drift step is skipped in forks, whose origin is a different repository.
@@ -91,8 +92,9 @@ Each of these was stopped on purpose, not forgotten.
    checks run as the invoking user, repository code can outlive its command,
    read a later process's token, or rewrite the proposal `submit` trusts.
    Separate processes are not a boundary without user and filesystem
-   isolation. Linux confinement now exists (ADR-010); `submit` may resume only
-   requiring a `repair --propose` run that was *proven* confined (decision 5).
+   isolation. Linux confinement is being built (ADR-010, PR #33); `submit`
+   stays paused until that is merged and has passed review, and will then
+   require a `repair --propose` run that was *proven* confined (decision 5).
 2. **The rest of §12 isolation.** Denied egress is enforced or refused
    (`EgressControl`, ADR-007), and on Linux executed checks are confined to
    their workspace, given an environment allowlist and held to resource

@@ -75,7 +75,7 @@ RSpec.describe Reanimator::ExecutionBoundary do
 
       expect(result.result_for(:suite)).to be_verified
       expect(mode(result)).to include("not confined (no Linux namespaces on arm64-darwin25): checks ran as you, " \
-        "able to read your home directory and write outside their copy")
+        "able to read your home directory and Reanimator's own environment, and to write outside their copy")
     end
 
     it "confines where the host proves it, without denying the network" do
@@ -86,12 +86,19 @@ RSpec.describe Reanimator::ExecutionBoundary do
       expect(backend.calls.first).to include(net: false)
     end
 
+    it "refuses once the contract declares secret environment names, which Reanimator's own environment would give away" do
+      unconfinable
+      result = baseline(:balanced, run: "true", security: "secrets:\n  env: [AWS_PROFILE]")
+
+      expect(result.execution_refused?).to be(true)
+    end
+
     it "refuses once the contract declares secret paths that only confinement can hide" do
       unconfinable
       result = baseline(:balanced, run: "true", security: "secrets:\n  paths: [\"~/.aws\"]")
 
       expect(result.execution_refused?).to be(true)
-      expect(mode(result)).to include("contract's secret paths (security.secrets.paths) requires checks confined")
+      expect(mode(result)).to include("contract's secrets (security.secrets) requires checks confined")
     end
   end
 
@@ -99,6 +106,7 @@ RSpec.describe Reanimator::ExecutionBoundary do
     before { unconfinable }
 
     it "passes only the environment allowlist, minus what the contract drops" do
+      confine_with([])
       ENV["REANIMATOR_SPEC_TOKEN"] = "token"
       result = baseline(:balanced, run: 'test -z "$REANIMATOR_SPEC_TOKEN" && test -z "$LANG" && test -n "$PATH"',
         security: "secrets:\n  env: [LANG]")

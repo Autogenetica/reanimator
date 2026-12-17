@@ -15,23 +15,36 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   gem and Bundler directories under it kept read-only; a fresh `/proc` showing
   only its own processes; and nothing it started still running once it ends.
   The command runs as your own uid in a second namespace with no
-  capabilities, so it cannot unmount what hides your files. A probe proves
-  every property on the host before any check is trusted to it. `strict` and
+  capabilities, so it cannot unmount what hides your files. Known credential
+  files (`~/.gem/credentials`, `~/.bundle/config`, `~/.netrc`, ...) stay
+  masked even inside kept toolchain directories, and so do the common system
+  sockets (Docker, containerd, D-Bus). A probe proves every property on the
+  host before any check is trusted to it, including the process limit, which
+  it runs into rather than reads. As root, confinement is never proven: the
+  kernel holds root to no process limit. `strict` and
   `local` now *require* confinement and refuse to execute where it cannot be
   proven (macOS, or Linux without unprivileged user namespaces), as they
   already did for denied egress; `balanced` and `custom` confine where they
   can and otherwise say on the `Mode:` line that checks ran unconfined.
+- **No check gets your terminal.** Every executed check starts in a session
+  of its own with `/dev/null` as input, so it cannot open the terminal you
+  ran Reanimator from and type commands into your shell (TIOCSTI).
 - **Checks get an environment allowlist, not your environment.** `PATH`,
   `HOME`, locale, `CI` and the Ruby, gem and Bundler settings that choose a
   toolchain pass; tokens, `BUNDLE_<HOST>` credentials, proxies and
   `SSH_AUTH_SOCK` do not. Everywhere, confined or not.
-- **Per-check resource limits:** 30 minutes of CPU, 4 GiB of address space,
-  512 processes and 1024 open files by default, set under `security.limits`
-  and capped by the safety floor. A check that runs into one is an `error`
+- **Resource limits:** per process, 30 minutes of CPU, 4 GiB of address
+  space and 1024 open files, and, when confined, 512 processes and one
+  shared tmpfs of 4 GiB per check; set under `security.limits` and capped
+  by the safety floor. Memory across a check's processes and disk in its
+  workspace are not limited, and the `Mode:` line says so. A check that runs into one is an `error`
   naming the limit and the key that raises it - unproven, not a failure.
 - **`security.secrets`** in `.reanimator.yml` adds paths to hide (`paths:`)
   and environment names to drop (`env:`); it cannot unhide a default.
-  Declaring a path makes confinement required under every posture.
+  Declaring either makes confinement required under every posture, since an
+  unconfined check could read a dropped variable from Reanimator's own
+  environment. Drift reports a secret no longer hidden, or a raised limit, as
+  a policy change.
 
 ### Changed
 

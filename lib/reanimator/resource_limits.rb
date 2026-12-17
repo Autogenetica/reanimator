@@ -89,17 +89,23 @@ module Reanimator
       options
     end
 
-    # The limits that hold for a check on this host, as the report states them.
+    # The limits that hold for a check on this host, as the report states
+    # them: per process or per check, and what no limit covers. Address space
+    # and CPU bound each process, so a check's processes together may use
+    # more; nothing bounds what a check writes into its workspace.
     def describe(confined:, platform: RUBY_PLATFORM)
-      applied = [:cpu_seconds]
-      applied << :memory_mb if platform.include?("linux")
-      applied << :processes if confined
-      applied << :open_files
-      text = applied.map { |key| "#{values[key]}#{UNITS[key]}#{" CPU" if key == :cpu_seconds}" }.join(", ")
-      missing = KEYS - applied
-      return "limits #{text}" if missing.empty?
-
-      "limits #{text}; no #{missing.map { |key| LABELS[key] }.join(" or ")} limit here"
+      linux = platform.include?("linux")
+      per_process = ["#{self[:cpu_seconds]}s CPU"]
+      per_process << "#{self[:memory_mb]} MiB address space" if linux
+      per_process << "#{self[:open_files]} open files"
+      parts = ["limits per process #{per_process.join(", ")}"]
+      parts << "per check #{self[:processes]} processes, #{self[:memory_mb]} MiB of scratch space" if confined
+      missing = []
+      missing << :memory_mb unless linux
+      missing << :processes unless confined
+      parts << "no #{missing.map { |key| LABELS[key] }.join(" or ")} limit here" if missing.any?
+      parts << "not limited: memory across processes, disk in the workspace"
+      parts.join("; ")
     end
 
     # The limit a failed check met, or nil.

@@ -42,11 +42,15 @@ RSpec.describe Reanimator::ResourceLimits do
     end
   end
 
-  it "states which limits hold, and which this host cannot apply" do
+  # Review of #33: "512 MiB" read as a per-check budget while each of 512
+  # processes could take that much, and disk was unbounded.
+  it "states which limits hold and per what, and what no limit covers" do
     expect(described_class.default.describe(confined: true, platform: "x86_64-linux"))
-      .to eq("limits 1800s CPU, 4096 MiB, 512 processes, 1024 open files")
+      .to eq("limits per process 1800s CPU, 4096 MiB address space, 1024 open files; per check 512 processes, " \
+        "4096 MiB of scratch space; not limited: memory across processes, disk in the workspace")
     expect(described_class.default.describe(confined: false, platform: "arm64-darwin25"))
-      .to eq("limits 1800s CPU, 1024 open files; no memory (address space) or process count limit here")
+      .to eq("limits per process 1800s CPU, 1024 open files; no memory (address space) or process count limit here; " \
+        "not limited: memory across processes, disk in the workspace")
   end
 
   describe "#met_by" do

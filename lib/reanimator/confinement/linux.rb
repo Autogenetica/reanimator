@@ -15,12 +15,19 @@ module Reanimator
     #
     # - every mount re-mounted read-only;
     # - the disposable workspace bind-mounted back read-write;
-    # - a private tmpfs on /tmp, /var/tmp and /dev/shm;
-    # - $HOME masked by an empty tmpfs, with the Ruby, gem and Bundler
-    #   directories under it bound back read-only so `bundle exec` works;
-    # - the user's runtime directory and Docker's socket masked, since a
-    #   socket on a read-only mount still accepts connections;
-    # - each path the contract declares secret masked;
+    # - /tmp, /var/tmp, /dev/shm and $HOME replaced by directories of one
+    #   private scratch tmpfs, sized by the memory limit and shared, so the
+    #   four together hold no more than that;
+    # - the Ruby, gem and Bundler directories under $HOME bound back
+    #   read-only so `bundle exec` works, with known credential files in
+    #   them masked again;
+    # - the user's runtime directory and the common system sockets (Docker,
+    #   containerd, D-Bus, ...) masked, since a socket on a read-only mount
+    #   still accepts connections;
+    # - each path the contract declares secret masked, and a check refused
+    #   outright when a declared secret holds its own workspace;
+    # - a terminal namespace (devpts) of its own, so no other terminal of
+    #   the user's is there to write to;
     # - a fresh /proc for a new PID namespace, so the check sees only its own
     #   processes (another process's /proc/<pid>/environ is out of reach) and,
     #   when it ends, every process it started ends with it;
@@ -38,6 +45,25 @@ module Reanimator
       # Where staged mounts wait while the masks go up. It is covered by a
       # private tmpfs of its own before the check runs.
       STAGE = "/dev/shm"
+
+      # The one tmpfs that backs every private, writable directory.
+      SCRATCH = "#{STAGE}/scratch"
+
+      # Credential files a check never needs, under a home whose toolchain
+      # directories are bound back: Rubygems' API keys, Bundler's user
+      # config (where `bundle config` keeps source credentials) and netrc.
+      CREDENTIAL_FILES = %w[
+        .gem/credentials .local/share/gem/credentials .config/gem/credentials .bundle/config .netrc
+      ].freeze
+
+      # Sockets that would hand a check more than its own process: a
+      # container runtime (root on the host), the system bus, systemd. Other
+      # filesystem sockets stay reachable; ADR-010 and SECURITY.md say so.
+      SOCKETS = %w[
+        /run/docker.sock /var/run/docker.sock /run/containerd/containerd.sock /run/podman/podman.sock
+        /run/dbus/system_bus_socket /var/run/dbus/system_bus_socket /run/systemd/private /run/snapd.socket
+        /run/snapd-snap.socket
+      ].freeze
 
       # A setup step that fails prints this and exits with SETUP_FAILED, so
       # a check that never started reads as an error, not a failure.
@@ -66,8 +92,8 @@ module Reanimator
       module_function
 
       def description
-        "confined to its workspace by Linux namespaces, proven on this host: read-only system, home and secrets " \
-          "hidden, private /tmp, no process outlives its check"
+        "confined to its workspace by Linux namespaces, proven on this host: read-only system, home, credential " \
+          "files and declared secrets hidden, private /tmp, no terminal, no capabilities, no process outlives its check"
       end
 
       # The argv placed in front of `sh -c <command>`.
@@ -87,30 +113,36 @@ module Reanimator
       def layout(workspace:, env:, secrets:, keep:)
         workspace = File.realpath(workspace)
         home = home_of(env)
-        hidden = secrets.expanded_paths(env["HOME"]).filter_map { |path| real(path) }
-          .reject { |path| path == "/" || inside?(workspace, path) }
+        declared = secrets.expanded_paths(env["HOME"]).filter_map { |path| real(path) }
+        covering, hidden = declared.partition { |path| inside?(workspace, path) }
         keep = keep.filter_map { |path| real(path) }
           .select { |path| home && inside?(path, home) && path != home }
           .reject { |path| hidden.any? { |secret| inside?(path, secret) } }
         {
           workspace: workspace,
+          covering: covering,
           scratch: ["/tmp", "/var/tmp"].select { |dir| File.directory?(dir) },
           home: home,
           keep: outermost(keep),
           sealed: [runtime_dir].compact,
-          hidden: hidden + docker_sockets
+          hidden: (hidden + credential_files(env).filter_map { |path| real(path) } + sockets).uniq
         }
       end
 
       # The setup script, run as root in the outer namespace.
       def script(layout, limits)
-        size = "#{limits[:memory_mb]}m"
         held = [layout[:workspace], *layout[:keep]]
         [
           FUNCTIONS,
+          *layout[:covering].map do |path|
+            "fail #{q("the declared secret #{path} holds the check's workspace, so it cannot be hidden without hiding the check")}"
+          end,
           "[ -d #{STAGE} ] || fail 'there is no #{STAGE} to stage mounts in'",
           "mount -t proc proc /proc || fail 'could not mount /proc for the check'",
           "mount -t tmpfs -o mode=0700,size=1m reanimator-stage #{STAGE} || fail 'could not stage mounts'",
+          "mkdir #{SCRATCH} && mount -t tmpfs -o mode=0755,nosuid,nodev,size=#{limits[:memory_mb]}m reanimator-scratch #{SCRATCH} && " \
+            "mkdir -m 1777 #{SCRATCH}/tmp #{SCRATCH}/var-tmp #{SCRATCH}/shm && mkdir -m 0700 #{SCRATCH}/home " \
+            "|| fail 'could not make scratch space'",
           *held.each_with_index.map do |path, index|
             readonly = index.zero? ? "" : " && ro_at #{STAGE}/#{index}"
             "mkdir #{STAGE}/#{index} && mount --bind #{q path} #{STAGE}/#{index}#{readonly} || fail #{q("could not hold #{path}")}"
@@ -120,13 +152,15 @@ module Reanimator
           "  case \"$mp\" in #{STAGE}|#{STAGE}/*|/proc|/proc/*) continue ;; esac",
           "  ro \"$mp\" \"$opts\"",
           "done < /proc/self/mountinfo",
-          *layout[:scratch].map { |dir| tmpfs(dir, "mode=1777,size=#{size}") },
+          "[ ! -d /dev/pts ] || { mount -t devpts -o newinstance,ptmxmode=0666,mode=0620 devpts /dev/pts && " \
+            "mount --bind /dev/pts/ptmx /dev/ptmx; } || fail 'could not give the check terminals of its own'",
+          *layout[:scratch].map { |dir| scratch(dir, (dir == "/tmp") ? "tmp" : "var-tmp") },
           *layout[:sealed].map { |dir| tmpfs(dir, "ro,mode=0700,size=4k") },
-          *(layout[:home] ? [tmpfs(layout[:home], "mode=0700,size=#{size}")] : []),
+          *(layout[:home] ? [scratch(layout[:home], "home")] : []),
           *held.each_with_index.drop(1).map { |path, index| move(index, path) },
           move(0, layout[:workspace]),
           *layout[:hidden].map { |path| hide(path) },
-          tmpfs(STAGE, "mode=1777,nosuid,nodev,size=#{size}"),
+          "mount --bind #{SCRATCH}/shm #{STAGE} || fail 'could not mask #{STAGE}'",
           "cd #{q layout[:workspace]} || fail 'could not enter the workspace'",
           "command -v prlimit >/dev/null || fail 'prlimit is not installed'",
           "exec prlimit --nproc=#{limits[:processes]}:#{limits[:processes]} " \
@@ -136,6 +170,11 @@ module Reanimator
 
       def tmpfs(dir, options)
         "mkdir -p #{q dir} && mount -t tmpfs -o #{options} tmpfs #{q dir} || fail #{q("could not mask #{dir}")}"
+      end
+
+      # Covers dir with its directory of the shared scratch tmpfs.
+      def scratch(dir, name)
+        "mkdir -p #{q dir} && mount --bind #{SCRATCH}/#{name} #{q dir} || fail #{q("could not mask #{dir}")}"
       end
 
       def move(index, path)
@@ -174,8 +213,15 @@ module Reanimator
         dir if File.directory?(dir)
       end
 
-      def docker_sockets
-        %w[/run/docker.sock /var/run/docker.sock].filter_map { |path| real(path) }.uniq
+      def sockets = SOCKETS.filter_map { |path| real(path) }.uniq
+
+      # Where the check's home and Rubygems keep credentials.
+      def credential_files(env)
+        home = env["HOME"].to_s
+        listed = home.empty? ? [] : CREDENTIAL_FILES.map { |file| File.join(home, file) }
+        gem_home = env["GEM_HOME"].to_s
+        listed << File.join(gem_home, "credentials") unless gem_home.empty?
+        listed.uniq
       end
 
       def real(path)

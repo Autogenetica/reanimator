@@ -33,9 +33,12 @@ module Reanimator
       end
     end
 
-    # A declared path can only be hidden by confinement, so declaring one
-    # makes confinement required under every posture.
-    def paths? = paths.any?
+    # Only confinement keeps either promise: a declared path can only be
+    # hidden by it, and a dropped environment name is still readable from
+    # Reanimator's own environment (/proc/<ppid>/environ, `ps eww`) by a
+    # check that is not confined. Declaring either makes confinement
+    # required under every posture.
+    def require_confinement? = !empty?
 
     def empty? = paths.empty? && env.empty?
 

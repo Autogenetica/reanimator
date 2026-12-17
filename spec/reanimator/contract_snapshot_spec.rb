@@ -127,4 +127,14 @@ RSpec.describe Reanimator::ContractSnapshot do
     File.write(garbage, "not json at all")
     expect { described_class.load(garbage) }.to raise_error(Reanimator::ContractError, /not a valid/)
   end
+
+  it "records what a contract hides from executed checks and the limits it changes, and only those" do
+    yaml = "version: 1\nintent: maintain\nprofile: generic\nsecurity:\n  secrets:\n    paths: [\"~/.aws\"]\n" \
+      "    env: [AWS_PROFILE]\n  limits:\n    processes: 256\n"
+    snapshot = described_class.of(contract_for(".reanimator.yml" => yaml))
+    restored = described_class.from_h(JSON.parse(snapshot.to_json))
+
+    expect([restored.secret_paths, restored.secret_env, restored.limits]).to eq([["~/.aws"], ["AWS_PROFILE"], {processes: 256}])
+    expect(described_class.of(contract_for("README.md" => "# x")).to_h).not_to include(:secret_paths, :secret_env, :limits)
+  end
 end

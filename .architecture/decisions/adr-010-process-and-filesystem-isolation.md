@@ -146,16 +146,25 @@ so a baseline and a family gate cannot differ.
 
 `Confinement::Linux` runs `unshare --user --map-root-user --mount --pid --ipc
 --fork --kill-child` (plus `--net` when egress is denied, so one prefix does
-both) around a setup script that, as root of that namespace: mounts a fresh
-`/proc`; stages the workspace and the toolchain directories under `$HOME` on
-a scratch tmpfs; re-mounts every mount read-only, repeating the flags the
-kernel locks; puts private tmpfs on `/tmp`, `/var/tmp` and `/dev/shm`; masks
-`$HOME`, `/run/user/<uid>` (read-only) and Docker's socket; moves the
-workspace back read-write and the toolchain read-only; masks each declared
-secret path; then `exec`s `prlimit --nproc` and an inner `unshare --user
---mount --map-user=<uid> --map-group=<gid>` that runs the check.
-`Confinement::Linux::Probe` runs that prefix in a throwaway layout and proves
-each property; a check whose setup fails is an `error`, not a failure.
+both) around a setup script that, as root of that namespace:
+
+- mounts a fresh `/proc`;
+- stages the workspace and the toolchain directories under `$HOME`;
+- makes one scratch tmpfs, sized by `memory_mb`;
+- re-mounts every mount read-only, repeating the flags the kernel locks;
+- mounts a terminal namespace (devpts) of its own;
+- replaces `/tmp`, `/var/tmp`, `/dev/shm` and `$HOME` with directories of
+  the scratch tmpfs;
+- masks `/run/user/<uid>` (read-only) and the common system sockets;
+- moves the workspace back read-write and the toolchain read-only;
+- masks known credential files and each declared secret;
+- then `exec`s `prlimit --nproc` and an inner `unshare --user --mount
+  --map-user=<uid> --map-group=<gid>` that runs the check.
+
+`BoundedCommand` starts every command, confined or not, in a new session
+with `/dev/null` as its input. `Confinement::Linux::Probe` runs the prefix
+and proves each property; a check whose setup fails is an `error`, not a
+failure.
 
 ### Where the build departs from, or adds to, the design above
 
@@ -164,8 +173,14 @@ each property; a check whose setup fails is an `error`, not a failure.
    $HOME` or remount `/` read-write. Entering a less privileged namespace
    locks every mount (the kernel refuses to unmount a locked mount or clear a
    locked read-only flag), and the check, mapped to the invoking user's uid,
-   holds no capabilities at all. The probe tests both escapes, from the check
-   and from a namespace the check makes.
+   holds no capabilities. The probe tests both escapes, from the check and
+   from a namespace the check makes, and reads `CapEff`. **As root this
+   cannot hold:** the check would be uid 0 with every capability in its
+   namespace, and the kernel never holds root to a process limit. The probe
+   therefore fails as root and says so: `strict` and `local` refuse, and
+   `balanced` runs unconfined. Run Reanimator as an ordinary user. (Mapping
+   root to an unprivileged uid would need the workspace and toolchain
+   re-owned; not built.)
 2. **A fresh `/proc`.** The design kept the host's `/proc`, which is enough
    to end every process with the check, but leaves `/proc/<pid>/environ` of
    the user's other processes readable - including Reanimator's own, which
@@ -175,47 +190,83 @@ each property; a check whose setup fails is an `error`, not a failure.
    systempaths=unconfined` to its throwaway containers. Hosted runners need
    only the `sysctl` ADR-007 documents, which the stewardship job now runs
    too.
-3. **More than `$HOME` is masked by default:** the runtime directory and
-   Docker's socket, because a socket on a read-only mount still accepts
-   connections (Docker's would be root on the host); and an IPC namespace
-   keeps SysV and POSIX IPC private.
-4. **Declared secret paths make confinement required under every posture.**
-   Decision 1 makes it best effort under `balanced`; a contract that names a
-   path to hide has stated a promise only confinement can keep, so it is
-   refused rather than run with the path visible. `custom` is otherwise
-   treated as `balanced` (best effort): it declares no egress rule, and
-   confinement only ever takes access away.
-5. **Limits are applied where the host honours them.** CPU time and open
-   files everywhere; address space on Linux only (macOS rejects RLIMIT_AS
-   with EINVAL); the process count only inside confinement, where the inner
-   namespace's count is the check's own - outside one, RLIMIT_NPROC counts
-   every process the user owns (1300 on the Mac this was built on), so 512
-   would stop a desktop session from forking. The `Mode:` line names what
-   holds. Keys: `security.limits.{cpu_seconds, memory_mb, processes,
-   open_files}`; floor caps 7200, 16384, 4096, 65536. A value above a cap is
-   cut to it with a note, as the floor clamps autonomy, rather than refused.
-6. **Which limit a check met is read from how it ended** - SIGXCPU (the CPU
-   hard limit sits 5 s above the soft one so the cause is named), or its own
-   output (`failed to allocate memory`, `Cannot fork`, `Too many open
-   files`). Only a check that already failed is read this way, so a misread
-   turns a failure into an error - both block - and never anything into a
-   pass.
-7. **The environment allowlist applies to every executed check,** confined
-   or not, since it needs no kernel support. It starts from the environment
-   Reanimator was started with (`Bundler.original_env`), so `bundle exec
-   reanimator` does not hand a check Reanimator's own Gemfile.
-8. **Not in drift yet.** Declared secrets and changed limits change the
-   contract's fingerprint (`policy_version`), but the drift snapshot does not
-   record them, so removing a secret path or raising a limit is not reported
-   as policy drift. A follow-up.
+3. **No terminal.** A check that kept Reanimator's controlling terminal could
+   open `/dev/tty` and push keystrokes (TIOCSTI) for the user's shell to run
+   after Reanimator exited - a full escape, found in review of #33.
+   `BoundedCommand` now forks, calls `setsid` and execs, for every check,
+   confined or not (the bubblewrap `--new-session` fix for CVE-2017-5226);
+   input is `/dev/null`. Confined checks also get their own devpts, so no
+   other terminal of the user's is there to write to. The probe proves that
+   `/dev/tty` cannot be opened and that `/dev/pts` holds nothing else.
+4. **More is masked than `$HOME`.**
+   - Known credential files are masked again after the toolchain is bound
+     back: `~/.gem/credentials`, `~/.local/share/gem/credentials`,
+     `~/.config/gem/credentials`, `~/.bundle/config`, `~/.netrc` and
+     `$GEM_HOME/credentials`. Review found `BUNDLE_PATH=~/.bundle` exposing
+     `~/.bundle/config` and `GEM_HOME=~/.gem` exposing `~/.gem/credentials`.
+   - The runtime directory is masked, and so are the common sockets of
+     Docker, containerd, Podman, the D-Bus system bus, systemd and snapd. A
+     socket on a read-only mount still accepts connections, and Docker's
+     would be root on the host.
+   - An IPC namespace keeps SysV and POSIX IPC private.
+   - Other filesystem sockets stay reachable, and under `balanced` the
+     host's abstract sockets do too (no network namespace there).
+5. **Declared secrets make confinement required under every posture** - both
+   `secrets.paths` and, after review, `secrets.env`. An unconfined check can
+   read Reanimator's own environment (`/proc/<ppid>/environ` on Linux, `ps
+   eww` on macOS), so dropping a name from the check's environment hides
+   nothing without confinement. The owner kept this rule (review of #33).
+   Reanimator does not scrub its own `ENV`: those interfaces read the
+   environment block the process was started with, which `ENV.delete` does
+   not erase. The unconfined `Mode:` line says the check could read it.
+   `custom` is otherwise treated as `balanced` (best effort): it declares no
+   egress rule, and confinement only ever takes access away. A declared
+   secret that holds the check's own workspace (for example `/data` with
+   `TMPDIR=/data/tmp`) stops the check with an `error` naming it, rather than
+   being dropped silently.
+6. **Limits are per process, and the report says so.**
+   - CPU time and open files apply everywhere. Address space applies on
+     Linux only (macOS rejects RLIMIT_AS with EINVAL).
+   - The process count applies only inside confinement, where the count is
+     the check's own. Outside it, RLIMIT_NPROC counts every process the user
+     owns (1300 on the Mac this was built on). The probe starts more
+     processes than a small limit allows and counts what ran, rather than
+     reading the limit.
+   - `/tmp`, `/var/tmp`, `/dev/shm` and `$HOME` share one tmpfs of
+     `memory_mb`, so together they hold no more than that.
+   - Not limited, and named on the `Mode:` line: memory across a check's
+     processes (512 processes may each take `memory_mb`) and disk written
+     into the workspace. A cgroup could bound both, but unprivileged cgroup
+     delegation is not something the probe can rely on; not built.
+   - Keys: `security.limits.{cpu_seconds, memory_mb, processes,
+     open_files}`. Floor caps: 7200, 16384, 4096, 65536. A value above a cap
+     is cut to it with a note.
+7. **Which limit a check met is read from how it ended.** That is SIGXCPU
+   (the CPU hard limit sits 5 s above the soft one), or its own output
+   (`failed to allocate memory`, `Cannot fork`, `Too many open files`). Only
+   a check that already failed is read this way, so a misread turns a
+   failure into an error - both block - and never anything into a pass.
+8. **The environment allowlist applies to every executed check,** confined
+   or not. It starts from `Bundler.original_env`, which restores what
+   `bundle exec` changed. When Bundler re-execs itself to the lockfile's
+   version, `GEM_HOME` comes back as the bundle's directory rather than the
+   user's. That directory is harmless, and `$GEM_HOME/credentials` is masked
+   either way.
+9. **Drift records what checks are kept from.** The snapshot records
+   declared secret paths, secret environment names and changed limits. A
+   secret no longer hidden, or a raised limit, is policy drift; a new secret
+   or a lowered limit is benign. A snapshot without these fields reads as
+   none declared and the default limits, so existing snapshots, this
+   repository's included, compare unchanged.
 
 ### Not built in this slice
 
 macOS through Apple `container` (decision 2) - `Confinement::BACKENDS` is the
 seam for it; until then a Mac refuses under `strict` and `local` and runs
 `balanced` unconfined. The confined gem-install prepare step (decision 7).
-The submit rung (decision 5, PR #14), which should now resume against
-`Confinement::Decision#confined?`.
+The submit rung (decision 5, PR #14) stays paused until this confinement is
+merged and has passed review. Cgroup limits on a check's total memory and
+disk.
 
 ## Alternatives considered
 

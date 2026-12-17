@@ -46,4 +46,39 @@ RSpec.describe Reanimator::BoundedCommand do
       expect(File.exist?(sentinel)).to be(false)
     end
   end
+
+  # Review of #33: a check that kept the invoking terminal could open
+  # /dev/tty and push keystrokes (TIOCSTI) that the user's shell ran after
+  # Reanimator exited. Every command now starts a session of its own.
+  describe "the terminal Reanimator runs in" do
+    def under_a_terminal(command)
+      require "pty"
+      script = "require 'reanimator'; print Reanimator::BoundedCommand.run(#{command.inspect}, chdir: Dir.pwd, timeout: 10).output"
+      output = +""
+      PTY.spawn(RbConfig.ruby, "-I", File.expand_path("../../lib", __dir__), "-e", script) do |reader, _writer, pid|
+        begin
+          reader.each_line { |line| output << line }
+        rescue Errno::EIO
+          # the terminal closed: the child is done
+        end
+        Process.wait(pid)
+      end
+      output
+    end
+
+    it "is out of reach: the command cannot open it" do
+      expect(under_a_terminal("(: < /dev/tty) 2>/dev/null && echo TTY-OPEN || echo NO-TTY")).to include("NO-TTY")
+    end
+
+    it "is not the command's input either" do
+      expect(under_a_terminal("test -t 0 && echo STDIN-TTY || echo STDIN-NOT-TTY")).to include("STDIN-NOT-TTY")
+    end
+  end
+
+  it "starts each command as the leader of a session of its own" do
+    result = described_class.run(%(echo "$$"; ruby -e 'puts Process.getsid'), chdir: Dir.pwd, timeout: 10)
+    shell, session = result.output.split
+
+    expect(session).to eq(shell)
+  end
 end

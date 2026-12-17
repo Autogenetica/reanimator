@@ -63,7 +63,7 @@ patch:
 | 08 | Agent connections, commissioning, routing | done |
 | 09 | Acceptance criteria, verifier isolation, waivers | done |
 | 10 | Repository families & compatibility graphs | done |
-| 11 | Autonomy ladder & permission model | ladder done; **`submit` rung paused** (Linux confinement now built; resumes per ADR-010 decision 5; PR #14) |
+| 11 | Autonomy ladder & permission model | ladder done; **`submit` rung paused** (paused until Linux confinement, PR #33, is merged and has passed review; then per ADR-010 decision 5; PR #14) |
 | 12 | Security controls | done on Linux — denied egress (Slice 1) and confinement, environment allowlist and resource limits (ADR-010) enforced; refused or stated elsewhere; macOS confinement not yet |
 | 13/17 | Bounded repair & run ledger | done (no writes) |
 | 14–15 | Baseline & proof-of-life | done |
@@ -73,7 +73,8 @@ patch:
 | 20 | v1 defaults | done (autonomy defaults, posture defaults, Ruby/Rails first) |
 
 Slices 1, 3 and 4 are done. Slice 2 was paused until §12 user and filesystem
-isolation existed; on Linux it now does (ADR-010), so it can resume there.
+isolation existed; it stays paused until the Linux confinement in ADR-010
+(PR #33) is merged and has passed review.
 Slice 5 remains. They are ordered by how much the rest
 depends on them.
 
@@ -313,7 +314,7 @@ have to display.
 ## Verifying you have not broken anything
 
 ```bash
-bundle exec rake                                  # 498 examples (7 pending off Linux, 1 on it), StandardRB
+bundle exec rake                                  # 515 examples (12 pending off Linux, 2 on it as an ordinary user), StandardRB
 bundle exec exe/reanimator baseline . --execute    # ALIVE — 100% (3/3 required; 9 criteria verified)
 bundle exec exe/reanimator contract .              # posture, criteria, protected paths
 bundle exec exe/reanimator drift .                 # obligations, or drift if recorded

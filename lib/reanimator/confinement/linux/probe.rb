@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "fileutils"
+require "pty"
 require "securerandom"
 require "tmpdir"
 
@@ -16,10 +17,18 @@ module Reanimator
       # - the workspace is writable, and the root filesystem is not
       #   ("Read-only file system", not merely a permission error);
       # - every mount but the workspace and the private scratch is read-only;
-      # - an entry of the real $HOME outside the toolchain is not visible
-      #   (a home under /tmp would be hidden by the private /tmp alone, so a
-      #   fake home could not prove the mask);
+      # - the real $HOME is a fresh tmpfs, and an entry of it outside the
+      #   toolchain is not visible (a home under /tmp would be hidden by the
+      #   private /tmp alone, so a fake home could not prove the mask);
+      # - each credential file this host has is unreadable;
       # - the running Ruby is usable, and its directory read-only;
+      # - no terminal can be opened, and no terminal of the user's is there;
+      # - the check holds no capabilities, and the process limit holds - it
+      #   starts twice as many as a small limit allows and counts what runs,
+      #   with shell builtins once the limit may be reached (a shell that
+      #   gives up at a refused fork writes no count, which is the limit
+      #   holding), since reading the limit proves nothing for root, whom the
+      #   kernel exempts;
       # - /tmp is private both ways;
       # - a declared secret file and directory are hidden;
       # - a variable outside the allowlist is not passed;
@@ -30,6 +39,7 @@ module Reanimator
       class Probe
         PROVEN = "reanimator-probe: proven"
         SURVIVOR_DELAY = 1 # seconds the background process waits before writing
+        PROCESSES = 16 # the probe's own process limit, small enough to run into
         TIMEOUT = 30
 
         def initialize(backend, net:)
@@ -53,9 +63,13 @@ module Reanimator
           outside = "/tmp/reanimator-probe-outside-#{SecureRandom.hex(6)}"
           inside = "/tmp/reanimator-probe-inside-#{SecureRandom.hex(6)}"
           File.write(outside, "host")
-          outcome = BoundedCommand.run(command(layout, outside: outside, inside: inside),
-            chdir: layout[:workspace], timeout: TIMEOUT, env: environment, prefix: prefix(layout))
-          return reason(outcome) unless outcome.success? && outcome.output.include?(PROVEN)
+          outcome = with_a_terminal_open do
+            BoundedCommand.run(command(layout, outside: outside, inside: inside),
+              chdir: layout[:workspace], timeout: TIMEOUT, env: environment, prefix: prefix(layout))
+          end
+          return explain(reason(outcome)) unless outcome.success? && outcome.output.include?(PROVEN)
+          failure = crowded
+          return explain(failure) if failure
 
           Kernel.sleep(SURVIVOR_DELAY + 0.5)
           return "a background process outlived its check" if File.exist?(File.join(layout[:workspace], "late"))
@@ -64,6 +78,12 @@ module Reanimator
           nil
         ensure
           FileUtils.rm_f([outside, inside].compact) if outside
+        end
+
+        # A terminal open on the host while the probe runs, so "no other
+        # terminal is visible" is tested against one that exists.
+        def with_a_terminal_open
+          PTY.open { |_primary, _replica| yield }
         end
 
         def build(dir)
@@ -93,25 +113,41 @@ module Reanimator
         def prefix(layout)
           secrets = Secrets.new(paths: %w[secret-file secret-dir].map { |name| File.join(layout[:workspace], name) })
           backend.prefix(workspace: layout[:workspace], env: environment, secrets: secrets,
-            limits: ResourceLimits.default, net: net)
+            limits: limits, net: net)
         end
 
+        def limits = ResourceLimits.new(processes: PROCESSES)
+
         def command(layout, outside:, inside:)
-          processes = ResourceLimits.default[:processes]
+          processes = PROCESSES
           home = Linux.home_of(environment)
-          writable = [layout[:workspace], "/tmp", "/var/tmp", "/dev/shm", home].compact.map { |path| Linux.q(Linux.real(path) || path) }
+          writable = [layout[:workspace], "/tmp", "/var/tmp", "/dev/shm", "/dev/pts", "/dev/ptmx", home].compact
+            .map { |path| Linux.q(Linux.real(path) || path) }
           ruby = RbConfig.ruby
           hidden = layout[:home_entry] ? "[ -e #{Linux.q(layout[:home_entry])} ] && no \"the home directory was visible\"" : ":"
+          masked = home ? "[ \"$(fs_at #{Linux.q(home)})\" = tmpfs ] || no \"the home directory was not masked\"" : ":"
+          credentials = Linux.credential_files(environment).select { |path| File.exist?(path) }
+            .map { |path| "cat #{Linux.q(path)} >/dev/null 2>&1 && no #{Linux.q("the credential file #{path} was readable")}" }
           <<~SH
             no() { echo "reanimator-probe: $*"; exit 1; }
+            fs_at() {
+              want=$1 t=
+              while read -r line; do
+                set -- $line
+                [ "$(printf '%b' "$5")" = "$want" ] && t=${line##* - } && t=${t%% *}
+              done < /proc/self/mountinfo
+              echo "$t"
+            }
             echo written > written || no "the workspace was not writable"
             LC_ALL=C touch /reanimator-probe 2>&1 | grep -q 'Read-only file system' || no "the root filesystem was writable"
             while read -r _ _ _ _ mp opts _; do
               mp=$(printf '%b' "$mp")
-              case "$mp" in #{writable.join("|")}|/proc|/proc/*) continue ;; esac
+              case "$mp" in #{writable.join("|")}|/dev/shm/*|/proc|/proc/*) continue ;; esac
               case "$opts" in ro|ro,*) ;; *) no "$mp stayed writable" ;; esac
             done < /proc/self/mountinfo
+            #{masked}
             #{hidden}
+            #{credentials.join("\n")}
             [ -x #{Linux.q(ruby)} ] || no "the running Ruby was hidden"
             LC_ALL=C touch #{Linux.q(File.join(File.dirname(ruby), "reanimator-probe"))} 2>&1 | grep -q 'Read-only file system' ||
               no "the Ruby toolchain was writable"
@@ -121,6 +157,9 @@ module Reanimator
             [ -e secret-dir/credentials ] && no "a declared secret directory was visible"
             [ -n "${REANIMATOR_PROBE_SECRET+set}" ] && no "a variable outside the allowlist was passed"
             [ "$(readlink /proc/1/ns/pid)" = "$(readlink /proc/self/ns/pid)" ] || no "processes outside the check were visible"
+            (: < /dev/tty) 2>/dev/null && no "the check could open a terminal"
+            [ -z "$(ls -A /dev/pts 2>/dev/null | grep -v '^ptmx$')" ] || no "terminals outside the check were visible"
+            grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status || no "the check held capabilities"
             grep -Eq '^Max processes +#{processes} +#{processes} ' /proc/self/limits || no "the process limit was not set"
             umount "$HOME" 2>/dev/null && no "the check could unmount a mask"
             unshare --user --map-root-user --mount sh -c 'umount "$1" || mount -o remount,rw /' probe "$HOME" 2>/dev/null &&
@@ -129,6 +168,38 @@ module Reanimator
             (sleep #{SURVIVOR_DELAY}; touch late) >/dev/null 2>&1 &
             echo "#{PROVEN}"
           SH
+        end
+
+        # Starts twice as many processes as the probe's limit allows, in a
+        # run of its own (its sleepers would starve the other checks of
+        # forks), and counts what ran with shell builtins. A shell that gives
+        # up at a refused fork writes no count: that is the limit holding.
+        # Reading the limit proves nothing for root, whom the kernel exempts.
+        def crowded
+          Dir.mktmpdir("reanimator-probe") do |dir|
+            outcome = BoundedCommand.run(
+              "(for i in $(seq #{PROCESSES * 2}); do sleep 2 & done; set -- /proc/[0-9]*; echo $# > processes) " \
+                ">/dev/null 2>&1; n=0; [ ! -f processes ] || read -r n < processes; echo \"processes=$n\"",
+              chdir: dir, timeout: TIMEOUT, env: environment,
+              prefix: backend.prefix(workspace: dir, env: environment, secrets: Secrets.none, limits: limits, net: net)
+            )
+            count = outcome.output[/processes=(\d+)/, 1]
+            if count.nil?
+              reason(outcome)
+            elsif count.to_i > PROCESSES
+              "the process limit did not hold (#{count} processes ran under a limit of #{PROCESSES})"
+            end
+          end
+        end
+
+        # The kernel exempts root from the process limit, and root in the
+        # inner namespace keeps its capabilities there, so as root these two
+        # cannot hold; say how to get them.
+        def explain(failure)
+          return failure unless Process.uid.zero? && failure.match?(/process limit|capabilities/)
+
+          "#{failure}: Reanimator is running as root, so its checks would keep capabilities and no process limit " \
+            "would hold them; run it as an ordinary user"
         end
 
         def reason(outcome)

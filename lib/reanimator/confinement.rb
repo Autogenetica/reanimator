@@ -14,10 +14,10 @@ module Reanimator
   # - `strict` and `local` require it (ADR-010 decision 1).
   # - `balanced` and `custom` take it where the host can prove it, and
   #   otherwise run unconfined and say so.
-  # - A contract that declares secret paths requires it under any posture:
-  #   only confinement can hide a path, and a declared mask that silently
-  #   failed to hide anything is the promise-without-a-keeper this codebase
-  #   refuses.
+  # - A contract that declares secrets - paths to hide or environment names
+  #   to drop - requires it under any posture ({Secrets#require_confinement?}):
+  #   a declared secret that silently stayed readable is the
+  #   promise-without-a-keeper this codebase refuses.
   module Confinement
     # How one run's checks are confined.
     #
@@ -55,16 +55,16 @@ module Reanimator
           "workspace and this runner cannot prove it (#{found.failure})")
       else
         Decision.new(mode: :unconfined, reason: "not confined (#{found.failure}): checks ran as you, " \
-          "able to read your home directory and write outside their copy")
+          "able to read your home directory and Reanimator's own environment, and to write outside their copy")
       end
     end
 
-    def required?(posture, secrets) = REQUIRED_POSTURES.include?(posture.to_sym) || secrets.paths?
+    def required?(posture, secrets) = REQUIRED_POSTURES.include?(posture.to_sym) || secrets.require_confinement?
 
     def requirement(posture, secrets)
       return "#{posture} posture" if REQUIRED_POSTURES.include?(posture.to_sym)
 
-      "contract's secret paths (security.secrets.paths)"
+      "contract's secrets (security.secrets)"
     end
 
     # The first backend proven on this host, or why none was. Probed once per
