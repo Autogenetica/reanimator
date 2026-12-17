@@ -118,15 +118,19 @@ read the submit step's token.
    on Linux or macOS. Best-effort confinement under `balanced` is not enough
    for submission: no proof, no pull request.
 
-### Still open
-
-- **Toolchain image (macOS).** Which Ruby image is trusted, pinned by digest,
-  and whether a contract may name its own.
-- **Network for installing gems.** Checks run with egress denied, but a
-  Linux bundle has to be installed first. Either a separate, confined,
-  network-enabled prepare step, or `vendor/cache` only, under `strict` and
-  `local`. Until decided, the macOS path runs only checks that need no gem
-  install and refuses the rest with the reason.
+6. **Toolchain image (macOS).** The official `ruby` image whose major.minor
+   matches the contract's Ruby floor, pinned by digest in Reanimator's own
+   source and bumped deliberately. The person running Reanimator pulls it;
+   Reanimator only checks it is present. A contract cannot name another
+   image in v1, since that would let a repository choose the environment its
+   own checks are graded in.
+7. **Installing gems.** A separate prepare step runs `bundle install` under
+   the same confinement (filesystem, processes, secrets, limits) with network
+   allowed only to the gem sources in the lockfile, enforced where the host
+   can. The checks themselves still run with the network denied. Under
+   `strict` and `local` this is the one network-enabled step, and the report
+   names it. The prepare step runs repository code (gemspecs, extension
+   builds), which is why it is confined like a check.
 
 ## Alternatives considered
 
