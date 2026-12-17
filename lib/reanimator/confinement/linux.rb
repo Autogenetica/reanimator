@@ -66,6 +66,17 @@ module Reanimator
         /run/snapd-snap.socket
       ].freeze
 
+      # /dev and /proc, which the setup mounts over and the check needs.
+      SYSTEM = %w[/dev /proc].freeze
+
+      # The programs the setup runs.
+      TOOLS = %w[sh mount mkdir touch ln prlimit unshare].freeze
+
+      # The devices a check is given, bound from the host's: nothing that
+      # reaches a disk, a console or another terminal, whatever groups the
+      # user is in. Like bubblewrap's --dev.
+      DEVICES = %w[null zero full random urandom tty].freeze
+
       # A setup step that fails prints why, marked with the run's nonce, and
       # exits with SETUP_FAILED; the check never starts, and the run lacks
       # {Confinement.started_line}, so it reads as an error, not a failure.
@@ -214,23 +225,12 @@ module Reanimator
           tool_dirs.find { |dir| inside?(dir, path) }
       end
 
-      # /dev and /proc, which the setup mounts over and the check needs.
-      SYSTEM = %w[/dev /proc].freeze
-
-      # The programs the setup runs.
-      TOOLS = %w[sh mount mkdir touch ln prlimit unshare].freeze
-
       def tool_dirs
         TOOLS.filter_map do |tool|
           dir = ENV.fetch("PATH", "/usr/bin:/bin").split(File::PATH_SEPARATOR).find { |d| File.executable?(File.join(d, tool)) }
           dir && real(dir)
         end.uniq
       end
-
-      # The devices a check is given, bound from the host's: nothing that
-      # reaches a disk, a console or another terminal, whatever groups the
-      # user is in. Like bubblewrap's --dev.
-      DEVICES = %w[null zero full random urandom tty].freeze
 
       # A /dev of the check's own: a small read-only tmpfs with those
       # devices, its own terminals (devpts), /dev/shm from the scratch space,

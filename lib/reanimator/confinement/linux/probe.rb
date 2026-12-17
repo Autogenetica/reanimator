@@ -59,15 +59,15 @@ module Reanimator
           probe
         end
 
+        private
+
+        attr_reader :backend, :net
+
         def probe
           Dir.mktmpdir("reanimator-probe") { |dir| run(dir) }
         rescue SystemCallError, IOError => e
           "the probe could not run (#{e.message})"
         end
-
-        private
-
-        attr_reader :backend, :net
 
         def run(dir)
           layout = build(dir)
