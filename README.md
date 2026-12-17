@@ -140,6 +140,41 @@ Mode:    not executed — the strict posture requires denied network egress and 
 
 Other formats: `--format check` (the GitHub Check surface) and `--format json`.
 
+#### In CI — exit status and annotations
+
+The exit status separates the tool from the repository, so CI goes red only
+when a human is actually needed:
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Nothing needs a human. |
+| 1 | Reanimator could not do its job (bad input, an unreadable path or contract), or `drift` needs review. |
+| 2 | A human is needed: a required criterion failed, lacks evidence or errored (checks asked to execute that could not run count too), or a `repair` produced anything but a healthy no-op — a verified draft waiting for a human counts. Criteria Reanimator cannot establish yet, such as a web app's boot smoke, keep the state Unproven without failing the run. |
+
+Inside GitHub Actions the same findings also surface without anyone opening the
+log: each blocking finding becomes an `::error` annotation, each advisory
+criterion with a real problem a `::notice`, and the check surface is appended to
+the job summary. One annotation per finding, per run. Reports quote text the
+repository controls, so they are printed between `::stop-commands::` markers and
+cannot forge or silence an annotation; `--format json` stays pure JSON.
+
+```yaml
+- run: bundle exec reanimator baseline --execute --format check
+```
+
+Advisory criteria never fail the job. To make one blocking — say, declared Ruby
+support that CI no longer exercises — declare it required:
+
+```yaml
+# .reanimator.yml
+acceptance:
+  checks:
+    - id: support_matrix
+      claim: "Declared Ruby versions are exercised."
+      evaluator: support_matrix
+      required: true
+```
+
 ### 5. Prove an agent is ready — `agents` and `commission`
 
 The agent is a replaceable life-force adapter: a repair provider is *commissioned*
@@ -172,7 +207,7 @@ artifact* — never a write, never a submission.
 
 ```console
 $ reanimator repair            # on a healthy repo
-Outcome:  NO-OP (healthy)
+Outcome:  NO-OP (nothing to repair)
 
 $ reanimator repair            # repair not yet enabled in the contract
 Outcome:  ESCALATION
@@ -375,15 +410,17 @@ vitality rate — without pretending it passed:
 # .reanimator.yml
 version: 1
 intent: maintain
-profile: ruby-gem
+profile: rails-app
 waivers:
   - target: boot                       # the acceptance-criterion id
-    reason: "hardware-only smoke; tracked in OPS-7"
+    reason: "needs a running service; tracked in OPS-7"
     expires: 2030-01-01                # optional; past this it fails closed
 ```
 
 The baseline then reports `boot` under "Accepted risk (waived)" instead of as a
-blocker, and the repository can be **Alive** with the risk shown separately. An
+blocker, and the repository can be **Alive** with the risk shown separately, as
+long as another required check that runs the code - here its tests - still
+passes (ADR-013). An
 expired waiver stops applying and the obligation is blocking again.
 
 ### Resolved autonomy — `permissions`
@@ -474,7 +511,8 @@ Two rules are **enforced**, not just documented:
 | 18 MVP slices 1–4 | ✅ Inventory→baseline→commissioning→bounded repair |
 | 10 Repository families & compatibility graphs | ✅ `Relationship`, `Family`, `FamilyInference`, `Family::GateRunner` |
 | 12 Security controls | ✅ `SecurityControl`, `SecurityPosture#obligations`, `Evaluators::SecurityEvidence`, `EgressControl` (denied egress enforced on Linux, refused elsewhere; the balanced registry allowlist is advisory) |
-| Draft-PR *submission* to GitHub | ⏳ Deliberate opt-in; artifact is ready, the write is not wired |
+| 16 Escalation delivery | ✅ Exit status 2, `Reports::Annotations`, `ActionsSurface` (annotations + job summary); `SupportMatrix` catches narrowed support |
+| Draft-PR *submission* to GitHub | ⏸ Paused until §12 user/filesystem isolation exists; the draft-PR artifact is ready, the write is not wired |
 | GitHub App, web UI | ⏳ Explicitly later (spec sections 03, 18) |
 
 See [`.architecture/decisions`](.architecture/decisions) for the reasoning

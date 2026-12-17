@@ -22,13 +22,23 @@ module Reanimator
 
     # @return [Run]
     def run
+      # Checked before anything executes: nothing is repaired against a
+      # contract that may be missing the obligation the repair must keep.
+      return record(:safe_stop, reason: incomplete_reason) unless @contract.discovery.complete?
+
       pre = BaselineRunner.new(@contract, execute: true).run
       # A baseline that never ran has no failures to find; reading that as
       # "all required criteria pass" would turn a refusal into a clean bill.
       return record(:safe_stop, pre: pre, reason: unexecuted_reason(pre)) unless pre.executed?
 
       target = pre.first_failing_required_criterion
-      return record(:no_op, pre: pre, reason: "All required criteria pass; no repair is needed.") unless target
+      unless target
+        # Nothing failed, but "nothing to repair" is not "healthy" while a
+        # required criterion is still unproven - that needs a human, not a no-op.
+        return record(:escalation, pre: pre, reason: unproven_reason(pre)) if pre.needs_attention?
+
+        return record(:no_op, pre: pre, reason: no_op_reason(pre))
+      end
 
       resolution = PermissionModel.new(@contract).resolve(@task_class)
       unless resolution.permits?(:repair)
@@ -93,9 +103,30 @@ module Reanimator
       end
     end
 
+    # Honest about what a no-op means: everything required passes, or what
+    # does not is beyond Reanimator for now and no repair could change it.
+    def no_op_reason(pre)
+      gap = pre.proof_gap
+      return "Nothing to repair, but nothing is proven either. #{gap}" if gap
+
+      waiting = pre.unresolved_required.map { |r| r.criterion.id }
+      return "All required criteria pass; no repair is needed." if waiting.empty?
+
+      "Nothing to repair. Still unproven, because Reanimator cannot establish the proof yet: #{waiting.join(", ")}."
+    end
+
+    def unproven_reason(pre)
+      ids = pre.escalations.map { |r| r.criterion.id }.join(", ")
+      "Nothing failed to repair, but required criteria are unproven: #{ids}. A repair cannot prove them; a human must."
+    end
+
     def unexecuted_reason(pre)
       why = pre.execution_refused? ? pre.egress.reason : "execution is disabled (allow_execution is false)"
       "Repair needs an executed baseline, and none ran: #{why}."
+    end
+
+    def incomplete_reason
+      "Repair needs the whole contract, and discovery did not finish: #{@contract.discovery.failure_summary}."
     end
 
     def resolved?(target, pre, post)

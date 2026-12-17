@@ -6,7 +6,73 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-16
+
+### Changed
+
+- **Alive now needs a verified check that runs the code** (ADR-013). A
+  `maintain` or `incubate` repository read `ALIVE` without one in several
+  cases: when nothing was required of it (any language Reanimator does not
+  infer checks for yet, at `100% (0/0 required)`); when every required check
+  was waived; when only the posture's security evidence was required; when
+  only inspections were required, such as `rails-legacy`'s README and git
+  history; or when only commands that resolve, lint or package the gem
+  (`bundle check`, `standardrb`, `gem build`) passed beside a waived test
+  suite. Only a `command` or `http_smoke` check that runs the code earns Alive
+  now. The profiles' resolve, lint, asset and package commands do not, even
+  when the owner re-declares them under the same id; any other command the
+  owner declares does. Each of these cases reads `UNPROVEN`. The text report,
+  GitHub check, `repair` and `portfolio` say why. When the rate covers no
+  check that runs the code, the report marks it `none runs the code`. `verified_vitality_rate`
+  is `null` in JSON and `n/a` in text when no required check is left to rate;
+  it used to be 1.0. The exit status stays 0, and Sleeping intents are
+  unchanged.
+
+### Fixed
+
+- **Developer scripts in `bin/` no longer make a library a CLI.** Any file in
+  `bin/` counted as a shipped executable, so `bin/test` (devise), `bin/rails`
+  (solid_queue) and even `bin/.gitkeep` (dry-types) gave a library the
+  `ruby-cli` profile and an executable check with nothing to run. `exe/` still
+  counts as before. A file in `bin/` now counts only when the gemspec's
+  `executables` names it, however it adds to the list (`=`, `<<`, `+=`, `push`,
+  `concat` and the like), or builds
+  the list from `bin/`, and `bindir` is not set elsewhere. The gemspec is
+  parsed with Prism, never run. A gem that ships from `bin/`, such as faker,
+  thor or sidekiq, now also gets its `--help` boot check. That check runs only
+  an executable the gemspec names outright or one named after the gem, never
+  a script swept up by `Dir["bin/*"]`.
+
+- **A shallow clone is no longer read as a young repository.** In a default
+  GitHub Actions checkout (`fetch-depth: 1`) the one fetched commit was counted
+  as the whole history, so every active repository was suggested as a recent
+  experiment to `incubate`. A shallow clone's commit count is now unknown, and
+  the suggestion says the history was cut short, unless the clone already holds
+  enough commits to rule an experiment out. A suggested intent still depends on
+  history, so a repository whose `.reanimator.yml` declares no `intent` can read
+  differently in a shallow clone; declare the intent, or check out with
+  `fetch-depth: 0`, to keep `drift` stable. A preserved repository's "intact
+  history" check no longer passes on a shallow clone, or on a repository with
+  no commits: it reads missing evidence and, for a shallow clone, asks for
+  `fetch-depth: 0`. In JSON, repository metadata gains `shallow`, and its
+  `commit_count` is `null` on a shallow clone.
+
+## 0.2.0 - 2026-11-02 (never published)
+
+Cut but never pushed to RubyGems; these changes first ship in 0.3.0.
+
 ### Added
+
+- **Escalation delivery** (section 16). `baseline`, `portfolio` and `repair` now
+  exit `2` when a human is needed — a required criterion failed or is unproven
+  (including checks asked to execute that could not), or a repair produced
+  anything but a healthy no-op — keeping
+  `1` for Reanimator itself failing, including an unreadable portfolio path.
+  Inside GitHub Actions each blocking finding becomes an `::error` annotation,
+  each advisory problem a `::notice`, and the check surface is appended to the
+  job summary. Reports are printed between `::stop-commands::` markers so
+  repository text cannot forge or silence an annotation, and `--format json`
+  stays valid JSON.
 
 - **Network egress enforcement** (section 12). A security posture's network rule
   was a label; it is now enforced or refused. Under `strict` and `local`, which
@@ -20,6 +86,148 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   downstream member's posture, and a bounded repair whose baseline did not
   execute stops safely instead of reading the empty result as a clean bill of
   health.
+
+### Changed
+
+- **A gem's shipped executable is discovered as its boot proof.** The
+  `ruby-cli` profile's "executable answers --help" criterion now runs the first
+  `exe/` entry with `--help` instead of reporting no command, so CLI gems are no
+  longer asked to declare what discovery already found. `bin/` developer
+  scripts are not offered.
+- **`SupportMatrix` catches narrowed support.** It credited any CI Ruby matrix;
+  it now compares the declared floor with CI's lowest pinned release across
+  every workflow, and a matrix that rose above the floor, or pins no specific
+  release, is missing evidence. Workflows are parsed as YAML: every job's
+  `strategy.matrix` Ruby list counts, less what `exclude:` removes, plus
+  `include:` entries, kept as written; a matrix or exclusion written as an
+  expression credits nothing, since it is only known at run time. A single
+  job's pinned `ruby-version`, a version file and a reusable workflow are not
+  read — as before — so a lint job cannot stand in for the tests. A matrix
+  with exclusions is credited nothing when any of its values is an expression.
+  A workflow Reanimator cannot read (YAML aliases, which it refuses to expand,
+  or invalid YAML) is named in the result but never softens it: the readable
+  workflows decide, so a narrowing they prove still blocks, and an aliased
+  workflow's Rubies are simply not counted. The declared floor is read from
+  every root gemspec, the lowest winning, by **parsing** the gemspec and the
+  local files it loads with Prism — never running them (ADR-011; `prism` is
+  a new runtime dependency). Every assignment of `required_ruby_version`
+  counts, wherever it sits; its value must be a string literal, an array of
+  them, `.freeze` on one or `Gem::Requirement.new` of them, and any other
+  route to the floor — a constant, an interpolation, `send`, `||=`,
+  `instance_variable_set`, a write of `@required_ruby_version`, a method
+  named for the floor, code run from a string — makes the floor unreadable,
+  reported as missing evidence asking for a literal, never read as "no
+  floor". Loads are followed wherever they appear: `require_relative`,
+  `Kernel.load`, `autoload`, `File.expand_path` from `__dir__` or
+  `__FILE__`, `File.dirname(__FILE__)`/`__dir__` `+ "/x"`, and a bare
+  `require` of a name the repository holds only as `lib/<name>` - four
+  levels deep, each file read on its own as UTF-8 whatever the locale. A
+  load Reanimator cannot follow (a path built at runtime, one leaving the
+  repository or passing through a symlink, a name held anywhere else, a
+  load reached by name, a bare `load` in the gemspec, which loads another
+  gemspec) makes the floor unreadable unless the gemspec itself assigns a
+  literal floor. A file it cannot read or parse makes the floor unreadable
+  regardless. Each file is parsed in a forked child, so input that
+  overflows the parser makes only that file's floor unreadable instead of
+  ending the run. Across 1,397 installed
+  gemspecs, the reader never gave a higher floor than Ruby nor "no floor"
+  where Ruby had one; six gems read as unreadable. A detector that overflows
+  the stack is now recorded as a discovery failure like any other crash.
+  Exclude keys and values match loosely (case aside, `7.0` as `7`), a job with
+  `if: false` is not credited, and — as before — a workflow that only runs on
+  manual dispatch is still read. Gemspec requirements written as arrays — on one
+  line or several — or `Gem::Requirement.new(...)` are read; `>= 0` sets no
+  floor.
+- **An unquoted whole-number Ruby in a matrix reads as a bare major.** YAML
+  turns `3.0` into a number that Actions renders as `3`, which setup-ruby reads
+  as the latest 3.x, so Reanimator now reads it the same way (and `3.10` as
+  `3.1`, as YAML does). A snapshot recorded with 0.1.0 may then show `3.0`
+  removed and `3` added; quote matrix versions, and re-record the snapshot.
+- **Drift snapshots record every workflow's Ruby matrix,** not just the first,
+  so drift and the baseline agree. Re-recording a snapshot may show a wider
+  matrix than before; that is reported as benign.
+- **A web application's boot smoke is `unavailable`, a new status, not missing
+  evidence.** Reanimator does not provision a running service yet; the gap is
+  its own, so the repository stays Unproven without being asked to act on it.
+- **Library warnings go to stderr, one line each,** so `--format json` stays
+  parseable and a message quoting repository content cannot become a workflow
+  command of its own.
+- **A repair with nothing to fix but something unproven escalates** instead of
+  reporting a healthy no-op. When the only gap is proof Reanimator cannot
+  establish yet, the no-op says so rather than "all required criteria pass".
+
+### Fixed
+
+- **Drift recognises one repository across SSH and HTTPS on github.com,
+  gitlab.com and bitbucket.org.** On those forges a snapshot recorded over SSH
+  on a laptop is no longer refused when checked from an HTTPS clone in CI. Every
+  other remote is compared exactly: off the known forges, users, ports, case,
+  `.git` and path anchoring can each name a different repository, so a
+  self-hosted forge checked over a different transport is still refused — the
+  safe direction — rather than risk reporting "no drift" against another
+  repository's snapshot.
+- **A criterion whose command disappears is policy drift,** not a benign
+  rename, so losing the proof behind an obligation can no longer pass quietly.
+- **A detector that crashes blocks the run instead of shrinking the contract.**
+  Discovery still keeps going when one detector raises, but a crash used to
+  drop its facts as if they had never been there: a crashed Rails or gem
+  detector made the profile infer as `generic`, with no required checks, and
+  a failing repository read Alive. The failure now travels with the discovery
+  result (ADR-012). `discover` lists it under "not read"; `baseline` adds a
+  required `discovery_complete` error that no waiver covers and no declared
+  check may reuse, so the run cannot be Alive and exits `2`; `drift`, `drift
+  --record` and `contract --export` refuse a contract read in part (exit
+  `1`); `repair` stops safely; and `support_matrix` names the detector when
+  Bundler or GitHub Actions failed; the `contract` review says it was "read in
+  part". Inputs that made detectors raise for no good reason no longer do: a
+  directory, FIFO or broken symlink where a file was expected reads as
+  absent, a `package.json` that is not an object has no scripts, and a
+  workflow `strategy` written as one expression - or a `.nan` in a matrix -
+  credits nothing rather than crashing.
+- **A repository named in another case is read in full.** On a
+  case-insensitive filesystem, `baseline /path/SRC/repo` for a repository at
+  `/path/src/repo` globbed every file back in its real case, failed to trim
+  the root off, and so lost each gemspec: the declared floor vanished and
+  `support_matrix` reported nothing to verify. Paths are now globbed from the
+  root itself, which also reads a root whose name holds glob characters
+  (`br[1]`) - before, it matched nothing there. Every match must now lie
+  inside the repository, judged on what the glob returned rather than on the
+  pattern: an absolute or `..` path, a brace alternative or escape leading
+  out, or a symlink to somewhere outside no longer counts, so a declared
+  `documentation_check` target such as `/etc/hosts`, `{/etc/hosts,x}` or
+  `../other/README` cannot be satisfied by a file outside the repository. A
+  pattern Ruby refuses, such as one with a NUL byte, matches nothing instead
+  of ending the run.
+- **A symlink out of the repository no longer counts as evidence.**
+  `SECURITY.md -> ../elsewhere/SEC`, a `.github` linked to another
+  directory, or an `examples/` link out were credited as the repository's own
+  security policy, Dependabot configuration and examples. Detectors' and
+  evaluators' reads of repository files - `exist?` and `read` as well as
+  globs - now require the real path to lie inside the repository; a symlink
+  to a file inside it still counts. `.reanimator.yml` and the committed
+  drift snapshot are held to the same line: one linked from outside the
+  repository is refused with an error rather than read, or written through.
+- **Executed checks run only the repository's own files.** The disposable
+  copy dereferenced each top-level link, so `spec -> ../elsewhere` became a
+  real directory and a check passed on code outside the repository; a
+  dangling top-level link crashed `--execute` outright. Links are now copied
+  as links, and any link that leads out of the copy - absolute, climbing past
+  its root, or through another link, even one that dangles until a check
+  writes through it into the original tree - is left out, and so is one
+  whose path cannot be resolved, or that climbs back with `..` through
+  another link (which a check replacing that link with a directory would
+  turn outward). Nested `.git` files - a worktree's or submodule's pointer,
+  through which `git commit` in the copy reached the original repository -
+  are left out too, and the run warns which paths it left out. A monorepo
+  member's link to a sibling outside the repository root, such as
+  `vendor/shared -> ../../shared`, is left out as well, and so is a Python
+  virtualenv's absolute link to its base interpreter (`.venv/bin/python`), so
+  a check that runs a committed virtualenv fails with the warning naming it.
+  This keeps a committed link or `.git` file from leading ordinary checks out
+  of the repository; it is not isolation - an executed check still runs as
+  the invoking user and can write anywhere it chooses (section 12, not
+  built), and a nested repository's own `.git` directory can still name an
+  outside work tree or object store.
 
 ## [0.1.0] - 2026-10-28
 
@@ -218,5 +426,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `first_failing_required_criterion`, `result_for`, and `verified_required_ids`,
   removing duplicated result-digging from the repair flow and reporters.
 
-[Unreleased]: https://github.com/Autogenetica/reanimator/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Autogenetica/reanimator/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Autogenetica/reanimator/compare/v0.1.0...v0.3.0
 [0.1.0]: https://github.com/Autogenetica/reanimator/releases/tag/v0.1.0

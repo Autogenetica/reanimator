@@ -56,6 +56,9 @@ module Reanimator
     # @return [ContractSnapshot]
     def self.of(contract, taken_at: Time.now)
       discovery = contract.discovery
+      # A contract read in part would record a crash as a policy change, or
+      # compare as one - neither is a decision anyone made.
+      discovery.ensure_complete!("recorded or compared")
 
       new(
         repository: contract.repository.full_name,
@@ -87,7 +90,10 @@ module Reanimator
     def self.discovered_matrix(discovery)
       return [] unless discovery
 
-      Array(discovery.value(:ci_ruby_matrix) || discovery.value(:supported_ruby)).map(&:to_s)
+      # Every workflow's matrix, as SupportMatrix reads it, so drift and the
+      # baseline agree on what CI exercises.
+      ci = discovery.all(:ci_ruby_matrix).flat_map { |fact| Array(fact.value) }.uniq
+      Array(ci.empty? ? discovery.value(:supported_ruby) : ci).map(&:to_s)
     end
     private_class_method :discovered_matrix
 
@@ -172,6 +178,12 @@ module Reanimator
     def waiver_expiry(target)
       waivers.find { |waiver| waiver[:target] == target }&.[](:expires)
     end
+
+    # The repository the recorded origin names (Git.remote_identity): one
+    # identity across the standard SSH and HTTPS forms on github.com, gitlab.com
+    # and bitbucket.org, and the exact remote everywhere else. Nil without an
+    # origin.
+    def origin_identity = Git.remote_identity(origin)
 
     def to_h
       {

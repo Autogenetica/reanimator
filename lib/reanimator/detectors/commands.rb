@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "shellwords"
+
 module Reanimator
   module Detectors
     # Discovers the commands a repository already uses to prove itself
@@ -16,7 +18,8 @@ module Reanimator
           test_command,
           lint_command,
           build_command,
-          assets_command
+          assets_command,
+          executable_command
         ].compact
       end
 
@@ -69,6 +72,44 @@ module Reanimator
           claim: "Assets build via the package.json build script.", source: "package.json")
       end
 
+      # A gem's shipped executable proves it boots by answering --help.
+      # ShippedExecutables#bootable decides which may be run - exe/, and from
+      # bin/ only what the gemspec names outright or what carries the gem's
+      # name, never a script swept up with the rest of bin/ - and a file
+      # without the executable bit is left out here too. The path is shell-escaped because it comes from the
+      # repository and is run through `sh -c`.
+      def executable_command
+        return unless first_path("*.gemspec")
+
+        exe = shipped_executable
+        return unless exe
+
+        command(:executable_command, "#{executable_runner} #{Shellwords.escape(exe)} --help",
+          claim: "The shipped executable #{exe} answers --help.", source: exe, confidence: :high)
+      end
+
+      def shipped_executable
+        # Named after the gem first: a sibling such as sidekiq's kiq dashboard
+        # may not answer --help and exit.
+        ShippedExecutables.bootable(repository).find { |path| executable?(path) }
+      end
+
+      # In a git checkout, executable means committed with mode 100755 - what a
+      # clone in CI will have - not whatever the local filesystem bit says. A
+      # tree without git (such as an export of HEAD) carries the committed modes
+      # on disk, so the filesystem bit is the answer there.
+      def executable?(path)
+        return File.executable?(repository.absolute(path)) unless Git.repository?(repository.path)
+
+        Git.capture(repository.path, "ls-files", "-s", "--", path).to_s.start_with?("100755 ")
+      end
+
+      # Without a Gemfile there is no bundle to load the gem through, so put
+      # its own lib/ on the load path instead.
+      def executable_runner
+        repository.exist?("Gemfile") ? "bundle exec" : "ruby -Ilib"
+      end
+
       # --- helpers -------------------------------------------------------------
 
       def command(key, value, claim:, source:, confidence: :medium)
@@ -98,9 +139,9 @@ module Reanimator
         return unless body
 
         require "json"
-        scripts = JSON.parse(body).fetch("scripts", {})
-        script = scripts[name]
-        return unless script
+        package = JSON.parse(body)
+        scripts = package["scripts"] if package.is_a?(Hash)
+        return unless scripts.is_a?(Hash) && scripts[name]
 
         # Prefer the yarn/npm indirection so the discovered command is portable.
         repository.exist?("yarn.lock") ? "yarn #{name}" : "npm run #{name}"
