@@ -53,6 +53,26 @@ RSpec.describe Reanimator::Family::GateRunner do
     expect(result.detail).to include("Not run in widget-examples: the strict posture requires denied network egress")
   end
 
+  it "refuses a strict member's check when confinement cannot be proven, though egress can be denied" do
+    allow(Reanimator::EgressControl).to receive(:namespace_prefix).and_return(%w[env])
+    unconfinable("unprivileged user namespaces are unavailable")
+    strict = "version: 1\nintent: maintain\nprofile: generic\nsecurity:\n  posture: strict\n"
+    family = family_with(check: "true", downstream_files: {".reanimator.yml" => strict})
+
+    result = described_class.new(family, execute: true).run.first
+    expect(result.status).to eq(:skipped)
+    expect(result.detail).to include("the strict posture requires checks confined to their workspace")
+  end
+
+  it "reads a downstream check that met a resource limit as unresolved, not as the edge breaking" do
+    family = family_with(check: "echo 'Errno::EMFILE: Too many open files'; exit 1")
+
+    result = described_class.new(family, execute: true).run.first
+    expect(result.status).to eq(:error)
+    expect(result).to be_unresolved
+    expect(result.detail).to include("open files limit").and include("security.limits.open_files")
+  end
+
   it "falls back to the downstream member's own smoke script" do
     family = family_with(check: nil, downstream_files: {"bin/smoke" => "#!/bin/sh\nexit 0\n"})
     expect(described_class.new(family).run.first.detail).to include("Would run bin/smoke")

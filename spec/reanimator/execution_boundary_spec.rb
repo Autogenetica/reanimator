@@ -1,0 +1,148 @@
+# frozen_string_literal: true
+
+# Section 12 and ADR-010 in a baseline: what holds an executed check in is
+# stated on the Mode line, refused where the posture requires it and it cannot
+# be had, and a check that met a limit or could not be confined is an error -
+# "we could not tell" - never a failure of the code and never a pass.
+RSpec.describe Reanimator::ExecutionBoundary do
+  def contract_for(posture_name, run:, security: "")
+    root = make_repo(files: {".reanimator.yml" => <<~YAML})
+      version: 1
+      intent: maintain
+      profile: generic
+      security:
+        posture: #{posture_name}
+        #{security.gsub("\n", "\n  ")}
+      acceptance:
+        checks:
+          - id: suite
+            claim: "The suite passes."
+            run: #{run.inspect}
+            required: true
+    YAML
+    Reanimator::EffectivePolicyResolver.new(Reanimator::Repository.at(root)).resolve
+  end
+
+  def baseline(posture_name, run:, security: "")
+    Reanimator::BaselineRunner.new(contract_for(posture_name, run: run, security: security), execute: true).run
+  end
+
+  def mode(baseline) = Reanimator::Reports::Baseline.new(baseline).render[/^Mode: .*$/]
+
+  def network_namespace(prefix = %w[env REANIMATOR_EGRESS=denied])
+    allow(Reanimator::EgressControl).to receive(:namespace_prefix).and_return(prefix)
+  end
+
+  describe "under strict and local" do
+    it "refuses to execute when confinement cannot be proven, though egress can be denied" do
+      network_namespace
+      unconfinable("unprivileged user namespaces are unavailable")
+      marker = File.join(make_repo, "ran")
+      result = baseline(:strict, run: "touch #{marker}")
+
+      expect(File.exist?(marker)).to be(false)
+      expect(result.execution_refused?).to be(true)
+      expect(result.result_for(:suite).status).to eq(:skipped)
+      expect(result.result_for(:suite).detail).to eq("Not run: the strict posture requires checks confined to " \
+        "their workspace and this runner cannot prove it (unprivileged user namespaces are unavailable).")
+      expect(mode(result)).to eq("Mode:    not executed — the strict posture requires checks confined to their " \
+        "workspace and this runner cannot prove it (unprivileged user namespaces are unavailable)")
+    end
+
+    it "names both requirements when neither can be had" do
+      network_namespace(nil)
+      unconfinable
+
+      expect(mode(baseline(:local, run: "true"))).to include("requires denied network egress")
+        .and include("; and the local posture requires checks confined")
+    end
+
+    it "runs confined, with the network denied by the same prefix, when both are proven" do
+      network_namespace
+      backend = confine_with(->(net:, **) { ["env", "CONFINED_NET=#{net}"] })
+      result = baseline(:strict, run: 'test "$CONFINED_NET" = true')
+
+      expect(result.result_for(:suite)).to be_verified
+      expect(backend.calls.first).to include(net: true)
+      expect(mode(result)).to include("network egress denied").and include("confined to its workspace")
+    end
+  end
+
+  describe "under balanced" do
+    it "runs unconfined when confinement cannot be proven, and says so plainly" do
+      unconfinable("no Linux namespaces on arm64-darwin25")
+      result = baseline(:balanced, run: "true")
+
+      expect(result.result_for(:suite)).to be_verified
+      expect(mode(result)).to include("not confined (no Linux namespaces on arm64-darwin25): checks ran as you, " \
+        "able to read your home directory and write outside their copy")
+    end
+
+    it "confines where the host proves it, without denying the network" do
+      backend = confine_with(%w[env CONFINED=yes])
+      result = baseline(:balanced, run: 'test "$CONFINED" = yes')
+
+      expect(result.result_for(:suite)).to be_verified
+      expect(backend.calls.first).to include(net: false)
+    end
+
+    it "refuses once the contract declares secret paths that only confinement can hide" do
+      unconfinable
+      result = baseline(:balanced, run: "true", security: "secrets:\n  paths: [\"~/.aws\"]")
+
+      expect(result.execution_refused?).to be(true)
+      expect(mode(result)).to include("contract's secret paths (security.secrets.paths) requires checks confined")
+    end
+  end
+
+  describe "for every executed check" do
+    before { unconfinable }
+
+    it "passes only the environment allowlist, minus what the contract drops" do
+      ENV["REANIMATOR_SPEC_TOKEN"] = "token"
+      result = baseline(:balanced, run: 'test -z "$REANIMATOR_SPEC_TOKEN" && test -z "$LANG" && test -n "$PATH"',
+        security: "secrets:\n  env: [LANG]")
+
+      expect(result.result_for(:suite)).to be_verified
+    ensure
+      ENV.delete("REANIMATOR_SPEC_TOKEN")
+    end
+
+    it "applies the contract's limits to the check" do
+      result = baseline(:balanced, run: 'test "$(ulimit -n)" = 200', security: "limits:\n  open_files: 200")
+
+      expect(result.result_for(:suite)).to be_verified
+    end
+
+    it "reads a check that met a limit as an error naming the limit and its key, not a failure" do
+      result = baseline(:balanced, run: "echo 'bash: fork: retry: Resource temporarily unavailable'; exit 1")
+
+      suite = result.result_for(:suite)
+      expect(suite.status).to eq(:error)
+      expect(suite.detail).to include("process count limit (512 processes per check)").and include("security.limits.processes")
+      expect(result.state.to_sym).not_to eq(:alive)
+    end
+
+    it "still fails a check whose failure is the code's own" do
+      expect(baseline(:balanced, run: "exit 1").result_for(:suite).status).to eq(:failed)
+    end
+  end
+
+  describe "a confined check whose confinement could not be set up" do
+    it "is an error, since the check never started" do
+      confine_with(["sh", "-c", "echo 'reanimator-confinement: could not mask /tmp' >&2; exit 125"])
+      suite = baseline(:balanced, run: "true").result_for(:suite)
+
+      expect(suite.status).to eq(:error)
+      expect(suite.detail).to eq("The check never started: its confinement could not be set up (could not mask /tmp), " \
+        "so nothing is known about the code.")
+    end
+  end
+
+  it "never decides, so never probes, in the read-only default" do
+    expect(Reanimator::Confinement).not_to receive(:proof)
+    result = Reanimator::BaselineRunner.new(contract_for(:strict, run: "true")).run
+
+    expect(result.result_for(:suite).status).to eq(:planned)
+  end
+end

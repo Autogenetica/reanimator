@@ -22,6 +22,12 @@ module Reanimator
     # automatic merge is explicitly later).
     MERGE_IN_V1 = :disabled
 
+    # The most a contract may raise each per-check resource limit to
+    # ({ResourceLimits}). Four times the default for CPU and memory, eight
+    # for processes, sixty-four for open files: room for a heavy suite, while
+    # a repository still cannot grant its own checks the whole machine.
+    RESOURCE_CAPS = {cpu_seconds: 7200, memory_mb: 16_384, processes: 4096, open_files: 65_536}.freeze
+
     module_function
 
     # The union of the floor's protected paths and any the contract declares.

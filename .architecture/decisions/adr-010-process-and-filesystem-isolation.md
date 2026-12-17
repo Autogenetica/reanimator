@@ -1,6 +1,8 @@
-# ADR-010: Confine executed checks to their workspace (proposed)
+# ADR-010: Confine executed checks to their workspace
 
-- Status: Accepted (owner's decisions 2026-12-17); not yet built
+- Status: Accepted (owner's decisions 2026-12-17). Linux built (see "Built:
+  the Linux slice"); macOS (decision 2), the prepare step (decision 7) and the
+  submit rung (decision 5) not yet
 - Date: 2026-10-30, decided 2026-12-17
 
 ## Context
@@ -131,6 +133,89 @@ read the submit step's token.
    `strict` and `local` this is the one network-enabled step, and the report
    names it. The prepare step runs repository code (gemspecs, extension
    builds), which is why it is confined like a check.
+
+## Built: the Linux slice
+
+`Confinement` decides, as `EgressControl` does: a backend is probed once per
+process (and network setting), trusted only after the probe proves every
+property, and where confinement is required and unproven the run is refused
+with the reason - criteria `skipped`, `Mode: not executed - ...`. Every
+executed command goes through one `ExecutionBoundary`, which holds the egress
+decision, the confinement decision, the environment allowlist and the limits,
+so a baseline and a family gate cannot differ.
+
+`Confinement::Linux` runs `unshare --user --map-root-user --mount --pid --ipc
+--fork --kill-child` (plus `--net` when egress is denied, so one prefix does
+both) around a setup script that, as root of that namespace: mounts a fresh
+`/proc`; stages the workspace and the toolchain directories under `$HOME` on
+a scratch tmpfs; re-mounts every mount read-only, repeating the flags the
+kernel locks; puts private tmpfs on `/tmp`, `/var/tmp` and `/dev/shm`; masks
+`$HOME`, `/run/user/<uid>` (read-only) and Docker's socket; moves the
+workspace back read-write and the toolchain read-only; masks each declared
+secret path; then `exec`s `prlimit --nproc` and an inner `unshare --user
+--mount --map-user=<uid> --map-group=<gid>` that runs the check.
+`Confinement::Linux::Probe` runs that prefix in a throwaway layout and proves
+each property; a check whose setup fails is an `error`, not a failure.
+
+### Where the build departs from, or adds to, the design above
+
+1. **A second, inner user namespace.** The design ran the check as root of
+   the namespace that made the masks. Such a process can simply `umount
+   $HOME` or remount `/` read-write. Entering a less privileged namespace
+   locks every mount (the kernel refuses to unmount a locked mount or clear a
+   locked read-only flag), and the check, mapped to the invoking user's uid,
+   holds no capabilities at all. The probe tests both escapes, from the check
+   and from a namespace the check makes.
+2. **A fresh `/proc`.** The design kept the host's `/proc`, which is enough
+   to end every process with the check, but leaves `/proc/<pid>/environ` of
+   the user's other processes readable - including Reanimator's own, which
+   holds every variable the allowlist drops. The check now sees only its own
+   PID namespace. Docker masks parts of a container's `/proc`, and the kernel
+   then refuses a new procfs, so `bin/ci` adds `--security-opt
+   systempaths=unconfined` to its throwaway containers. Hosted runners need
+   only the `sysctl` ADR-007 documents, which the stewardship job now runs
+   too.
+3. **More than `$HOME` is masked by default:** the runtime directory and
+   Docker's socket, because a socket on a read-only mount still accepts
+   connections (Docker's would be root on the host); and an IPC namespace
+   keeps SysV and POSIX IPC private.
+4. **Declared secret paths make confinement required under every posture.**
+   Decision 1 makes it best effort under `balanced`; a contract that names a
+   path to hide has stated a promise only confinement can keep, so it is
+   refused rather than run with the path visible. `custom` is otherwise
+   treated as `balanced` (best effort): it declares no egress rule, and
+   confinement only ever takes access away.
+5. **Limits are applied where the host honours them.** CPU time and open
+   files everywhere; address space on Linux only (macOS rejects RLIMIT_AS
+   with EINVAL); the process count only inside confinement, where the inner
+   namespace's count is the check's own - outside one, RLIMIT_NPROC counts
+   every process the user owns (1300 on the Mac this was built on), so 512
+   would stop a desktop session from forking. The `Mode:` line names what
+   holds. Keys: `security.limits.{cpu_seconds, memory_mb, processes,
+   open_files}`; floor caps 7200, 16384, 4096, 65536. A value above a cap is
+   cut to it with a note, as the floor clamps autonomy, rather than refused.
+6. **Which limit a check met is read from how it ended** - SIGXCPU (the CPU
+   hard limit sits 5 s above the soft one so the cause is named), or its own
+   output (`failed to allocate memory`, `Cannot fork`, `Too many open
+   files`). Only a check that already failed is read this way, so a misread
+   turns a failure into an error - both block - and never anything into a
+   pass.
+7. **The environment allowlist applies to every executed check,** confined
+   or not, since it needs no kernel support. It starts from the environment
+   Reanimator was started with (`Bundler.original_env`), so `bundle exec
+   reanimator` does not hand a check Reanimator's own Gemfile.
+8. **Not in drift yet.** Declared secrets and changed limits change the
+   contract's fingerprint (`policy_version`), but the drift snapshot does not
+   record them, so removing a secret path or raising a limit is not reported
+   as policy drift. A follow-up.
+
+### Not built in this slice
+
+macOS through Apple `container` (decision 2) - `Confinement::BACKENDS` is the
+seam for it; until then a Mac refuses under `strict` and `local` and runs
+`balanced` unconfined. The confined gem-install prepare step (decision 7).
+The submit rung (decision 5, PR #14), which should now resume against
+`Confinement::Decision#confined?`.
 
 ## Alternatives considered
 

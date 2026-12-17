@@ -36,7 +36,7 @@ changing a single line of code*. Read-only first, and read-only by default.
 
 ```bash
 bin/setup                                       # bundle install
-bundle exec rake                                # specs + StandardRB (expect 447 examples; 1 pending off Linux)
+bundle exec rake                                # specs + StandardRB (expect 498 examples; 7 pending off Linux, 1 on it)
 bundle exec exe/reanimator baseline . --execute  # prove this repo on itself
 bundle exec exe/reanimator contract .            # resolved contract, incl. security posture
 bundle exec exe/reanimator drift .               # compare with the committed snapshot (CI does)
@@ -91,10 +91,15 @@ Each of these was stopped on purpose, not forgotten.
    checks run as the invoking user, repository code can outlive its command,
    read a later process's token, or rewrite the proposal `submit` trusts.
    Separate processes are not a boundary without user and filesystem
-   isolation. Do not wire submission before item 2 is built.
+   isolation. Linux confinement now exists (ADR-010); `submit` may resume only
+   requiring a `repair --propose` run that was *proven* confined (decision 5).
 2. **The rest of §12 isolation.** Denied egress is enforced or refused
-   (`EgressControl`, ADR-007), but user, filesystem and resource isolation are
-   not built: an executed check runs as the invoking user and can write outside
-   its disposable copy. `balanced`'s package-registry allowlist is advisory and
-   the report says so. Do not let `SECURITY.md` or the README claim more.
+   (`EgressControl`, ADR-007), and on Linux executed checks are confined to
+   their workspace, given an environment allowlist and held to resource
+   limits (`Confinement`, `ExecutionBoundary`, ADR-010), each proven by probe.
+   Not built: macOS confinement through Apple `container` (a Mac refuses under
+   `strict`/`local` and runs `balanced` unconfined, saying so) and the
+   confined gem-install prepare step. `balanced`'s package-registry allowlist
+   is advisory and the report says so. Do not let `SECURITY.md` or the README
+   claim more.
 3. **Platform work (§03, §18).** GitHub App, web UI, scheduled/continuous runs.

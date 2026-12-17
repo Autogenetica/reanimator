@@ -15,8 +15,10 @@ module Reanimator
   # *entire group* is signalled - not just the `sh` parent - so a spawned
   # grandchild (the actual test or build process) cannot outlive the bound.
   #
-  # An optional argv prefix wraps the shell - {EgressControl} uses it to run
-  # the command inside an empty network namespace.
+  # An optional argv prefix wraps the shell - {EgressControl} and
+  # {Confinement} use it to run the command inside namespaces. An optional
+  # environment replaces the inherited one entirely ({CheckEnvironment}), and
+  # rlimits bound what each process may use ({ResourceLimits}).
   module BoundedCommand
     # Cap on captured output so a runaway producer cannot exhaust memory before
     # the time bound fires. The pipe is still drained past the cap so the child
@@ -24,7 +26,7 @@ module Reanimator
     MAX_OUTPUT_BYTES = 1 << 20 # 1 MiB
     READ_CHUNK = 16_384
 
-    Result = Struct.new(:success, :output, :duration, :timed_out) do
+    Result = Struct.new(:success, :output, :duration, :timed_out, :exit_code, :signal) do
       def success? = success
       def timed_out? = timed_out
     end
@@ -35,10 +37,14 @@ module Reanimator
     # @param chdir [String]
     # @param timeout [Integer] seconds
     # @param prefix [Array<String>] argv run in front of `sh -c`
+    # @param env [Hash, nil] the whole environment, or nil to inherit
+    # @param rlimits [Hash] Process.spawn rlimit options
     # @return [Result]
-    def run(command, chdir:, timeout:, prefix: [])
+    def run(command, chdir:, timeout:, prefix: [], env: nil, rlimits: {})
       started = clock
-      stdin, out_and_err, wait_thread = Open3.popen2e(*prefix, "sh", "-c", command, chdir: chdir, pgroup: true)
+      spawn = env ? [env, *prefix] : prefix
+      options = {chdir: chdir, pgroup: true, unsetenv_others: !env.nil?, **rlimits}
+      stdin, out_and_err, wait_thread = Open3.popen2e(*spawn, "sh", "-c", command, **options)
       stdin.close
       out_and_err.binmode
 
@@ -66,8 +72,11 @@ module Reanimator
 
       output << "\n...[output truncated]" if truncated
 
+      status = wait_thread.value
       Result.new(
-        success: !timed_out && wait_thread.value&.success?,
+        success: !timed_out && status&.success?,
+        exit_code: status&.exitstatus,
+        signal: status&.termsig && Signal.signame(status.termsig),
         # Command output is untrusted bytes; present it as scrubbed UTF-8 so
         # callers' string operations never raise.
         output: output.force_encoding("UTF-8").scrub,

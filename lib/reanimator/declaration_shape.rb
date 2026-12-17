@@ -27,6 +27,9 @@ module Reanimator
     # name, a bare number - is a guess, and a guess could land in the future.
     ISO_DATE = /\A\d{4}-\d{2}-\d{2}\z/
 
+    # A name a shell can export.
+    ENV_NAME = /\A[A-Za-z_][A-Za-z0-9_]*\z/
+
     # @param data [Hash] the parsed contract file, with symbol keys
     def initialize(data)
       @data = data
@@ -35,6 +38,8 @@ module Reanimator
     # @raise [ContractError] naming the first malformed waiver or check
     def check!
       settings!
+      secrets!
+      limits!
       checks!
       waivers!
     end
@@ -78,6 +83,63 @@ module Reanimator
         next if value.nil? || name?(value)
 
         raise ContractError, "family #{key} is #{value.inspect}; give it a name such as `#{key}: #{(key == :id) ? "widgets" : "member"}`."
+      end
+    end
+
+    # Secrets the owner hides from executed checks (ADR-010 decision 3). A
+    # path that is neither absolute nor under ~/ would be read against some
+    # directory nobody chose, and a mask that silently covered nothing is
+    # worse than an error.
+    def secrets!
+      secrets = data.dig(:security, :secrets)
+      return if secrets.nil?
+      unless secrets.is_a?(Hash)
+        raise ContractError, "security secrets must be a mapping such as `secrets: {paths: [~/.aws], env: [AWS_PROFILE]}`, got #{secrets.inspect}."
+      end
+
+      unknown = secrets.keys - %i[paths env]
+      raise ContractError, "security secrets has #{unknown.first}; it takes paths: and env:." if unknown.any?
+
+      list!(secrets[:paths], "security secrets paths", "~/.aws") do |path|
+        next if name?(path) && path != "/" && path.start_with?("/", "~/")
+
+        "security secrets path #{path.inspect} is not a path it can hide; give an absolute path or one under ~/, such as `~/.aws`."
+      end
+      list!(secrets[:env], "security secrets env", "AWS_PROFILE") do |name|
+        next if name.is_a?(String) && name.match?(ENV_NAME)
+
+        "security secrets env #{name.inspect} is not an environment variable name; write one such as `AWS_PROFILE`."
+      end
+    end
+
+    # Per-check resource limits (ADR-010 decision 4): whole positive numbers
+    # under known names. The floor's caps are applied where the contract is
+    # resolved, so a value above one is cut and noted rather than refused.
+    def limits!
+      limits = data.dig(:security, :limits)
+      return if limits.nil?
+      unless limits.is_a?(Hash)
+        raise ContractError, "security limits must be a mapping such as `limits: {memory_mb: 2048}`, got #{limits.inspect}."
+      end
+
+      limits.each do |key, value|
+        unless ResourceLimits::KEYS.include?(key)
+          raise ContractError, "security limits has #{key}; known limits are #{ResourceLimits::KEYS.join(", ")}."
+        end
+        next if value.is_a?(Integer) && value.positive?
+
+        raise ContractError, "security limits #{key} is #{value.inspect}; give a whole number above zero, such as `#{key}: #{ResourceLimits::DEFAULTS[key]}`."
+      end
+    end
+
+    # A list whose entries the block judges, returning a message for a bad one.
+    def list!(list, label, example)
+      return if list.nil?
+      raise ContractError, "#{label} must be a list such as `[#{example}]`, got #{list.inspect}." unless list.is_a?(Array)
+
+      list.each do |entry|
+        message = yield(entry)
+        raise ContractError, message if message
       end
     end
 

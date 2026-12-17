@@ -98,8 +98,11 @@ RSpec.describe Reanimator::EgressControl do
         .to include("Mode:    not executed — the strict posture requires denied network egress")
     end
 
-    it "runs every command through the enforcing prefix when it is available" do
+    # Strict also requires confinement (ADR-010), whose prefix then denies the
+    # network itself, so one prefix does both.
+    it "runs every command with the network denied when it is available" do
       allow(described_class).to receive(:namespace_prefix).and_return(%w[env REANIMATOR_EGRESS=denied])
+      confine_with(->(net:, **) { net ? %w[env REANIMATOR_EGRESS=denied] : [] })
       baseline = Reanimator::BaselineRunner.new(
         contract_for(:strict, run: 'test "$REANIMATOR_EGRESS" = denied'), execute: true
       ).run

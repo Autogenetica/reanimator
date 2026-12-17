@@ -300,4 +300,46 @@ RSpec.describe Reanimator::ContractFile do
       expect(status.exitstatus).to eq(1)
     end
   end
+
+  describe "secrets and limits under security" do
+    def load_security(yaml)
+      described_class.load(make_repo(files: {".reanimator.yml" => "version: 1\nintent: maintain\nsecurity:\n#{yaml.gsub(/^/, "  ")}"}))
+    end
+
+    def rejects(yaml, message)
+      expect { load_security(yaml) }.to raise_error(Reanimator::ContractError, message)
+    end
+
+    it "reads paths to hide, environment names to drop and limits" do
+      file = load_security("secrets:\n  paths: [\"~/.aws\", /etc/creds]\n  env: [AWS_PROFILE]\nlimits:\n  memory_mb: 2048\n")
+
+      expect(file.security[:secrets]).to eq(paths: ["~/.aws", "/etc/creds"], env: ["AWS_PROFILE"])
+      expect(file.security[:limits]).to eq(memory_mb: 2048)
+    end
+
+    it "refuses secrets of the wrong shape, naming what was expected" do
+      rejects("secrets: ~/.aws", /\Asecurity secrets must be a mapping such as `secrets: \{paths: \[~\/.aws\], env: \[AWS_PROFILE\]\}`/)
+      rejects("secrets:\n  unhide: [HOME]", "security secrets has unhide; it takes paths: and env:.")
+      rejects("secrets:\n  paths: ~/.aws", /\Asecurity secrets paths must be a list such as `\[~\/.aws\]`/)
+      rejects("secrets:\n  paths: [config/master.key]", /security secrets path "config\/master.key" is not a path it can hide; give an absolute path or one under ~\//)
+      rejects("secrets:\n  paths: [/]", /security secrets path "\/" is not a path it can hide/)
+      rejects("secrets:\n  env: [\"AWS KEY\"]", /security secrets env "AWS KEY" is not an environment variable name/)
+    end
+
+    it "refuses limits that are not whole positive numbers under known names" do
+      rejects("limits: 4096", /\Asecurity limits must be a mapping such as `limits: \{memory_mb: 2048\}`, got 4096\./)
+      rejects("limits:\n  memory: 4GiB", "security limits has memory; known limits are cpu_seconds, memory_mb, processes, open_files.")
+      rejects("limits:\n  memory_mb: 0", "security limits memory_mb is 0; give a whole number above zero, such as `memory_mb: 4096`.")
+      rejects("limits:\n  processes: lots", /security limits processes is "lots"/)
+    end
+
+    it "round-trips declared secrets and limits through an export" do
+      root = make_repo(files: {".reanimator.yml" => "version: 1\nintent: maintain\nprofile: generic\nsecurity:\n  posture: balanced\n" \
+        "  secrets:\n    paths: [\"~/.aws\"]\n  limits:\n    processes: 256\n"})
+      contract = Reanimator::EffectivePolicyResolver.new(Reanimator::Repository.at(root)).resolve
+      exported = described_class.new(YAML.safe_load(described_class.dump(contract.to_contract_hash)))
+
+      expect(exported.security).to eq(posture: "balanced", secrets: {paths: ["~/.aws"]}, limits: {processes: 256})
+    end
+  end
 end

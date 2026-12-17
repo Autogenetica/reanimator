@@ -12,32 +12,37 @@ module Reanimator
     # them from it (ADR-013).
     ALIVE_INTENTS = %i[maintain incubate].freeze
 
-    attr_reader :contract, :results, :state, :generated_at, :executed, :egress
+    attr_reader :contract, :results, :state, :generated_at, :executed, :boundary
 
-    # @param egress [EgressControl::Decision, nil] how execution was held to the
-    #   posture's network rule; nil when execution was never requested
+    # @param boundary [ExecutionBoundary, nil] what held execution in - the
+    #   network rule, confinement, environment and limits; nil when execution
+    #   was never requested
     # @param execution_requested [Boolean] whether the run asked to execute,
     #   whether or not it was allowed to
-    def initialize(contract:, results:, state:, generated_at:, executed:, egress: nil, execution_requested: executed)
+    def initialize(contract:, results:, state:, generated_at:, executed:, boundary: nil, execution_requested: executed)
       @contract = contract
       @results = results
       @state = state
       @generated_at = generated_at
       @executed = executed
-      @egress = egress
+      @boundary = boundary
       @execution_requested = execution_requested
     end
 
     # Whether the run asked to execute and nothing ran - configuration
-    # disallowed it, or the posture's network rule could not be enforced.
+    # disallowed it, or what the posture requires could not be had.
     def execution_withheld? = @execution_requested && !executed?
 
     # @return [Boolean] whether checks actually executed, versus were planned
     def executed? = @executed
 
-    # Whether execution was requested and refused because the posture's network
-    # rule cannot be enforced on this host.
-    def execution_refused? = egress&.refused? || false
+    # Whether execution was requested and refused because what the posture
+    # requires - denied egress, confinement - cannot be had on this host.
+    def execution_refused? = boundary&.refused? || false
+
+    def egress = boundary&.egress
+
+    def confinement = boundary&.confinement
 
     def repository = contract.repository
 
@@ -179,6 +184,7 @@ module Reanimator
         state: state.to_sym,
         executed: executed?,
         egress: egress&.mode,
+        confinement: confinement&.mode,
         generated_at: generated_at.iso8601,
         policy_version: policy_version,
         verified_vitality_rate: verified_vitality_rate&.round(3),

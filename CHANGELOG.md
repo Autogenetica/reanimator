@@ -6,6 +6,40 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Executed checks are confined to their workspace on Linux** (ADR-010).
+  With unprivileged user namespaces, each check runs in its own namespaces:
+  the system read-only and its disposable copy the only place a write lands;
+  a private `/tmp`, `/var/tmp` and `/dev/shm`; `$HOME` hidden, with the Ruby,
+  gem and Bundler directories under it kept read-only; a fresh `/proc` showing
+  only its own processes; and nothing it started still running once it ends.
+  The command runs as your own uid in a second namespace with no
+  capabilities, so it cannot unmount what hides your files. A probe proves
+  every property on the host before any check is trusted to it. `strict` and
+  `local` now *require* confinement and refuse to execute where it cannot be
+  proven (macOS, or Linux without unprivileged user namespaces), as they
+  already did for denied egress; `balanced` and `custom` confine where they
+  can and otherwise say on the `Mode:` line that checks ran unconfined.
+- **Checks get an environment allowlist, not your environment.** `PATH`,
+  `HOME`, locale, `CI` and the Ruby, gem and Bundler settings that choose a
+  toolchain pass; tokens, `BUNDLE_<HOST>` credentials, proxies and
+  `SSH_AUTH_SOCK` do not. Everywhere, confined or not.
+- **Per-check resource limits:** 30 minutes of CPU, 4 GiB of address space,
+  512 processes and 1024 open files by default, set under `security.limits`
+  and capped by the safety floor. A check that runs into one is an `error`
+  naming the limit and the key that raises it - unproven, not a failure.
+- **`security.secrets`** in `.reanimator.yml` adds paths to hide (`paths:`)
+  and environment names to drop (`env:`); it cannot unhide a default.
+  Declaring a path makes confinement required under every posture.
+
+### Changed
+
+- `bin/ci` runs its containers with `--security-opt systempaths=unconfined`
+  as well, so a check's PID namespace can have its own `/proc`, and the
+  stewardship job lifts the runner's user-namespace restriction as the test
+  job does, so this repository proves itself confined.
+
 ### Fixed
 
 - **A malformed `.reanimator.yml` is a contract error, not a crash.** A

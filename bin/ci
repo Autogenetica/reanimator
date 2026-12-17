@@ -23,10 +23,14 @@ RUBIES=("3.3" "3.4")
 STEWARD_RUBY="3.4"
 TRUFFLEHOG="ghcr.io/trufflesecurity/trufflehog:3.99.2"
 
-# The network-namespace specs need unprivileged user namespaces, which
-# Docker's default seccomp and AppArmor profiles deny; main.yml lifts the
-# same restriction on its runner with sysctl.
-NAMESPACES=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined)
+# The namespace specs need unprivileged user namespaces, which Docker's
+# default seccomp and AppArmor profiles deny; main.yml lifts the same
+# restriction on its runner with sysctl. Confinement (ADR-010) also mounts a
+# fresh /proc for each check's PID namespace, and the kernel refuses that
+# while Docker covers parts of the container's /proc (/proc/kcore and the
+# like); systempaths=unconfined leaves /proc as a hosted runner has it. Each
+# flag loosens only the throwaway CI container, never the host.
+NAMESPACES=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined)
 
 # Build the tree under test: a clone of HEAD with origin/main merged in, as
 # GitHub builds refs/pull/N/merge. Its origin keeps the real URL, so drift

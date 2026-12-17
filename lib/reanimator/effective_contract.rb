@@ -11,11 +11,11 @@ module Reanimator
   class EffectiveContract
     attr_reader :repository, :intent, :profile, :criteria, :discovery,
       :security_posture, :autonomy, :protected_paths, :waivers, :notes,
-      :profile_source, :intent_confirmed
+      :profile_source, :intent_confirmed, :secrets, :limits
 
     def initialize(repository:, intent:, profile:, criteria:, discovery:,
       security_posture:, autonomy:, protected_paths:, profile_source:,
-      intent_confirmed:, waivers: [], notes: [])
+      intent_confirmed:, waivers: [], notes: [], secrets: Secrets.none, limits: ResourceLimits.default)
       @repository = repository
       @intent = intent
       @profile = profile
@@ -28,6 +28,8 @@ module Reanimator
       @profile_source = profile_source
       @intent_confirmed = intent_confirmed
       @notes = notes
+      @secrets = secrets
+      @limits = limits
     end
 
     # The active waiver accepting a criterion's risk, or nil. Expired waivers
@@ -71,7 +73,7 @@ module Reanimator
         acceptance: {
           checks: criteria.map { |c| c.to_h.slice(:id, :evaluator, :run, :target, :required).compact }
         },
-        security: {posture: security_posture.to_sym},
+        security: security,
         autonomy: autonomy,
         protected_paths: protected_paths
       )
@@ -95,6 +97,13 @@ module Reanimator
 
     private
 
+    # The posture, and what the contract adds to hide or changes in the
+    # limits - only when it declares them, so an ordinary export stays small.
+    def security
+      declared = {secrets: secrets.to_h, limits: limits.declared}.reject { |_, value| value.empty? }
+      {posture: security_posture.to_sym, **declared}
+    end
+
     # The subset that defines the contract's identity for fingerprinting.
     def canonical
       {
@@ -105,7 +114,13 @@ module Reanimator
         protected: protected_paths.sort,
         criteria: criteria.map { |c| [c.id, c.evaluator, c.run, c.required] }.sort_by(&:first),
         waivers: waivers.map { |w| [w.target, w.expires&.iso8601] }.sort_by(&:first)
-      }
+      }.merge(confinement_canonical)
+    end
+
+    # Hidden secrets and changed limits are policy, so they change the
+    # fingerprint; a contract that declares neither keeps the one it had.
+    def confinement_canonical
+      {secrets: secrets.to_h, limits: limits.declared}.reject { |_, value| value.empty? }
     end
   end
 end

@@ -118,7 +118,7 @@ Opt in to bounded execution to actually prove life:
 ```console
 $ reanimator baseline --execute
 State:   ALIVE — All due obligations have fresh passing evidence and no unapproved blocking risk.
-Mode:    executed (bounded, read-only; network not restricted; the balanced posture's package-registry allowlist is advisory)
+Mode:    executed (bounded, read-only; network not restricted; the balanced posture's package-registry allowlist is advisory; confined to its workspace by Linux namespaces, proven on this host: read-only system, home and secrets hidden, private /tmp, no process outlives its check; limits 1800s CPU, 4096 MiB, 512 processes, 1024 open files)
 Verified Vitality Rate: 100% (3/3 required)
   ✓* tests: Test suite passes. — bundle exec rspec (1.69s)
   ✓* build: Gem builds. — gem build widget.gemspec (0.32s)
@@ -126,16 +126,40 @@ Verified Vitality Rate: 100% (3/3 required)
 NO SOURCE CHANGES WERE MADE
 ```
 
-Execution is held to the security posture's network rule. Under `strict` or
-`local`, which deny egress, every command runs inside an empty network namespace
-(unprivileged `unshare` on Linux). Where that cannot be enforced, Reanimator
-refuses to execute rather than running unprotected:
+Execution is held to the security posture, and the `Mode:` line says how:
+
+- **Network.** Under `strict` or `local`, which deny egress, every command runs
+  inside an empty network namespace (unprivileged `unshare` on Linux).
+- **Confinement** (ADR-010). On Linux with unprivileged user namespaces, each
+  check runs in its own namespaces: the system read-only, its disposable copy
+  the only place a write lands, `$HOME` hidden (with the Ruby, gem and Bundler
+  directories under it kept, read-only), a private `/tmp`, and no process
+  outliving the check. A probe proves each property on the host before any
+  check is trusted to it. `strict` and `local` require it; `balanced` and
+  `custom` use it where it is proven and otherwise run unconfined and say so.
+- **Environment.** Every check gets an allowlist of variables (`PATH`, `HOME`,
+  locale, `CI`, the Ruby and Bundler settings that choose a toolchain) and no
+  tokens.
+- **Limits.** 30 minutes of CPU, 4 GiB of address space, 512 processes and
+  1024 open files per check (memory on Linux only; processes only when
+  confined). A check that runs into one is an *error* - unproven - naming the
+  limit, not a failure of the code.
+
+Where a requirement cannot be met, Reanimator refuses to execute rather than
+running unprotected:
 
 ```console
 $ reanimator baseline --execute   # strict posture, on macOS
 State:   UNPROVEN — A claim exists but sufficient executable evidence is absent or stale.
-Mode:    not executed — the strict posture requires denied network egress and this runner cannot enforce it (no network sandbox on arm64-darwin23)
-  ◦* suite: The suite passes. — Not run: the strict posture requires denied network egress and this runner cannot enforce it (no network sandbox on arm64-darwin23).
+Mode:    not executed — the strict posture requires denied network egress and this runner cannot enforce it (no network sandbox on arm64-darwin23); and the strict posture requires checks confined to their workspace and this runner cannot prove it (no Linux namespaces on arm64-darwin23)
+  ◦* suite: The suite passes. — Not run: the strict posture requires denied network egress and this runner cannot enforce it (no network sandbox on arm64-darwin23); and the strict posture requires checks confined to their workspace and this runner cannot prove it (no Linux namespaces on arm64-darwin23).
+```
+
+macOS has no confinement yet (Apple `container` is planned, ADR-010), so on a
+Mac `strict` and `local` refuse, and `balanced` runs unconfined and says so:
+
+```console
+Mode:    executed (bounded, read-only; network not restricted; the balanced posture's package-registry allowlist is advisory; not confined (no Linux namespaces on arm64-darwin23): checks ran as you, able to read your home directory and write outside their copy; limits 1800s CPU, 1024 open files; no memory (address space) or process count limit here)
 ```
 
 Other formats: `--format check` (the GitHub Check surface) and `--format json`.
@@ -400,6 +424,25 @@ tracked decision, accept it with a waiver rather than weakening the posture.
 `custom` implies nothing in either direction: "no hidden relaxation from a
 preset" means Reanimator adds no control you did not ask for, either.
 
+What executed checks may see and use can be tightened, never loosened:
+
+```yaml
+security:
+  posture: balanced
+  secrets:
+    paths: ["~/.aws", /etc/deploy-keys]   # hidden from checks, on top of $HOME
+    env: [AWS_PROFILE]                     # dropped from the allowlist
+  limits:                                  # per check; lower freely, raise up to the floor's cap
+    cpu_seconds: 1800                      # cap 7200
+    memory_mb: 4096                        # cap 16384
+    processes: 512                         # cap 4096
+    open_files: 1024                       # cap 65536
+```
+
+A declared secret path can only be hidden by confinement, so declaring one
+makes confinement required under every posture: where it cannot be proven,
+nothing runs. A limit above its cap is cut to the cap, with a note.
+
 ### Accepted risk — waivers
 
 Sometimes a known failure is a deliberate, tracked decision, not a gap. A waiver
@@ -510,9 +553,9 @@ Two rules are **enforced**, not just documented:
 | 13 / 17 Bounded repair & run ledger | ✅ `RepairRun`, `Obligation`, `ProposedChange`, `Run` (no writes) |
 | 18 MVP slices 1–4 | ✅ Inventory→baseline→commissioning→bounded repair |
 | 10 Repository families & compatibility graphs | ✅ `Relationship`, `Family`, `FamilyInference`, `Family::GateRunner` |
-| 12 Security controls | ✅ `SecurityControl`, `SecurityPosture#obligations`, `Evaluators::SecurityEvidence`, `EgressControl` (denied egress enforced on Linux, refused elsewhere; the balanced registry allowlist is advisory) |
+| 12 Security controls | ✅ `SecurityControl`, `SecurityPosture#obligations`, `Evaluators::SecurityEvidence`, `EgressControl` (denied egress enforced on Linux, refused elsewhere; the balanced registry allowlist is advisory), `Confinement` (checks confined to their workspace on Linux, proven by probe; required by `strict`/`local`, best effort under `balanced`; macOS not yet), `CheckEnvironment`, `ResourceLimits` |
 | 16 Escalation delivery | ✅ Exit status 2, `Reports::Annotations`, `ActionsSurface` (annotations + job summary); `SupportMatrix` catches narrowed support |
-| Draft-PR *submission* to GitHub | ⏸ Paused until §12 user/filesystem isolation exists; the draft-PR artifact is ready, the write is not wired |
+| Draft-PR *submission* to GitHub | ⏸ Paused: Linux confinement now exists (ADR-010); submission is to resume requiring a proven-confined `repair --propose`, and is not wired yet |
 | GitHub App, web UI | ⏳ Explicitly later (spec sections 03, 18) |
 
 See [`.architecture/decisions`](.architecture/decisions) for the reasoning

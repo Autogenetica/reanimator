@@ -35,6 +35,7 @@ module Reanimator
       profile, profile_source = resolve_profile(intent)
       autonomy, autonomy_notes = SafetyFloor.clamp_autonomy(resolve_autonomy)
       posture = resolve_security_posture
+      limits, limit_notes = ResourceLimits.resolve(declared&.security&.dig(:limits))
 
       EffectiveContract.new(
         repository: repository,
@@ -50,7 +51,9 @@ module Reanimator
         autonomy: autonomy,
         protected_paths: SafetyFloor.protected_paths(declared_protected_paths),
         waivers: build_waivers,
-        notes: autonomy_notes
+        notes: autonomy_notes + limit_notes,
+        secrets: Secrets.from(declared&.security&.dig(:secrets)),
+        limits: limits
       )
     end
 
