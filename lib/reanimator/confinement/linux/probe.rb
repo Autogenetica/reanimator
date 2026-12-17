@@ -135,13 +135,7 @@ module Reanimator
             .map { |path| Linux.q(Linux.real(path) || path) }
           ruby = RbConfig.ruby
           hidden = layout[:home_entry] ? "[ -e #{Linux.q(layout[:home_entry])} ] && no \"the home directory was visible\"" : ":"
-          keyring = SessionKeyring.current
-          own_keyring = if keyring.is_a?(Integer)
-            "[ \"$(#{Linux.q(ruby)} -e 'p(begin; syscall(#{SessionKeyring.number}, 0, -3, 0); rescue SystemCallError; 0; end)' 2>/dev/null)\" " \
-              "!= #{keyring} ] || no \"the check shared Reanimator's session keyring\""
-          else
-            ":"
-          end
+          own_keyring = own_keyring_check(ruby)
           masked = home ? "[ \"$(fs_at #{Linux.q(home)})\" = tmpfs ] || no \"the home directory was not masked\"" : ":"
           credentials = Linux.credential_files(environment).select { |path| File.exist?(path) }
             .map { |path| "cat #{Linux.q(path)} >/dev/null 2>&1 && no #{Linux.q("the credential file #{path} was readable")}" }
@@ -219,6 +213,17 @@ module Reanimator
 
           "#{failure}: Reanimator is running as root, so its checks would keep capabilities and no process limit " \
             "would hold them; run it as an ordinary user"
+        end
+
+        # The check's session keyring, read with the same system call, must
+        # not be Reanimator's. Where Reanimator cannot read its own, the
+        # kernel refuses keyctl here, and the check is refused it as well.
+        def own_keyring_check(ruby)
+          keyring = SessionKeyring.current
+          return ":" unless keyring.is_a?(Integer)
+
+          "[ \"$(#{Linux.q(ruby)} -e 'p(begin; syscall(#{SessionKeyring.number}, 0, -3, 0); rescue SystemCallError; 0; end)' " \
+            "2>/dev/null)\" != #{keyring} ] || no \"the check shared Reanimator's session keyring\""
         end
 
         def reason(outcome)
