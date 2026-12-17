@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require "date"
+require "time"
+
 module Reanimator
   # Checks that the settings, waivers and acceptance checks an owner declared
   # in .reanimator.yml have the shape the rest of the library reads them in

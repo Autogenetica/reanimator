@@ -46,7 +46,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     verified check, so `baseline --execute` reported `ALIVE`.
   - A waiver `expires:` that is not a real date, such as `march` or
     `2030-02-30`, was read by `Time.parse` as a guess that could fall in the
-    future. Only a YAML date or time, or a strict ISO 8601 string, is read.
+    future. Only a YAML date or time, or a strict ISO 8601 string, is read,
+    so a quoted Ruby `Time#to_s` string such as `"2030-01-01 10:00:00 +0200"`,
+    which loaded before, is refused too; write `2030-01-01T10:00:00+02:00`.
   - `required:` left blank was read as optional, so the check stopped
     blocking; a `required:` that is not `true` or `false` is refused.
   - Two declared checks with the same id: the later one silently replaced

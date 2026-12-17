@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "open3"
+
 RSpec.describe Reanimator::ContractFile do
   it "loads the minimal declaration from a repository" do
     root = make_repo(files: {".reanimator.yml" => "version: 1\nintent: maintain\nprofile: ruby-gem\n"})
@@ -106,6 +108,8 @@ RSpec.describe Reanimator::ContractFile do
       rejects("waivers:\n  - target: tests\n    reason: x\n    expires: march\n", /Waiver 1 has expires march, which is not a date; give one such as `expires: 2030-12-31`/)
       rejects("waivers:\n  - target: tests\n    reason: x\n    expires: 2030-02-30\n", /Waiver 1 has expires 2030-02-30, which is not a date/)
       rejects("waivers:\n  - target: tests\n    reason: x\n    expires: 20301231\n", /Waiver 1 has expires 20301231, which is not a date/)
+      rejects("waivers:\n  - target: tests\n    reason: x\n    expires: \"until 2030-01-01\"\n", /Waiver 1 has expires until 2030-01-01, which is not a date/)
+      rejects("waivers:\n  - target: tests\n    reason: x\n    expires: \"2030-01-01 10:00:00 +0200\"\n", /Waiver 1 has expires 2030-01-01 10:00:00 \+0200, which is not a date/)
     end
 
     it "refuses a check whose evaluator is not a name" do
@@ -147,6 +151,7 @@ RSpec.describe Reanimator::ContractFile do
       two_unnamed = load_contract("acceptance:\n  checks:\n    - run: \"true\"\n    - run: \"false\"\n")
       expect(two_unnamed.acceptance[:checks].size).to eq(2)
       expect(load_contract("waivers:\n  - target: tests\n    reason: x\n    expires: \"2030-12-31T12:00:00Z\"\n").waivers.size).to eq(1)
+      expect(load_contract("waivers:\n  - target: tests\n    reason: x\n    expires: \"2030-01-01\"\n").waivers.size).to eq(1)
       expect(load_contract("waivers:\n  - target: tests\n    reason: x\n    expires: 2030-12-31 12:00:00 Z\n").waivers.first[:expires]).to be_a(Time)
       contract = load_contract(<<~YAML)
         acceptance:
@@ -272,6 +277,27 @@ RSpec.describe Reanimator::ContractFile do
       expect(file.security).to eq(posture: "strict")
       one_path = described_class.load(make_repo(files: {".reanimator.yml" => "version: 1\nacceptance:\n  protected_paths: config/secrets.yml\n"}))
       expect(one_path.acceptance[:protected_paths]).to eq("config/secrets.yml")
+    end
+  end
+
+  # In-process specs have every stdlib the suite ever loaded, so a missing
+  # require only shows in a fresh process running the command that reads the
+  # contract and nothing else.
+  describe "read by a fresh CLI process" do
+    def contract_command(yaml)
+      root = make_repo(files: {".reanimator.yml" => "version: 1\n#{yaml}"})
+      exe = File.expand_path("../../exe/reanimator", __dir__)
+      Open3.capture3({"GITHUB_ACTIONS" => nil, "GITHUB_STEP_SUMMARY" => nil}, RbConfig.ruby,
+        "-I", File.expand_path("../../lib", __dir__), exe, "contract", root)
+    end
+
+    it "reads an ISO 8601 expiry with an offset and refuses a word, without a crash" do
+      _out, err, status = contract_command("waivers:\n  - target: tests\n    reason: x\n    expires: \"2030-01-01T10:00:00+02:00\"\n")
+      expect([err, status.exitstatus]).to eq(["", 0])
+
+      _out, err, status = contract_command("waivers:\n  - target: tests\n    reason: x\n    expires: march\n")
+      expect(err).to eq("reanimator: Waiver 1 has expires march, which is not a date; give one such as `expires: 2030-12-31`.\n")
+      expect(status.exitstatus).to eq(1)
     end
   end
 end
