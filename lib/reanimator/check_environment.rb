@@ -11,7 +11,23 @@ module Reanimator
   # Applied to every executed check, confined or not: it needs no kernel
   # support, so there is no host on which it is best effort.
   module CheckEnvironment
-    # Each name, and why a check needs it:
+    # PATH finds the toolchain. HOME, USER and LOGNAME say who is running
+    # (HOME is masked when confined; tools still expect it set). LANG,
+    # LANGUAGE, LC_* and TZ keep output and time handling as the suite
+    # expects; TERM and NO_COLOR its formatting. CI is how suites know they run
+    # unattended. SSL_CERT_FILE/DIR name a trust store, not a secret.
+    #
+    # The GEM_*, RUBY_*, RUBYOPT, RUBYLIB and RBENV_* names select the Ruby
+    # and gem set chruby, rbenv and the official images arrange. BUNDLE_*
+    # names are listed one by one because Bundler also reads credentials from
+    # BUNDLE_<HOST> (BUNDLE_GITHUB__COM=user:token); only settings that choose
+    # where gems are and which groups load pass. BUNDLE_GEMFILE does not: it
+    # would point a check at the original checkout's Gemfile instead of its
+    # own copy.
+    #
+    # Deliberately absent: TMPDIR (it names a host directory; /tmp is the
+    # check's own when confined), proxy settings (they can carry
+    # user:password), SSH_AUTH_SOCK and every token.
     NAMES = %w[
       PATH
       HOME
@@ -47,24 +63,6 @@ module Reanimator
       BUNDLE_RETRY
       BUNDLE_SILENCE_ROOT_WARNING
     ].freeze
-    # PATH finds the toolchain. HOME, USER and LOGNAME say who is running
-    # (HOME is masked when confined; tools still expect it set). LANG,
-    # LANGUAGE, LC_* and TZ keep output and time handling as the suite
-    # expects; TERM and NO_COLOR its formatting. CI is how suites know they run
-    # unattended. SSL_CERT_FILE/DIR name a trust store, not a secret.
-    #
-    # The GEM_*, RUBY_*, RUBYOPT, RUBYLIB and RBENV_* names select the Ruby
-    # and gem set chruby, rbenv and the official images arrange. BUNDLE_*
-    # names are listed one by one because Bundler also reads credentials from
-    # BUNDLE_<HOST> (BUNDLE_GITHUB__COM=user:token); only settings that choose
-    # where gems are and which groups load pass. BUNDLE_GEMFILE does not: it
-    # would point a check at the original checkout's Gemfile instead of its
-    # own copy.
-    #
-    # Deliberately absent: TMPDIR (it names a host directory; /tmp is the
-    # check's own when confined), proxy settings (they can carry
-    # user:password), SSH_AUTH_SOCK and every token.
-
     # Locale categories, LC_ALL and the rest.
     PREFIXES = %w[LC_].freeze
 

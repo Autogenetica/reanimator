@@ -97,11 +97,14 @@ module Reanimator
 
     private
 
-    # The posture, and what the contract adds to hide or changes in the
-    # limits - only when it declares them, so an ordinary export stays small.
-    def security
-      declared = {secrets: secrets.to_h, limits: limits.declared}.reject { |_, value| value.empty? }
-      {posture: security_posture.to_sym, **declared}
+    # The posture, and what the contract declares about confinement.
+    def security = {posture: security_posture.to_sym, **declared_confinement}
+
+    # What the contract adds to hide or changes in the limits - only what it
+    # declares, so an ordinary export stays small and an ordinary contract
+    # keeps the fingerprint it had.
+    def declared_confinement
+      {secrets: secrets.to_h, limits: limits.declared}.reject { |_, value| value.empty? }
     end
 
     # The subset that defines the contract's identity for fingerprinting.
@@ -114,13 +117,7 @@ module Reanimator
         protected: protected_paths.sort,
         criteria: criteria.map { |c| [c.id, c.evaluator, c.run, c.required] }.sort_by(&:first),
         waivers: waivers.map { |w| [w.target, w.expires&.iso8601] }.sort_by(&:first)
-      }.merge(confinement_canonical)
-    end
-
-    # Hidden secrets and changed limits are policy, so they change the
-    # fingerprint; a contract that declares neither keeps the one it had.
-    def confinement_canonical
-      {secrets: secrets.to_h, limits: limits.declared}.reject { |_, value| value.empty? }
+      }.merge(declared_confinement)
     end
   end
 end

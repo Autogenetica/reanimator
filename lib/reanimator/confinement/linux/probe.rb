@@ -75,7 +75,7 @@ module Reanimator
         end
 
         def environment
-          CheckEnvironment.for(CheckEnvironment.base.merge("REANIMATOR_PROBE_SECRET" => "token"))
+          @environment ||= CheckEnvironment.for(CheckEnvironment.base.merge("REANIMATOR_PROBE_SECRET" => "token"))
         end
 
         # Something in the real home that the mask must hide: an entry that
