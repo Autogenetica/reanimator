@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 module Reanimator
-  # Checks that the waivers and acceptance checks an owner declared in
-  # .reanimator.yml have the shape the rest of the library reads them in
+  # Checks that the settings, waivers and acceptance checks an owner declared
+  # in .reanimator.yml have the shape the rest of the library reads them in
   # (specification sections 07 and 09). It runs where the file is read, so an
   # honest slip - `criterion:` where `target:` belongs, a number for an
   # evaluator - is a {ContractError} naming the entry and the field, not a
@@ -13,6 +13,17 @@ module Reanimator
     # one they used turns a puzzling error into a one-word fix.
     MISPLACED_TARGET_KEYS = %i[criterion check].freeze
 
+    # Top-level sections read as mappings of settings. `acceptance` and
+    # `waivers` have their own, closer checks below.
+    SECTIONS = %i[security autonomy agents upgrades notifications family].freeze
+
+    # Example values for the settings read as names, used in the messages.
+    EXAMPLES = {intent: "maintain", profile: "ruby-gem"}.freeze
+
+    # A date as YAML writes one; anything else that parses as a date - a month
+    # name, a bare number - is a guess, and a guess could land in the future.
+    ISO_DATE = /\A\d{4}-\d{2}-\d{2}\z/
+
     # @param data [Hash] the parsed contract file, with symbol keys
     def initialize(data)
       @data = data
@@ -20,6 +31,7 @@ module Reanimator
 
     # @raise [ContractError] naming the first malformed waiver or check
     def check!
+      settings!
       checks!
       waivers!
     end
@@ -27,6 +39,44 @@ module Reanimator
     private
 
     attr_reader :data
+
+    # The top-level settings: intent and profile are names, and each section
+    # is a mapping whose values are read as names where the resolver reads
+    # them that way, so a slip is named here instead of crashing there.
+    def settings!
+      EXAMPLES.each do |key, example|
+        value = data[key]
+        next if value.nil? || name?(value)
+
+        raise ContractError, "#{key} is #{value.inspect}; name one such as `#{key}: #{example}`."
+      end
+      SECTIONS.each do |section|
+        value = data[section]
+        next if value.nil? || value.is_a?(Hash)
+
+        raise ContractError, "#{section} must be a mapping such as `security: {posture: strict}`, got #{value.inspect}." if section == :security
+        raise ContractError, "#{section} must be a mapping of settings, got #{value.inspect}."
+      end
+      section_names!
+    end
+
+    def section_names!
+      posture = data.dig(:security, :posture)
+      unless posture.nil? || name?(posture)
+        raise ContractError, "security posture is #{posture.inspect}; name one such as `posture: strict`."
+      end
+      (data[:autonomy] || {}).each do |rung, level|
+        next if name?(level)
+
+        raise ContractError, "autonomy #{rung} is #{level.inspect}; name a level such as `#{rung}: disabled`."
+      end
+      %i[id role].each do |key|
+        value = data.dig(:family, key)
+        next if value.nil? || name?(value)
+
+        raise ContractError, "family #{key} is #{value.inspect}; give it a name such as `#{key}: #{(key == :id) ? "widgets" : "member"}`."
+      end
+    end
 
     # An honest mistake in a waiver must stop the run, never be skipped: a
     # waiver that quietly applied to nothing, or to the wrong criterion, would
@@ -51,6 +101,10 @@ module Reanimator
         if waiver[:expires].is_a?(Array) || waiver[:expires].is_a?(Hash)
           shape = waiver[:expires].is_a?(Array) ? "a list" : "a mapping"
           raise ContractError, "Waiver #{number} has #{shape} for expires; give a single date such as `expires: 2030-12-31`."
+        end
+        unless date?(waiver[:expires])
+          raise ContractError, "Waiver #{number} has expires #{shown(waiver[:expires])}, which is not a date; " \
+            "give one such as `expires: 2030-12-31`."
         end
       end
     end
@@ -78,6 +132,7 @@ module Reanimator
         raise ContractError, "acceptance must be a mapping with checks: (and optionally protected_paths:), got #{acceptance.inspect}."
       end
 
+      protected_paths!(acceptance[:protected_paths])
       checks = acceptance[:checks]
       return if checks.nil?
       unless checks.is_a?(Array)
@@ -93,6 +148,17 @@ module Reanimator
           "Check #{id} is declared twice (checks #{earlier} and #{number}); a later entry would silently replace " \
             "the earlier one, so keep one."
         end
+      end
+    end
+
+    # Paths the owner adds to the safety floor's protected list: one path, or
+    # a list of them, each a non-blank string.
+    def protected_paths!(paths)
+      return if paths.nil? || name?(paths)
+      raise ContractError, "acceptance protected_paths must be a list of paths, got #{paths.inspect}." unless paths.is_a?(Array)
+
+      paths.each do |path|
+        raise ContractError, "acceptance protected path #{path.inspect} is not a path; write it as text such as `config/secrets.yml`." unless name?(path)
       end
     end
 
@@ -112,6 +178,13 @@ module Reanimator
       if !check[:run].nil? && !check[:run].is_a?(String)
         raise ContractError, "#{label} has run #{check[:run].inspect}; give the command as a single string such as `run: bundle exec rspec`."
       end
+      # A blank command runs nothing and exits 0, which would read as proof.
+      if check[:run].is_a?(String) && check[:run].strip.empty?
+        raise ContractError, "#{label} has a blank run; give the command it runs, or leave `run:` out."
+      end
+      if check.key?(:target) && !name?(check[:target])
+        raise ContractError, "#{label} has target #{check[:target].inspect}; give it as one name or path, such as `target: /up`."
+      end
       if check.key?(:required) && ![true, false].include?(check[:required])
         raise ContractError, "#{label} has required #{check[:required].inspect}; use `required: true` or `required: false`."
       end
@@ -127,6 +200,27 @@ module Reanimator
       raise ContractError, yield(seen[name], name) if seen.key?(name)
 
       seen[name] = number
+    end
+
+    # YAML hands a well-written date over as a Date or Time; a string is
+    # accepted only as a strict ISO 8601 date or time.
+    def date?(value)
+      case value
+      when nil, Date, Time then true
+      when String then iso_date?(value) || iso_time?(value)
+      else false
+      end
+    end
+
+    def iso_date?(value)
+      value.match?(ISO_DATE) && Date.valid_date?(*value.split("-").map(&:to_i))
+    end
+
+    def iso_time?(value)
+      Time.iso8601(value)
+      true
+    rescue ArgumentError
+      false
     end
 
     def shown(value) = value.is_a?(String) ? value : value.inspect

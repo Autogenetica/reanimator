@@ -103,9 +103,13 @@ RSpec.describe Reanimator::ContractFile do
     it "refuses a waiver whose expiry is not a single date" do
       rejects("waivers:\n  - target: tests\n    reason: x\n    expires: [2020-01-01, 2999-01-01]\n", /Waiver 1 has a list for expires; give a single date/)
       rejects("waivers:\n  - target: tests\n    reason: x\n    expires: {date: 2030-12-31}\n", /Waiver 1 has a mapping for expires; give a single date/)
+      rejects("waivers:\n  - target: tests\n    reason: x\n    expires: march\n", /Waiver 1 has expires march, which is not a date; give one such as `expires: 2030-12-31`/)
+      rejects("waivers:\n  - target: tests\n    reason: x\n    expires: 2030-02-30\n", /Waiver 1 has expires 2030-02-30, which is not a date/)
+      rejects("waivers:\n  - target: tests\n    reason: x\n    expires: 20301231\n", /Waiver 1 has expires 20301231, which is not a date/)
     end
 
     it "refuses a check whose evaluator is not a name" do
+      rejects("acceptance:\n  checks:\n    - id: smoke\n      evaluator:\n", /Check smoke has evaluator nil/)
       rejects(<<~YAML, /Check smoke has evaluator 5; name one such as `evaluator: command`/)
         acceptance:
           checks:
@@ -117,6 +121,11 @@ RSpec.describe Reanimator::ContractFile do
     end
 
     it "refuses a check whose id, command, or risk class has the wrong shape" do
+      rejects("acceptance:\n  checks:\n    - id: smoke\n      risk_class:\n", /Check smoke has risk_class nil/)
+      rejects("acceptance:\n  checks:\n    - id: smoke\n      run: \"\"\n", /Check smoke has a blank run/)
+      rejects("acceptance:\n  checks:\n    - id: smoke\n      run: \"   \"\n", /Check smoke has a blank run/)
+      rejects("acceptance:\n  checks:\n    - id: s\n      evaluator: security_evidence\n      target: 5\n", /Check s has target 5/)
+      rejects("acceptance:\n  checks:\n    - id: s\n      evaluator: security_evidence\n      target: [a]\n", /Check s has target \["a"\]/)
       rejects("acceptance:\n  checks:\n    - id: 5\n      run: \"true\"\n", /Check 1 has id 5/)
       rejects("acceptance:\n  checks:\n    - id: \" \"\n      run: \"true\"\n", /Check 1 has id " "/)
       rejects("acceptance:\n  checks:\n    - id: smoke\n      run: [bundle, exec, rspec]\n", /Check smoke has run .*single string/)
@@ -135,6 +144,10 @@ RSpec.describe Reanimator::ContractFile do
     end
 
     it "still reads well-formed waivers and checks" do
+      two_unnamed = load_contract("acceptance:\n  checks:\n    - run: \"true\"\n    - run: \"false\"\n")
+      expect(two_unnamed.acceptance[:checks].size).to eq(2)
+      expect(load_contract("waivers:\n  - target: tests\n    reason: x\n    expires: \"2030-12-31T12:00:00Z\"\n").waivers.size).to eq(1)
+      expect(load_contract("waivers:\n  - target: tests\n    reason: x\n    expires: 2030-12-31 12:00:00 Z\n").waivers.first[:expires]).to be_a(Time)
       contract = load_contract(<<~YAML)
         acceptance:
           checks:
@@ -182,6 +195,7 @@ RSpec.describe Reanimator::ContractFile do
     end
 
     it "names a Ruby symbol and how to write it as a plain string" do
+      rejects("acceptance:\n  checks:\n    - id: smoke\n      run: ::foo\n", /uses a Ruby symbol \(::foo\) on line 5; quote it: "::foo"/)
       rejects("acceptance:\n  checks:\n    - id: smoke\n      evaluator: :command\n",
         /\.reanimator\.yml uses a Ruby symbol \(:command\) on line 5; write it as a plain string: command/)
     end
@@ -200,7 +214,64 @@ RSpec.describe Reanimator::ContractFile do
 
     it "names a key YAML did not read as a name and suggests quoting it" do
       rejects("notifications:\n  on: failure\n", /key true under notifications,.*quote it/)
+      rejects("on: failure\n", /key true at the top level,.*quote it/)
       rejects("acceptance:\n  checks:\n    - id: smoke\n      2: x\n", /key 2 under acceptance\.checks/)
+    end
+  end
+
+  describe "the top level" do
+    def rejects(yaml, message)
+      root = make_repo(files: {".reanimator.yml" => yaml})
+      expect { described_class.load(root) }.to raise_error(Reanimator::ContractError, message)
+    end
+
+    it "must be a mapping" do
+      rejects("- a\n", /\.reanimator\.yml must be a mapping of settings such as `intent: maintain`, got a list/)
+      rejects("hello\n", /\.reanimator\.yml must be a mapping .*got "hello"/)
+    end
+
+    it "names intent and profile as words" do
+      rejects("version: 1\nintent: 5\n", /intent is 5; name one such as `intent: maintain`/)
+      rejects("version: 1\nprofile: [a]\n", /profile is \["a"\]; name one such as `profile: ruby-gem`/)
+    end
+
+    it "needs a mapping for each section that holds settings" do
+      rejects("version: 1\nsecurity: strict\n", /security must be a mapping such as `security: \{posture: strict\}`, got "strict"/)
+      rejects("version: 1\nautonomy: [a]\n", /autonomy must be a mapping/)
+      %w[agents upgrades notifications family].each do |section|
+        rejects("version: 1\n#{section}: x\n", /#{section} must be a mapping/)
+      end
+    end
+
+    it "needs names inside those sections where they are read as names" do
+      rejects("version: 1\nsecurity:\n  posture: 5\n", /security posture is 5; name one such as `posture: strict`/)
+      rejects("version: 1\nautonomy:\n  merge: [a]\n", /autonomy merge is \["a"\]; name a level such as `merge: disabled`/)
+      rejects("version: 1\nfamily:\n  id: 5\n", /family id is 5/)
+      rejects("version: 1\nfamily:\n  id: widgets\n  role: [a]\n", /family role is \["a"\]/)
+    end
+
+    it "needs protected paths to be a list of paths" do
+      rejects("version: 1\nacceptance:\n  protected_paths: [5]\n", /protected path 5 is not a path/)
+      rejects("version: 1\nacceptance:\n  protected_paths: {a: b}\n", /protected_paths must be a list of paths/)
+    end
+
+    it "still reads a well-formed file with every section" do
+      file = described_class.load(make_repo(files: {".reanimator.yml" => <<~YAML}))
+        version: 1
+        intent: maintain
+        profile: ruby-gem
+        security: {posture: strict}
+        autonomy: {merge: disabled}
+        agents: {}
+        upgrades: {}
+        notifications: {}
+        family: {id: widgets, role: member}
+        acceptance:
+          protected_paths: [config/secrets.yml]
+      YAML
+      expect(file.security).to eq(posture: "strict")
+      one_path = described_class.load(make_repo(files: {".reanimator.yml" => "version: 1\nacceptance:\n  protected_paths: config/secrets.yml\n"}))
+      expect(one_path.acceptance[:protected_paths]).to eq("config/secrets.yml")
     end
   end
 end

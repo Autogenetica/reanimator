@@ -38,6 +38,10 @@ module Reanimator
       # Date/Time are permitted so a waiver's `expires:` can be a bare date
       # literal; no other non-primitive classes are allowed to load.
       raw = YAML.safe_load_file(full, permitted_classes: [Date, Time], aliases: false) || {}
+      unless raw.is_a?(Hash)
+        shape = raw.is_a?(Array) ? "a list" : raw.inspect
+        raise ContractError, "#{filename} must be a mapping of settings such as `intent: maintain`, got #{shape}."
+      end
       new(raw, source_path: full)
     rescue Psych::SyntaxError => e
       raise ContractError, "#{filename} is not valid YAML: #{e.message}"
@@ -52,16 +56,24 @@ module Reanimator
     # raises does not say which value it was, so find it in the document.
     def self.disallowed_class_message(full, filename, error)
       symbol = Psych.parse_file(full).each.find do |node|
-        node.is_a?(Psych::Nodes::Scalar) && node.plain && node.value.match?(/\A:[^\s:]/)
+        node.is_a?(Psych::Nodes::Scalar) && node.plain && node.value.match?(/\A:./)
       end
       if symbol
         "#{filename} uses a Ruby symbol (#{symbol.value}) on line #{symbol.start_line + 1}; " \
-          "write it as a plain string: #{symbol.value.delete_prefix(":")}"
+          "#{plain_string_hint(symbol.value)}"
       else
         "#{filename} asks YAML to build a Ruby object (#{error.message[/class: (.+)\z/, 1]}); write plain strings, numbers, lists and mappings."
       end
     end
     private_class_method :disallowed_class_message
+
+    # Dropping the colon makes `:command` the string `command`; a value that
+    # would still start with one stays a symbol unless it is quoted.
+    def self.plain_string_hint(value)
+      bare = value.delete_prefix(":")
+      bare.start_with?(":") ? "quote it: \"#{value}\"" : "write it as a plain string: #{bare}"
+    end
+    private_class_method :plain_string_hint
 
     # Serializes a contract hash (typically {EffectiveContract#to_contract_hash})
     # back to YAML. Keys are stringified and ordered for a stable, diff-friendly
@@ -108,13 +120,13 @@ module Reanimator
     private
 
     def validate!
+      DeclarationShape.new(data).check!
       unless version.is_a?(Integer)
         raise ContractError, "Contract version must be an integer, got #{version.inspect}."
       end
       if intent && !LifecycleIntent.valid?(intent)
         raise ContractError, "Unknown lifecycle intent #{intent.inspect} in contract."
       end
-      DeclarationShape.new(data).check!
     end
 
     def normalize(value, path = [])
