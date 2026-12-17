@@ -130,8 +130,11 @@ Execution is held to the security posture, and the `Mode:` line says how:
 
 - **Network.** Under `strict` or `local`, which deny egress, every command runs
   inside an empty network namespace (unprivileged `unshare` on Linux).
-- **No terminal.** Every check starts in a session of its own with no input,
-  so it cannot type into the terminal you ran Reanimator from.
+- **No terminal, descriptor or keyring of Reanimator's.** Every check starts
+  in a session of its own with no input and no inherited descriptors (and on
+  Linux its own session keyring), so it cannot type into or write to the
+  terminal you ran Reanimator from. Whatever it leaves running in its group
+  is ended when it exits.
 - **Confinement** (ADR-010). On Linux with unprivileged user namespaces, run
   as an ordinary user (never root), each check runs in its own namespaces:
   - the system is read-only and its disposable copy is the only place a
@@ -144,7 +147,8 @@ Execution is held to the security posture, and the `Mode:` line says how:
   A probe proves each property on the host before any check is trusted to
   it. `strict` and `local` require it; `balanced` and `custom` use it where
   it is proven and otherwise run unconfined and say so. An unconfined check
-  can read your home directory and Reanimator's own environment.
+  can read your home directory and Reanimator's own environment, write
+  outside its copy and signal your processes, and the `Mode:` line says so.
 - **Environment.** Every check is *given* an allowlist of variables (`PATH`,
   `HOME`, locale, `CI`, the Ruby and Bundler settings that choose a
   toolchain) and no tokens.
@@ -169,7 +173,7 @@ macOS has no confinement yet (Apple `container` is planned, ADR-010), so on a
 Mac `strict` and `local` refuse, and `balanced` runs unconfined and says so:
 
 ```console
-Mode:    executed (bounded, read-only; network not restricted; the balanced posture's package-registry allowlist is advisory; not confined (no Linux namespaces on arm64-darwin23): checks ran as you, able to read your home directory and Reanimator's own environment, and to write outside their copy; limits per process 1800s CPU, 1024 open files; no memory (address space) or process count limit here; not limited: memory across processes, disk in the workspace)
+Mode:    executed (bounded, read-only; network not restricted; the balanced posture's package-registry allowlist is advisory; not confined (no Linux namespaces on arm64-darwin23): checks ran as you, able to read your home directory and Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their session; limits per process 1800s CPU, 1024 open files; no memory (address space) or process count limit here; not limited: memory across processes, disk in the workspace)
 ```
 
 Other formats: `--format check` (the GitHub Check surface) and `--format json`.

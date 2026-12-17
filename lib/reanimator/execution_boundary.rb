@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "securerandom"
+
 module Reanimator
   # Everything that holds an executed check in (specification section 12):
   # the network rule ({EgressControl}), confinement to the workspace
@@ -49,9 +51,10 @@ module Reanimator
     # Runs one command inside the boundary.
     # @return [BoundedCommand::Result]
     def run(command, workspace:, timeout:)
-      env = CheckEnvironment.for(drop: secrets.env)
-      BoundedCommand.run(command, chdir: workspace, timeout: timeout, env: env,
-        prefix: prefix(workspace, env), rlimits: limits.spawn_options)
+      nonce = SecureRandom.hex(16)
+      outcome = BoundedCommand.run(command, chdir: workspace, timeout: timeout, env: CheckEnvironment.for(drop: secrets.env),
+        prefix: prefix(workspace, nonce), rlimits: limits.spawn_options)
+      confinement.confined? ? started(outcome, nonce) : outcome
     end
 
     # Why a check that did not succeed proves nothing either way - the
@@ -60,7 +63,7 @@ module Reanimator
     # @param outcome [BoundedCommand::Result]
     def unproven(outcome)
       return if outcome.success? || outcome.timed_out?
-      return setup_failure(outcome) if confinement.confined? && setup_failed?(outcome)
+      return setup_failure(outcome) if confinement.confined? && !outcome.started
 
       limit = limits.met_by(outcome)
       limits.explain(limit) if limit
@@ -70,20 +73,29 @@ module Reanimator
 
     # One prefix does both jobs when confined: the confinement backend adds
     # the network namespace itself when egress is denied.
-    def prefix(workspace, env)
+    # The confinement is planned from Reanimator's own environment
+    # (`host:`), never the check's, which the contract may thin out.
+    def prefix(workspace, nonce)
       return egress.prefix unless confinement.confined?
 
-      confinement.backend.prefix(workspace: workspace, env: env, secrets: secrets, limits: limits, net: egress.denied?)
+      confinement.backend.prefix(workspace: workspace, host: CheckEnvironment.base, secrets: secrets, limits: limits,
+        net: egress.denied?, nonce: nonce)
     end
 
-    def setup_failed?(outcome)
-      (outcome.exit_code == Confinement::Linux::SETUP_FAILED && outcome.output.include?(Confinement::Linux::MARK)) ||
-        outcome.output.start_with?("unshare: ")
+    # Whether the confinement said the check started - a line only it can
+    # print, since only it knows the nonce - and the output without it.
+    def started(outcome, nonce)
+      line = "#{Confinement.started_line(nonce)}\n"
+      outcome.started = outcome.output.include?(line)
+      outcome.output = outcome.output.sub(line, "")
+      outcome.nonce = nonce
+      outcome
     end
 
     def setup_failure(outcome)
-      said = outcome.output[/#{Confinement::Linux::MARK} (.+)$/o, 1] || outcome.output.lines.first.to_s.strip
-      "The check never started: its confinement could not be set up (#{said}), so nothing is known about the code."
+      said = outcome.output[/reanimator-confinement\[#{outcome.nonce}\]: (.+)$/, 1] || outcome.output.lines.first.to_s.strip
+      "The check never started: its confinement could not be set up (#{said}), so nothing is known " \
+        "about the code."
     end
   end
 end

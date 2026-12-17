@@ -54,10 +54,26 @@ module Reanimator
         Decision.new(mode: :refused, reason: "the #{requirement(posture, secrets)} requires checks confined to their " \
           "workspace and this runner cannot prove it (#{found.failure})")
       else
-        Decision.new(mode: :unconfined, reason: "not confined (#{found.failure}): checks ran as you, " \
-          "able to read your home directory and Reanimator's own environment, and to write outside their copy")
+        Decision.new(mode: :unconfined, reason: "not confined (#{found.failure}): #{exposure}")
       end
     end
+
+    # What an unconfined check could reach, as the report states it.
+    def exposure
+      if Process.uid.zero?
+        "checks ran as root with full capabilities, able to read and change anything on this host, " \
+          "Reanimator's own environment included"
+      else
+        "checks ran as you, able to read your home directory and Reanimator's own environment, write outside " \
+          "their copy, signal your processes, and leave running a process that left their session"
+      end
+    end
+
+    # The line a confinement backend prints once its setup is done and just
+    # before the check starts. The nonce is made per run and never shown to
+    # the check, so a check cannot print the line itself, and a run without
+    # it is one whose check never started.
+    def started_line(nonce) = "reanimator-confinement[#{nonce}]: started"
 
     def required?(posture, secrets) = REQUIRED_POSTURES.include?(posture.to_sym) || secrets.require_confinement?
 

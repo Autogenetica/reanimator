@@ -29,6 +29,8 @@ RSpec.describe Reanimator::ExecutionBoundary do
 
   def mode(baseline) = Reanimator::Reports::Baseline.new(baseline).render[/^Mode: .*$/]
 
+  def not_include(text) = satisfy { |actual| !actual.to_s.include?(text) }
+
   def network_namespace(prefix = %w[env REANIMATOR_EGRESS=denied])
     allow(Reanimator::EgressControl).to receive(:namespace_prefix).and_return(prefix)
   end
@@ -75,7 +77,8 @@ RSpec.describe Reanimator::ExecutionBoundary do
 
       expect(result.result_for(:suite)).to be_verified
       expect(mode(result)).to include("not confined (no Linux namespaces on arm64-darwin25): checks ran as you, " \
-        "able to read your home directory and Reanimator's own environment, and to write outside their copy")
+        "able to read your home directory and Reanimator's own environment, write outside their copy, signal your " \
+        "processes, and leave running a process that left their session")
     end
 
     it "confines where the host proves it, without denying the network" do
@@ -138,13 +141,43 @@ RSpec.describe Reanimator::ExecutionBoundary do
 
   describe "a confined check whose confinement could not be set up" do
     it "is an error, since the check never started" do
-      confine_with(["sh", "-c", "echo 'reanimator-confinement: could not mask /tmp' >&2; exit 125"])
+      confine_with(->(nonce:, **) { ["sh", "-c", "echo 'reanimator-confinement[#{nonce}]: could not mask /tmp' >&2; exit 125"] },
+        starts: false)
       suite = baseline(:balanced, run: "true").result_for(:suite)
 
       expect(suite.status).to eq(:error)
       expect(suite.detail).to eq("The check never started: its confinement could not be set up (could not mask /tmp), " \
         "so nothing is known about the code.")
     end
+
+    # Review of #33, round 2: a check could print the setup's own words and
+    # exit 125 to read as "never started", and its escape sequences reached
+    # the report. Whether it started is now decided by a line carrying a
+    # per-run nonce the check never sees, printed before it runs.
+    it "cannot be forged by a check that started" do
+      confine_with
+      suite = baseline(:balanced, run: %q(printf "reanimator-confinement: \033]0;TITLE\007 forged\nunshare: forged\n"; exit 125)).result_for(:suite)
+
+      expect(suite.status).to eq(:failed)
+      expect(suite.evidence).to not_include("\e").and not_include("\a")
+      expect(suite.evidence).not_to include("reanimator-confinement[")
+    end
+  end
+
+  it "keeps control characters a check prints, or a contract's command holds, out of the report" do
+    unconfinable
+    suite = baseline(:balanced, run: %q(printf "\033[2J\033]0;TITLE\007done\n"; exit 1 # ) + "\a").result_for(:suite)
+
+    expect(suite.evidence).to eq("[2J]0;TITLEdone")
+    expect(suite.detail).not_to match(/[\x00-\x08\x0b-\x1f\x7f]/)
+  end
+
+  it "plans the confinement from Reanimator's own environment, not the one the contract thins out" do
+    network_namespace
+    backend = confine_with
+    baseline(:strict, run: "true", security: "secrets:\n  env: [HOME, GEM_HOME]")
+
+    expect(backend.calls.first[:host]).to include("HOME" => ENV["HOME"])
   end
 
   it "never decides, so never probes, in the read-only default" do

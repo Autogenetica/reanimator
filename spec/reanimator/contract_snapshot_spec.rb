@@ -137,4 +137,14 @@ RSpec.describe Reanimator::ContractSnapshot do
     expect([restored.secret_paths, restored.secret_env, restored.limits]).to eq([["~/.aws"], ["AWS_PROFILE"], {processes: 256}])
     expect(described_class.of(contract_for("README.md" => "# x")).to_h).not_to include(:secret_paths, :secret_env, :limits)
   end
+
+  # Review of #33, round 2: a malformed limits field crashed drift with a trace.
+  it "refuses malformed limits as a contract error, not a crash" do
+    base = described_class.of(contract_for("README.md" => "# x")).to_h.transform_keys(&:to_s)
+    [{"limits" => "x"}, {"limits" => {"memory_mb" => "huge"}}, {"limits" => {"memory_mb" => nil}},
+      {"limits" => {"cores" => 2}}, {"secret_paths" => "~/.aws"}].each do |bad|
+      expect { described_class.from_h(base.merge(bad)) }
+        .to raise_error(Reanimator::ContractError, /not a valid contract snapshot/)
+    end
+  end
 end

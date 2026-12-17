@@ -41,8 +41,17 @@ RSpec.describe Reanimator::Confinement do
         expect(decision).not_to be_refused
         expect(decision).not_to be_confined
         expect(decision.reason).to eq("not confined (no Linux namespaces on arm64-darwin): checks ran as you, " \
-          "able to read your home directory and Reanimator's own environment, and to write outside their copy")
+          "able to read your home directory and Reanimator's own environment, write outside their copy, signal your " \
+          "processes, and leave running a process that left their session")
       end
+    end
+
+    it "says plainly when unconfined checks ran as root" do
+      allow(Process).to receive(:uid).and_return(0)
+      decision = described_class.for(posture(:balanced), proof: unproven)
+
+      expect(decision.reason).to include("checks ran as root with full capabilities, able to read and change anything " \
+        "on this host")
     end
 
     it "requires confinement under any posture once the contract declares secret paths to hide" do
@@ -103,7 +112,7 @@ RSpec.describe Reanimator::Confinement do
       let(:env) { {"HOME" => home, "PATH" => "/usr/bin"} }
 
       def layout(secrets: Reanimator::Secrets.none, keep: [])
-        described_class.layout(workspace: workspace, env: env, secrets: secrets, keep: keep)
+        described_class.layout(workspace: workspace, host: env, secrets: secrets, keep: keep)
       end
 
       it "binds back toolchain directories under home, and nothing beside them" do
@@ -137,7 +146,7 @@ RSpec.describe Reanimator::Confinement do
 
       # Review of #33: BUNDLE_PATH=~/.bundle kept ~/.bundle/config readable.
       it "masks credential files even inside a toolchain directory it keeps" do
-        plan = described_class.layout(workspace: workspace, env: env.merge("BUNDLE_PATH" => File.join(home, ".bundle")),
+        plan = described_class.layout(workspace: workspace, host: env.merge("BUNDLE_PATH" => File.join(home, ".bundle")),
           secrets: Reanimator::Secrets.none, keep: [File.join(home, ".gem"), File.join(home, ".bundle")])
 
         expect(plan[:hidden]).to include(File.join(File.realpath(home), ".gem/credentials"))
@@ -147,12 +156,24 @@ RSpec.describe Reanimator::Confinement do
         )
       end
 
+      # Review of #33, round 2: the layout read $HOME from the check's
+      # environment, which a contract can thin out, so `secrets.env: [HOME]`
+      # switched the home mask off. It reads Reanimator's own environment.
+      it "masks the home Reanimator runs with, whatever the contract drops from the check's environment" do
+        thinned = Reanimator::CheckEnvironment.for(env.merge("GEM_HOME" => File.join(home, ".gem")), drop: %w[HOME GEM_HOME])
+        expect(thinned).not_to include("HOME")
+
+        plan = described_class.layout(workspace: workspace, host: env, secrets: Reanimator::Secrets.none, keep: [])
+        expect(plan[:home]).to eq(File.realpath(home))
+        expect(plan[:hidden]).to include(File.join(File.realpath(home), ".gem/credentials"))
+      end
+
       it "masks the common sockets a read-only mount would still let a check connect to" do
         expect(described_class::SOCKETS).to include("/run/docker.sock", "/run/dbus/system_bus_socket", "/run/containerd/containerd.sock")
       end
 
       it "masks /tmp and /var/tmp, never the whole root as home" do
-        plan = described_class.layout(workspace: workspace, env: {"HOME" => "/"}, secrets: Reanimator::Secrets.none, keep: [])
+        plan = described_class.layout(workspace: workspace, host: {"HOME" => "/"}, secrets: Reanimator::Secrets.none, keep: [])
 
         expect(plan[:scratch]).to include("/tmp")
         expect(plan[:home]).to be_nil
@@ -171,10 +192,11 @@ RSpec.describe Reanimator::Confinement do
     describe ".script" do
       it "drops to the invoking user in a second namespace, so the masks it made are locked" do
         layout = {workspace: "/w", scratch: ["/tmp"], home: "/home/u", keep: [], sealed: [], hidden: [], covering: []}
-        script = described_class.script(layout, Reanimator::ResourceLimits.default)
+        script = described_class.script(layout, Reanimator::ResourceLimits.default, nonce: "n0nce")
 
-        expect(script).to end_with("exec prlimit --nproc=512:512 unshare --user --mount " \
-          "--map-user=#{Process.uid} --map-group=#{Process.gid} -- \"$@\"")
+        expect(script).to include("exec prlimit --nproc=512:512 unshare --user --mount " \
+          "--map-user=#{Process.uid} --map-group=#{Process.gid} -- sh -c")
+        expect(script).to end_with("reanimator-confinement\\[n0nce\\]:\\ started \"$@\"")
         expect(script).to include("mount -t proc proc /proc")
       end
 
@@ -230,7 +252,7 @@ RSpec.describe Reanimator::Confinement do
     def confined(command, net: false)
       env = Reanimator::CheckEnvironment.for(Reanimator::CheckEnvironment.base.merge("HOME" => home,
         "REANIMATOR_GITHUB_TOKEN" => "token", "CI" => "true"), drop: secrets.env)
-      prefix = Reanimator::Confinement::Linux.prefix(workspace: workspace, env: env, secrets: secrets,
+      prefix = Reanimator::Confinement::Linux.prefix(workspace: workspace, host: env, secrets: secrets,
         limits: Reanimator::ResourceLimits.default, net: net)
       Reanimator::BoundedCommand.run(command, chdir: workspace, timeout: 20, env: env, prefix: prefix,
         rlimits: Reanimator::ResourceLimits.default.spawn_options)
@@ -283,7 +305,7 @@ RSpec.describe Reanimator::Confinement do
       File.write(File.join(root, ".gem", "kept"), "kept")
       env = Reanimator::CheckEnvironment.base.merge("HOME" => root, "GEM_HOME" => File.join(root, ".gem"),
         "BUNDLE_PATH" => File.join(root, ".bundle"))
-      prefix = Reanimator::Confinement::Linux.prefix(workspace: workspace, env: env, secrets: Reanimator::Secrets.none,
+      prefix = Reanimator::Confinement::Linux.prefix(workspace: workspace, host: env, secrets: Reanimator::Secrets.none,
         limits: Reanimator::ResourceLimits.default, net: false)
       result = Reanimator::BoundedCommand.run('cd "$HOME" && cat .gem/kept; cat .gem/credentials .bundle/config; echo end',
         chdir: workspace, timeout: 20, env: env, prefix: prefix)
@@ -296,7 +318,7 @@ RSpec.describe Reanimator::Confinement do
 
     it "stops a check whose declared secret holds its workspace, rather than running it with the secret visible" do
       secrets = Reanimator::Secrets.new(paths: [File.dirname(File.realpath(workspace))])
-      prefix = Reanimator::Confinement::Linux.prefix(workspace: workspace, env: Reanimator::CheckEnvironment.base,
+      prefix = Reanimator::Confinement::Linux.prefix(workspace: workspace, host: Reanimator::CheckEnvironment.base,
         secrets: secrets, limits: Reanimator::ResourceLimits.default, net: false)
       result = Reanimator::BoundedCommand.run("echo ran", chdir: workspace, timeout: 20, prefix: prefix)
 
@@ -306,7 +328,7 @@ RSpec.describe Reanimator::Confinement do
 
     it "holds the check to the process limit and leaves it no capabilities" do
       limits = Reanimator::ResourceLimits.new(processes: 16)
-      prefix = Reanimator::Confinement::Linux.prefix(workspace: workspace, env: Reanimator::CheckEnvironment.base,
+      prefix = Reanimator::Confinement::Linux.prefix(workspace: workspace, host: Reanimator::CheckEnvironment.base,
         secrets: Reanimator::Secrets.none, limits: limits, net: false)
       result = Reanimator::BoundedCommand.run(
         "grep CapEff /proc/self/status; (for i in $(seq 40); do sleep 1 & done; set -- /proc/[0-9]*; echo $# > n) " \
@@ -321,9 +343,33 @@ RSpec.describe Reanimator::Confinement do
     it "gives the check no other terminal to write to, though the host has one open" do
       require "pty"
       PTY.open do |primary, _replica|
-        expect(confined("ls -A /dev/pts | grep -v '^ptmx$' || echo none").output.strip).to eq("none")
+        expect(confined("ls -A /dev/pts | grep -v '^ptmx$' || echo none").output.lines.last.strip).to eq("none")
         primary.close
       end
+    end
+
+    it "masks home when the check's own environment has none" do
+      outside = File.expand_path("../../tmp/confinement-home-#{Process.pid}", __dir__)
+      FileUtils.mkdir_p(File.join(outside, ".ssh"))
+      File.write(File.join(outside, ".ssh", "id_rsa"), "PRIVATE-KEY")
+      host = Reanimator::CheckEnvironment.base.merge("HOME" => outside)
+      prefix = Reanimator::Confinement::Linux.prefix(workspace: workspace, host: host, secrets: Reanimator::Secrets.none,
+        limits: Reanimator::ResourceLimits.default, net: false)
+      result = Reanimator::BoundedCommand.run("cat #{outside}/.ssh/id_rsa 2>&1; echo end", chdir: workspace, timeout: 20,
+        env: Reanimator::CheckEnvironment.for(host, drop: %w[HOME]), prefix: prefix)
+
+      expect(result.output).to include("end")
+      expect(result.output).not_to include("PRIVATE-KEY")
+    ensure
+      FileUtils.rm_rf(outside) if outside
+    end
+
+    it "joins a session keyring of its own, so the invoking session's keys are out of reach" do
+      parent = Reanimator::SessionKeyring.current
+      skip "the keyring is out of reach here (#{parent.inspect})" unless parent.is_a?(Integer)
+
+      result = confined(%(ruby -e 'p(begin; syscall(#{Reanimator::SessionKeyring.number}, 0, -3, 0); rescue SystemCallError => e; e.class; end)'))
+      expect(result.output.strip).not_to eq(parent.to_s)
     end
 
     it "denies the network in the same prefix when egress is denied" do

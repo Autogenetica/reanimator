@@ -65,16 +65,16 @@ module Reanimator
         /run/snapd-snap.socket
       ].freeze
 
-      # A setup step that fails prints this and exits with SETUP_FAILED, so
-      # a check that never started reads as an error, not a failure.
-      MARK = "reanimator-confinement:"
+      # A setup step that fails prints why, marked with the run's nonce, and
+      # exits with SETUP_FAILED; the check never starts, and the run lacks
+      # {Confinement.started_line}, so it reads as an error, not a failure.
       SETUP_FAILED = 125
 
       # Shell functions used by the setup script. `ro` re-mounts one mount
       # point read-only, repeating the flags the kernel locks on mounts
       # inherited from the host (it refuses a remount that would drop them).
       FUNCTIONS = <<~SH
-        fail() { echo "reanimator-confinement: $*" >&2; exit 125; }
+        fail() { echo "reanimator-confinement[$nonce]: $*" >&2; exit 125; }
         ro() {
           f=ro
           for o in nosuid nodev noexec noatime nodiratime strictatime; do
@@ -98,22 +98,27 @@ module Reanimator
 
       # The argv placed in front of `sh -c <command>`.
       # @param workspace [String] the disposable copy, the one writable place
-      # @param env [Hash] the check's environment (its HOME and PATH are read)
+      # @param host [Hash] Reanimator's own environment, from which home, the
+      #   toolchain and credential files are found. Never the check's: a
+      #   contract may drop HOME or GEM_HOME from that, and a mask must not
+      #   be something a contract can switch off.
       # @param secrets [Secrets]
       # @param limits [ResourceLimits]
       # @param net [Boolean] also deny network egress
+      # @param nonce [String] marks the setup's own lines; see
+      #   {Confinement.started_line}
       # @param keep [Array<String>, nil] directories under HOME to keep
       #   readable; by default the Ruby toolchain's
-      def prefix(workspace:, env:, secrets:, limits:, net:, keep: nil)
-        layout = layout(workspace: workspace, env: env, secrets: secrets, keep: keep || toolchain(env))
-        [*UNSHARE, *(net ? ["--net"] : []), "sh", "-c", script(layout, limits), "reanimator-confine"]
+      def prefix(workspace:, secrets:, limits:, net:, host: CheckEnvironment.base, nonce: SecureRandom.hex(16), keep: nil)
+        layout = layout(workspace: workspace, host: host, secrets: secrets, keep: keep || toolchain(host))
+        [*UNSHARE, *(net ? ["--net"] : []), "sh", "-c", script(layout, limits, nonce: nonce), "reanimator-confine"]
       end
 
       # Where each mount goes, as real paths (mount follows links).
-      def layout(workspace:, env:, secrets:, keep:)
+      def layout(workspace:, host:, secrets:, keep:)
         workspace = File.realpath(workspace)
-        home = home_of(env)
-        declared = secrets.expanded_paths(env["HOME"]).filter_map { |path| real(path) }
+        home = home_of(host)
+        declared = secrets.expanded_paths(host["HOME"]).filter_map { |path| real(path) }
         covering, hidden = declared.partition { |path| inside?(workspace, path) }
         keep = keep.filter_map { |path| real(path) }
           .select { |path| home && inside?(path, home) && path != home }
@@ -125,14 +130,15 @@ module Reanimator
           home: home,
           keep: outermost(keep),
           sealed: [runtime_dir].compact,
-          hidden: (hidden + credential_files(env).filter_map { |path| real(path) } + sockets).uniq
+          hidden: (hidden + credential_files(host).filter_map { |path| real(path) } + sockets).uniq
         }
       end
 
       # The setup script, run as root in the outer namespace.
-      def script(layout, limits)
+      def script(layout, limits, nonce: SecureRandom.hex(16))
         held = [layout[:workspace], *layout[:keep]]
         [
+          "nonce=#{q nonce}",
           FUNCTIONS,
           *layout[:covering].map { |path| refuse_covering(path) },
           "[ -d #{STAGE} ] || fail 'there is no #{STAGE} to stage mounts in'",
@@ -159,7 +165,8 @@ module Reanimator
           "cd #{q layout[:workspace]} || fail 'could not enter the workspace'",
           "command -v prlimit >/dev/null || fail 'prlimit is not installed'",
           "exec prlimit --nproc=#{limits[:processes]}:#{limits[:processes]} " \
-            "unshare --user --mount --map-user=#{Process.uid} --map-group=#{Process.gid} -- \"$@\""
+            "unshare --user --mount --map-user=#{Process.uid} --map-group=#{Process.gid} -- " \
+            "sh -c 'printf \"%s\\n\" \"$0\"; exec \"$@\"' #{q Confinement.started_line(nonce)} \"$@\""
         ].join("\n")
       end
 

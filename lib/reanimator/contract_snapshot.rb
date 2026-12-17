@@ -137,12 +137,35 @@ module Reanimator
         waivers: Array(data[:waivers]).map { |waiver| restore_waiver(waiver) },
         support_matrix: Array(data[:support_matrix]).map(&:to_s),
         security_controls: Array(data[:security_controls]).map(&:to_sym),
-        secret_paths: Array(data[:secret_paths]).map(&:to_s),
-        secret_env: Array(data[:secret_env]).map(&:to_s),
-        limits: (data[:limits] || {}).to_h { |key, value| [key.to_sym, value] },
+        secret_paths: names(data, :secret_paths),
+        secret_env: names(data, :secret_env),
+        limits: recorded_limits(data[:limits]),
         taken_at: data[:taken_at]
       )
     end
+
+    # A recorded list of names; anything else is a damaged snapshot, refused
+    # as one rather than read as "nothing hidden".
+    def self.names(data, field)
+      list = data[field]
+      return [] if list.nil?
+      return list if list.is_a?(Array) && list.all?(String)
+
+      raise ContractError, "That is not a valid contract snapshot: #{field} must be a list of names, got #{list.inspect}."
+    end
+    private_class_method :names
+
+    # Recorded limits: known names with whole positive numbers.
+    def self.recorded_limits(limits)
+      return {} if limits.nil?
+      unless limits.is_a?(Hash) && limits.all? { |key, value| ResourceLimits::KEYS.include?(key.to_sym) && value.is_a?(Integer) && value.positive? }
+        raise ContractError, "That is not a valid contract snapshot: limits must map #{ResourceLimits::KEYS.join(", ")} " \
+          "to whole numbers, got #{limits.inspect}."
+      end
+
+      limits.to_h { |key, value| [key.to_sym, value] }
+    end
+    private_class_method :recorded_limits
 
     def self.restore_criterion(criterion)
       {

@@ -33,10 +33,18 @@ disclosure timeline.
   confined (below). Under `balanced` the network is
   not restricted: its package-registry allowlist is advisory, and every executed
   baseline says so.
-- **No terminal, for every executed check.** Each check starts in a new
-  session with `/dev/null` as input, so it cannot open the terminal
-  Reanimator was started from and inject keystrokes into the user's shell
-  (TIOCSTI).
+- **No terminal, descriptor or keyring of Reanimator's, for every executed
+  check.**
+  - Each check starts in a new session with `/dev/null` as input, so it
+    cannot open the terminal Reanimator was started from and inject
+    keystrokes into the user's shell (TIOCSTI).
+  - Every other descriptor Reanimator holds is closed, so one it inherited
+    without close-on-exec cannot reach the check.
+  - On Linux the check joins a new, empty session keyring.
+  - Whatever an unconfined check leaves in its process group is ended when
+    it exits.
+  - Text a check prints, or a contract's command holds, has its control
+    characters removed before it reaches a report.
 - **Executed checks are confined on Linux** (ADR-010). This needs
   unprivileged user namespaces and an ordinary user: Reanimator refuses to
   confine as root.
@@ -48,6 +56,9 @@ disclosure timeline.
     again (`~/.gem/credentials`, `~/.local/share/gem/credentials`,
     `~/.config/gem/credentials`, `~/.bundle/config`, `~/.netrc`,
     `$GEM_HOME/credentials`).
+  - The home and credential masks follow the environment Reanimator runs
+    with, so a contract that drops `HOME` from the check's environment does
+    not switch them off.
   - The user's runtime directory is masked, and so are the sockets of
     Docker, containerd, Podman, the D-Bus system bus, systemd and snapd.
   - It gets its own terminals (devpts) and a fresh `/proc` showing only its
@@ -66,7 +77,10 @@ disclosure timeline.
   - `balanced` and `custom` confine where it is proven and otherwise run
     checks unconfined, and the `Mode:` line says so. Such a check runs as
     you, can read your home directory and Reanimator's own environment
-    (`/proc/<ppid>/environ`, `ps eww`), and can write outside its copy.
+    (`/proc/<ppid>/environ`, `ps eww`), write outside its copy and signal
+    your processes, and a process it starts in a session of its own can
+    outlive it. As root, it runs as root with full capabilities, and the
+    `Mode:` line says that too.
   - A contract that declares secrets (`security.secrets.paths` or
     `security.secrets.env`) requires confinement under every posture.
   - A declared secret that holds the check's workspace stops the check with
@@ -97,9 +111,10 @@ disclosure timeline.
     or a pass.
 - **Known limitations.**
   - macOS has no confinement yet (Apple `container` is planned).
-  - Under `balanced`, an unconfined check still runs as you, and an
-    unconfined check that times out can leave a process that made its own
-    session running.
+  - Under `balanced`, an unconfined check still runs as you, and a process it
+    starts in a session of its own can outlive it.
+  - The names of the user's kernel keys stay visible in `/proc/keys`; a key
+    whose permissions let its owner read it can be read by a check.
   - Confined checks under `balanced` keep network access (the registry
     allowlist is advisory), and with it the host's abstract Unix sockets.
   - Filesystem sockets other than those listed above stay reachable.

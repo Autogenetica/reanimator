@@ -34,7 +34,8 @@ module Reanimator
 
       def result(status, detail: nil, evidence: nil, duration: nil)
         CriterionResult.new(
-          criterion: criterion, status: status, detail: detail, evidence: evidence, duration: duration
+          criterion: criterion, status: status, detail: Printable.text(detail), evidence: Printable.text(evidence),
+          duration: duration
         )
       end
 

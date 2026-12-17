@@ -26,9 +26,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   proven (macOS, or Linux without unprivileged user namespaces), as they
   already did for denied egress; `balanced` and `custom` confine where they
   can and otherwise say on the `Mode:` line that checks ran unconfined.
-- **No check gets your terminal.** Every executed check starts in a session
-  of its own with `/dev/null` as input, so it cannot open the terminal you
-  ran Reanimator from and type commands into your shell (TIOCSTI).
+- **No check gets your terminal, descriptors or keyring.** Every executed
+  check starts in a session of its own with `/dev/null` as input and no
+  other descriptor, and on Linux in a new session keyring. So it cannot open
+  or write to the terminal you ran Reanimator from, type commands into your
+  shell (TIOCSTI), write through a descriptor Reanimator inherited, or read
+  your session's keys. What an unconfined check leaves running in its
+  process group is ended when it exits, and control characters a check
+  prints never reach the report.
 - **Checks get an environment allowlist, not your environment.** `PATH`,
   `HOME`, locale, `CI` and the Ruby, gem and Bundler settings that choose a
   toolchain pass; tokens, `BUNDLE_<HOST>` credentials, proxies and

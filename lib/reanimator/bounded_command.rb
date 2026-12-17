@@ -17,7 +17,11 @@ module Reanimator
   # terminal Reanimator was started from: a command that kept it could open
   # /dev/tty and push keystrokes (TIOCSTI) for the user's shell to run once
   # Reanimator exits (the bubblewrap --new-session fix, CVE-2017-5226). Its
-  # input is /dev/null.
+  # input is /dev/null, every other descriptor Reanimator holds is closed (one
+  # inherited without close-on-exec would otherwise reach the command, a
+  # file or terminal outside its copy), and on Linux it joins a session
+  # keyring of its own ({SessionKeyring}). Once the command exits, whatever
+  # it left running in its process group is ended too, not only on timeout.
   #
   # An optional argv prefix wraps the shell - {EgressControl} and
   # {Confinement} use it to run the command inside namespaces. An optional
@@ -30,7 +34,9 @@ module Reanimator
     MAX_OUTPUT_BYTES = 1 << 20 # 1 MiB
     READ_CHUNK = 16_384
 
-    Result = Struct.new(:success, :output, :duration, :timed_out, :exit_code, :signal) do
+    # started - for a confined command, whether its confinement reported the
+    # command started (nil when not confined); see {ExecutionBoundary}.
+    Result = Struct.new(:success, :output, :duration, :timed_out, :exit_code, :signal, :started, :nonce) do
       def success? = success
       def timed_out? = timed_out
     end
@@ -64,6 +70,7 @@ module Reanimator
           end
         end
         wait_thread.join
+        kill_group(wait_thread.pid) # what it left behind in its group
       rescue Timeout::Error
         timed_out = true
         kill_group(wait_thread.pid)
@@ -96,7 +103,8 @@ module Reanimator
       pid = Process.fork do
         reader.close
         Process.setsid
-        exec(*argv, in: File::NULL, out: writer, err: writer, **options)
+        SessionKeyring.leave
+        exec(*argv, in: File::NULL, out: writer, err: writer, close_others: true, **options)
       rescue Exception => e # standard:disable Lint/RescueException - the child must end here, and say why
         writer.write("reanimator: could not start the command: #{e.message}\n")
         exit!(127)

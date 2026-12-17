@@ -23,6 +23,8 @@ module Reanimator
       # - each credential file this host has is unreadable;
       # - the running Ruby is usable, and its directory read-only;
       # - no terminal can be opened, and no terminal of the user's is there;
+      # - a descriptor Reanimator holds open without close-on-exec is closed;
+      # - the check's session keyring is not Reanimator's;
       # - the check holds no capabilities, and the process limit holds - it
       #   starts twice as many as a small limit allows and counts what runs,
       #   with shell builtins once the limit may be reached (a shell that
@@ -82,8 +84,17 @@ module Reanimator
 
         # A terminal open on the host while the probe runs, so "no other
         # terminal is visible" is tested against one that exists.
+        # A descriptor held open without close-on-exec, as one inherited from
+        # the shell that started Reanimator would be, so "the check sees no
+        # descriptor but its own" is tested against one that exists.
         def with_a_terminal_open
-          PTY.open { |_primary, _replica| yield }
+          PTY.open do |_primary, _replica|
+            File.open(File::NULL, "w") do |held|
+              held.close_on_exec = false
+              @held = held.fileno
+              yield
+            end
+          end
         end
 
         def build(dir)
@@ -112,8 +123,7 @@ module Reanimator
 
         def prefix(layout)
           secrets = Secrets.new(paths: %w[secret-file secret-dir].map { |name| File.join(layout[:workspace], name) })
-          backend.prefix(workspace: layout[:workspace], env: environment, secrets: secrets,
-            limits: limits, net: net)
+          backend.prefix(workspace: layout[:workspace], secrets: secrets, limits: limits, net: net)
         end
 
         def limits = ResourceLimits.new(processes: PROCESSES)
@@ -125,6 +135,13 @@ module Reanimator
             .map { |path| Linux.q(Linux.real(path) || path) }
           ruby = RbConfig.ruby
           hidden = layout[:home_entry] ? "[ -e #{Linux.q(layout[:home_entry])} ] && no \"the home directory was visible\"" : ":"
+          keyring = SessionKeyring.current
+          own_keyring = if keyring.is_a?(Integer)
+            "[ \"$(#{Linux.q(ruby)} -e 'p(begin; syscall(#{SessionKeyring.number}, 0, -3, 0); rescue SystemCallError; 0; end)' 2>/dev/null)\" " \
+              "!= #{keyring} ] || no \"the check shared Reanimator's session keyring\""
+          else
+            ":"
+          end
           masked = home ? "[ \"$(fs_at #{Linux.q(home)})\" = tmpfs ] || no \"the home directory was not masked\"" : ":"
           credentials = Linux.credential_files(environment).select { |path| File.exist?(path) }
             .map { |path| "cat #{Linux.q(path)} >/dev/null 2>&1 && no #{Linux.q("the credential file #{path} was readable")}" }
@@ -158,6 +175,8 @@ module Reanimator
             [ -n "${REANIMATOR_PROBE_SECRET+set}" ] && no "a variable outside the allowlist was passed"
             [ "$(readlink /proc/1/ns/pid)" = "$(readlink /proc/self/ns/pid)" ] || no "processes outside the check were visible"
             (: < /dev/tty) 2>/dev/null && no "the check could open a terminal"
+            [ -e /proc/self/fd/#{@held} ] && no "a descriptor Reanimator held open reached the check"
+            #{own_keyring}
             [ -z "$(ls -A /dev/pts 2>/dev/null | grep -v '^ptmx$')" ] || no "terminals outside the check were visible"
             grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status || no "the check held capabilities"
             grep -Eq '^Max processes +#{processes} +#{processes} ' /proc/self/limits || no "the process limit was not set"
@@ -181,7 +200,7 @@ module Reanimator
               "(for i in $(seq #{PROCESSES * 2}); do sleep 2 & done; set -- /proc/[0-9]*; echo $# > processes) " \
                 ">/dev/null 2>&1; n=0; [ ! -f processes ] || read -r n < processes; echo \"processes=$n\"",
               chdir: dir, timeout: TIMEOUT, env: environment,
-              prefix: backend.prefix(workspace: dir, env: environment, secrets: Secrets.none, limits: limits, net: net)
+              prefix: backend.prefix(workspace: dir, secrets: Secrets.none, limits: limits, net: net)
             )
             count = outcome.output[/processes=(\d+)/, 1]
             if count.nil?
@@ -203,7 +222,8 @@ module Reanimator
         end
 
         def reason(outcome)
-          said = outcome.output[/(?:reanimator-probe:|#{Linux::MARK}) (.+)$/o, 1] || outcome.output.lines.first&.strip
+          said = outcome.output.scan(/(?:reanimator-probe:|reanimator-confinement\[\h+\]:) (.+)$/).flatten
+            .reject { |line| line == "started" }.first || outcome.output.lines.first&.strip
           return "the probe timed out" if outcome.timed_out?
           return "the probe failed with no output" if said.nil? || said.empty?
 

@@ -9,8 +9,12 @@ module ConfinementStub
   class FakeBackend
     attr_reader :calls
 
-    def initialize(prefix)
+    # starts - whether the stand-in announces that the check started, as a
+    # real backend does once its setup is done; false stands in for a setup
+    # that failed before the check could run.
+    def initialize(prefix, starts: true)
       @prefix = prefix
+      @starts = starts
       @calls = []
     end
 
@@ -18,13 +22,16 @@ module ConfinementStub
 
     def prefix(**plan)
       @calls << plan
-      @prefix.respond_to?(:call) ? @prefix.call(**plan) : @prefix
+      inner = @prefix.respond_to?(:call) ? @prefix.call(**plan) : @prefix
+      return inner unless @starts
+
+      ["sh", "-c", 'printf "%s\n" "$0"; exec "$@"', Reanimator::Confinement.started_line(plan.fetch(:nonce)), *inner]
     end
   end
 
   # Confinement proven, by a backend that prefixes commands with `prefix`.
-  def confine_with(prefix = [])
-    backend = FakeBackend.new(prefix)
+  def confine_with(prefix = [], starts: true)
+    backend = FakeBackend.new(prefix, starts: starts)
     allow(Reanimator::Confinement).to receive(:proof)
       .and_return(Reanimator::Confinement::Proof.new(backend: backend))
     backend

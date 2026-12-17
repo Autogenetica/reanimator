@@ -81,4 +81,38 @@ RSpec.describe Reanimator::BoundedCommand do
 
     expect(session).to eq(shell)
   end
+
+  # Review of #33, round 2: a descriptor Reanimator inherited without
+  # close-on-exec (`exec 7>>file` in the shell that started it) reached the
+  # check, which wrote through it outside its copy.
+  it "gives the command no descriptor but its input and output" do
+    File.open(File::NULL, "w") do |held|
+      held.close_on_exec = false
+      fd = held.fileno
+      result = described_class.run("{ echo leak >&#{fd}; } 2>/dev/null && echo FD-OPEN || echo FD-CLOSED", chdir: Dir.pwd, timeout: 10)
+
+      expect(result.output).to include("FD-CLOSED")
+    end
+  end
+
+  # Review of #33, round 2: on macOS a check that exited zero left a
+  # background process that wrote after Reanimator had finished.
+  it "ends what the command left running in its group once it exits, not only on timeout" do
+    require "tmpdir"
+    Dir.mktmpdir do |dir|
+      marker = File.join(dir, "survived")
+      result = described_class.run("(sleep 1; touch #{marker}) >/dev/null 2>&1 & echo started", chdir: dir, timeout: 10)
+      expect(result).to be_success
+      Kernel.sleep(2)
+      expect(File.exist?(marker)).to be(false)
+    end
+  end
+
+  it "starts the command in a session keyring of its own where the kernel offers one" do
+    parent = Reanimator::SessionKeyring.current
+    skip "no session keyring to compare here (#{parent.inspect})" unless parent.is_a?(Integer)
+
+    result = described_class.run(%(ruby -e 'p syscall(#{Reanimator::SessionKeyring.number}, 0, -3, 0)'), chdir: Dir.pwd, timeout: 10)
+    expect(result.output.strip).not_to eq(parent.to_s)
+  end
 end

@@ -161,8 +161,9 @@ both) around a setup script that, as root of that namespace:
 - then `exec`s `prlimit --nproc` and an inner `unshare --user --mount
   --map-user=<uid> --map-group=<gid>` that runs the check.
 
-`BoundedCommand` starts every command, confined or not, in a new session
-with `/dev/null` as its input. `Confinement::Linux::Probe` runs the prefix
+`BoundedCommand` starts every command, confined or not, in a new session,
+in a new session keyring, with `/dev/null` as its input and no other
+descriptor, and ends whatever it left in its process group once it exits. `Confinement::Linux::Probe` runs the prefix
 and proves each property; a check whose setup fails is an `error`, not a
 failure.
 
@@ -257,8 +258,42 @@ failure.
    secret no longer hidden, or a raised limit, is policy drift; a new secret
    or a lowered limit is benign. A snapshot without these fields reads as
    none declared and the default limits, so existing snapshots, this
-   repository's included, compare unchanged.
+   repository's included, compare unchanged. A snapshot whose recorded
+   secrets or limits are malformed is refused as invalid, not a crash.
 
+10. **Masks are planned from Reanimator's own environment.** `$HOME`, the
+    toolchain and the credential files come from the environment Reanimator
+    runs with, never from the check's, which a contract may thin out. Review
+    found that `security.secrets.env: [HOME, GEM_HOME]` left the home mask
+    with no home to cover, while the report said home was hidden. No other
+    contract value can weaken a mask: secret paths only add, a secret that
+    holds the workspace stops the check, limits are capped, and the probe
+    reads no contract at all.
+11. **Nothing else of Reanimator's reaches a check.**
+    - Every descriptor but input and output is closed (`close_others`).
+      Review wrote to a host file and to the user's terminal through
+      descriptors inherited from the shell that started Reanimator.
+    - The check joins a new, empty session keyring, through the keyctl
+      system call so no keyutils binary is needed; review read a session
+      key. Where the kernel refuses keyctl altogether (Docker's default
+      seccomp), the check is refused it too. Keys in the user keyring stay
+      out of reach unless one grants read to its owner. Their names remain
+      listed in `/proc/keys`.
+    - The probe holds a descriptor open without close-on-exec and proves the
+      check cannot see it, and proves the check's session keyring is not
+      Reanimator's.
+12. **Whether a confined check started is decided by the setup, not the
+    check.** The setup prints a line carrying a nonce made per run just
+    before the check runs. The check never sees the nonce, so it can neither
+    print that line nor fake a setup failure. Text from a check or a contract
+    that reaches a report has its control characters removed (`Printable`).
+13. **Unconfined checks.** After an unconfined check exits, whatever it left
+    in its process group is ended, not only on timeout (review saw a macOS
+    check write after Reanimator finished). A process that made a session of
+    its own can still outlive it. The `Mode:` line says what an unconfined
+    check could do: read your home directory and Reanimator's environment,
+    write outside its copy, signal your processes, and leave such a process
+    running. As root it says the check ran as root with full capabilities.
 ### Not built in this slice
 
 macOS through Apple `container` (decision 2) - `Confinement::BACKENDS` is the

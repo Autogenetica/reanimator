@@ -100,7 +100,7 @@ module Reanimator
 
       def result(gate, status, detail: nil, duration: nil)
         GateResult.new(
-          gate: gate, status: status, detail: detail, duration: duration,
+          gate: gate, status: status, detail: Printable.text(detail), duration: duration,
           relationship: family.relationship_between(gate.on, gate.requires_repository)
         )
       end
