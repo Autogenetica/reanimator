@@ -92,7 +92,7 @@ module Reanimator
           for o in nosuid nodev noexec noatime nodiratime strictatime; do
             case ",$2," in *",$o,"*) f="$f,$o" ;; esac
           done
-          mount -o "remount,bind,$f" "$1" 2>/dev/null || fail "could not make $1 read-only"
+          mount --options-source disable -o "remount,bind,$f" "$1" 2>/dev/null || fail "could not make $1 read-only"
         }
         ro_at() {
           o=
@@ -246,7 +246,7 @@ module Reanimator
           "mount --bind #{SCRATCH}/shm #{dev}/shm || fail 'could not give the check /dev/shm'",
           "ln -s /proc/self/fd #{dev}/fd && ln -s /proc/self/fd/0 #{dev}/stdin && ln -s /proc/self/fd/1 #{dev}/stdout && " \
             "ln -s /proc/self/fd/2 #{dev}/stderr || fail 'could not link /dev/fd'",
-          "mount -o remount,bind,ro,nosuid #{dev} && mount --move #{dev} /dev || fail 'could not give the check its own /dev'"
+          "mount --options-source disable -o remount,bind,ro,nosuid #{dev} && mount --move #{dev} /dev || fail 'could not give the check its own /dev'"
         ]
       end
 
@@ -265,7 +265,7 @@ module Reanimator
       def hide(path)
         "if [ -d #{q path} ]; then mount -t tmpfs -o ro,mode=0555,size=4k tmpfs #{q path} || fail #{q("could not hide #{path}")}; " \
           "elif [ -e #{q path} ]; then { mount --bind /dev/null #{q path} && " \
-          "mount -o remount,bind,ro,nosuid,nodev,noexec #{q path}; } || fail #{q("could not hide #{path}")}; fi"
+          "mount --options-source disable -o remount,bind,ro,nosuid,nodev,noexec #{q path}; } || fail #{q("could not hide #{path}")}; fi"
       end
 
       # Directories a Ruby check needs that may live under $HOME, and only

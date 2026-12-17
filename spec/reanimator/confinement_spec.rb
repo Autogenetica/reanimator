@@ -260,6 +260,17 @@ RSpec.describe Reanimator::Confinement do
         expect(script).to include("mount --bind /dev/shm/scratch/tmp /tmp").and include("mount --bind /dev/shm/scratch/home /home/u")
       end
 
+      # Found on GitHub's runners: inside a confined check, /dev holds no
+      # /dev/disk, so a remount that looked "/" up in /etc/fstab
+      # ("UUID=...") failed, and confinement nested in a check broke.
+      it "never lets mount consult /etc/fstab for a remount" do
+        layout = {workspace: "/w", scratch: ["/tmp"], homes: ["/h"], keep: ["/h/k"], sealed: [], hidden: ["/s"], covering: [], needed: []}
+        script = described_class.script(layout, Reanimator::ResourceLimits.default)
+
+        expect(script.scan(/mount (?:--options-source disable )?-o "?remount/).size).to be >= 3
+        expect(script.scan(/mount -o "?remount/)).to be_empty
+      end
+
       it "gives the check terminals of its own" do
         layout = {workspace: "/w", scratch: [], homes: ["/h"], keep: [], sealed: [], hidden: [], covering: [], needed: []}
 

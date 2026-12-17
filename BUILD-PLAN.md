@@ -314,7 +314,7 @@ have to display.
 ## Verifying you have not broken anything
 
 ```bash
-bundle exec rake                                  # 540 examples (20 pending off Linux, 2 on it as an ordinary user), StandardRB
+bundle exec rake                                  # 541 examples (20 pending off Linux, 2 on it as an ordinary user), StandardRB
 bundle exec exe/reanimator baseline . --execute    # ALIVE — 100% (3/3 required; 9 criteria verified)
 bundle exec exe/reanimator contract .              # posture, criteria, protected paths
 bundle exec exe/reanimator drift .                 # obligations, or drift if recorded
