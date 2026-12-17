@@ -18,7 +18,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   capabilities, so it cannot unmount what hides your files. Known credential
   files (`~/.gem/credentials`, `~/.bundle/config`, `~/.netrc`, ...) stay
   masked even inside kept toolchain directories, and so do the common system
-  sockets (Docker, containerd, D-Bus). A probe proves every property on the
+  sockets (Docker, containerd, D-Bus). The account's home is masked even
+  when `HOME` is unset or wrong. Only the Ruby toolchain is bound back under
+  home. The check gets a `/dev` of its own with only basic devices, and it
+  is never PID 1, so the CPU limit's SIGXCPU reaches it. A probe proves every property on the
   host before any check is trusted to it, including the process limit, which
   it runs into rather than reads. As root, confinement is never proven: the
   kernel holds root to no process limit. `strict` and
@@ -34,6 +37,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   your session's keys. What an unconfined check leaves running in its
   process group is ended when it exits, and control characters a check
   prints never reach the report.
+- **Stopping Reanimator stops its check.** Ctrl-C and SIGTERM end the check
+  before Reanimator exits. On Linux, SIGKILL of Reanimator ends a confined
+  check too, through the kernel's parent-death signal.
 - **Checks get an environment allowlist, not your environment.** `PATH`,
   `HOME`, locale, `CI` and the Ruby, gem and Bundler settings that choose a
   toolchain pass; tokens, `BUNDLE_<HOST>` credentials, proxies and

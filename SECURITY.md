@@ -43,6 +43,12 @@ disclosure timeline.
   - On Linux the check joins a new, empty session keyring.
   - Whatever an unconfined check leaves in its process group is ended when
     it exits.
+  - If Reanimator is interrupted (Ctrl-C) or terminated, the check is ended
+    first. On Linux, if Reanimator is killed outright (SIGKILL), the kernel
+    ends the check's first process, and with it a whole confined check. An
+    unconfined check's own children survive that, as does anything on
+    macOS.
+  - A timed-out check's output up to the bound is kept.
   - Text a check prints, or a contract's command holds, has its control
     characters removed before it reaches a report.
 - **Executed checks are confined on Linux** (ADR-010). This needs
@@ -58,7 +64,18 @@ disclosure timeline.
     `$GEM_HOME/credentials`).
   - The home and credential masks follow the environment Reanimator runs
     with, so a contract that drops `HOME` from the check's environment does
-    not switch them off.
+    not switch them off. The account's home from the password database is
+    masked too, so an unset or wrong `HOME` does not either. When no home
+    can be identified, the check does not run.
+  - Only the Ruby toolchain is bound back under home: the Ruby prefix, the
+    gem directories, `BUNDLE_PATH`, `RBENV_ROOT`/`RUBY_ROOT` and the root
+    behind a `shims` PATH entry. Other PATH directories, such as `~/bin`,
+    stay hidden.
+  - The check gets a `/dev` of its own with only `null`, `zero`, `full`,
+    `random`, `urandom`, `tty`, its own terminals and `/dev/shm`, so no
+    device node is reachable through the user's groups.
+  - The check is never PID 1 of its namespace, so signals such as SIGXCPU
+    reach it as they would anywhere.
   - The user's runtime directory is masked, and so are the sockets of
     Docker, containerd, Podman, the D-Bus system bus, systemd and snapd.
   - It gets its own terminals (devpts) and a fresh `/proc` showing only its
@@ -112,7 +129,8 @@ disclosure timeline.
 - **Known limitations.**
   - macOS has no confinement yet (Apple `container` is planned).
   - Under `balanced`, an unconfined check still runs as you, and a process it
-    starts in a session of its own can outlive it.
+    starts in a session of its own can outlive it, as can its processes when
+    Reanimator is killed outright.
   - The names of the user's kernel keys stay visible in `/proc/keys`; a key
     whose permissions let its owner read it can be read by a check.
   - Confined checks under `balanced` keep network access (the registry

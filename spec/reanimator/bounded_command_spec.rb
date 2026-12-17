@@ -115,4 +115,30 @@ RSpec.describe Reanimator::BoundedCommand do
     result = described_class.run(%(ruby -e 'p syscall(#{Reanimator::SessionKeyring.number}, 0, -3, 0)'), chdir: Dir.pwd, timeout: 10)
     expect(result.output.strip).not_to eq(parent.to_s)
   end
+
+  # Review of #33, round 3: Ctrl-C or SIGTERM to Reanimator left the
+  # command running unbounded, its workspace deleted underneath it.
+  %w[INT TERM].each do |signal|
+    it "ends the command when Reanimator is stopped by SIG#{signal}" do
+      require "tmpdir"
+      Dir.mktmpdir do |dir|
+        marker = File.join(dir, "late")
+        script = "require 'reanimator'; Reanimator::BoundedCommand.run('sleep 2; touch #{marker}', chdir: #{dir.inspect}, timeout: 60)"
+        pid = Process.spawn(RbConfig.ruby, "-I", File.expand_path("../../lib", __dir__), "-e", script, err: File::NULL)
+        Kernel.sleep(1)
+        Process.kill(signal, pid)
+        Process.wait(pid)
+        Kernel.sleep(2.5)
+
+        expect(File.exist?(marker)).to be(false)
+      end
+    end
+  end
+
+  it "keeps what a command printed before it timed out" do
+    result = described_class.run("echo early; sleep 30", chdir: Dir.pwd, timeout: 1)
+
+    expect(result).to be_timed_out
+    expect(result.output).to include("early")
+  end
 end

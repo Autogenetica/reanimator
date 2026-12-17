@@ -42,7 +42,7 @@ RSpec.describe Reanimator::Confinement do
         expect(decision).not_to be_confined
         expect(decision.reason).to eq("not confined (no Linux namespaces on arm64-darwin): checks ran as you, " \
           "able to read your home directory and Reanimator's own environment, write outside their copy, signal your " \
-          "processes, and leave running a process that left their session")
+          "processes, and leave running a process that left their session or outlived a Reanimator killed outright")
       end
     end
 
@@ -118,7 +118,7 @@ RSpec.describe Reanimator::Confinement do
       it "binds back toolchain directories under home, and nothing beside them" do
         plan = layout(keep: [File.join(home, "toolchain"), File.join(home, "toolchain/bin"), "/usr/local"])
 
-        expect(plan[:home]).to eq(File.realpath(home))
+        expect(plan[:homes]).to include(File.realpath(home))
         expect(plan[:keep]).to eq([File.join(File.realpath(home), "toolchain")])
       end
 
@@ -150,9 +150,10 @@ RSpec.describe Reanimator::Confinement do
           secrets: Reanimator::Secrets.none, keep: [File.join(home, ".gem"), File.join(home, ".bundle")])
 
         expect(plan[:hidden]).to include(File.join(File.realpath(home), ".gem/credentials"))
+        real = File.realpath(home)
         expect(described_class.credential_files(env)).to include(
-          File.join(home, ".gem/credentials"), File.join(home, ".local/share/gem/credentials"),
-          File.join(home, ".bundle/config"), File.join(home, ".netrc")
+          File.join(real, ".gem/credentials"), File.join(real, ".local/share/gem/credentials"),
+          File.join(real, ".bundle/config"), File.join(real, ".netrc")
         )
       end
 
@@ -164,7 +165,7 @@ RSpec.describe Reanimator::Confinement do
         expect(thinned).not_to include("HOME")
 
         plan = described_class.layout(workspace: workspace, host: env, secrets: Reanimator::Secrets.none, keep: [])
-        expect(plan[:home]).to eq(File.realpath(home))
+        expect(plan[:homes]).to include(File.realpath(home))
         expect(plan[:hidden]).to include(File.join(File.realpath(home), ".gem/credentials"))
       end
 
@@ -176,7 +177,7 @@ RSpec.describe Reanimator::Confinement do
         plan = described_class.layout(workspace: workspace, host: {"HOME" => "/"}, secrets: Reanimator::Secrets.none, keep: [])
 
         expect(plan[:scratch]).to include("/tmp")
-        expect(plan[:home]).to be_nil
+        expect(plan[:homes]).not_to include("/")
       end
     end
 
@@ -187,11 +188,60 @@ RSpec.describe Reanimator::Confinement do
         expect(paths).to include(RbConfig::CONFIG["prefix"], *Gem.path, "/home/u/.gem/ruby/3.4.0", "/home/u/.rbenv")
         expect(paths).not_to include("/home/u/.gem", "/home/u/.rbenv/shims")
       end
+
+      # Review of #33, round 3: every PATH directory under home was bound
+      # back, so PATH=$HOME/bin exposed ~/bin/deploy-token.
+      it "keeps no other PATH directory" do
+        paths = described_class.toolchain({"PATH" => "/home/u/bin:/home/u/.local/bin:/home/u/.rbenv/shims"})
+
+        expect(paths).not_to include("/home/u/bin", "/home/u/.local/bin")
+      end
+    end
+
+    # Review of #33, round 3: with HOME unset, or naming no directory, no
+    # home was masked while the report said home was hidden.
+    describe ".homes" do
+      let(:passwd) { make_repo }
+
+      before { allow(Etc).to receive(:getpwuid).and_return(Struct.new(:dir).new(passwd)) }
+
+      it "is the account's home when HOME is unset or names no directory" do
+        expect(described_class.homes({})).to eq([File.realpath(passwd)])
+        expect(described_class.homes({"HOME" => "/nonexistent"})).to eq([File.realpath(passwd)])
+      end
+
+      it "is both when HOME and the account's home differ" do
+        other = make_repo
+        expect(described_class.homes({"HOME" => other})).to contain_exactly(File.realpath(other), File.realpath(passwd))
+      end
+
+      it "stops the check when no home can be identified at all" do
+        allow(Etc).to receive(:getpwuid).and_return(nil)
+        plan = described_class.layout(workspace: make_repo, host: {}, secrets: Reanimator::Secrets.none, keep: [])
+
+        expect(plan[:homes]).to be_empty
+        expect(described_class.script(plan, Reanimator::ResourceLimits.default))
+          .to include("no home directory could be identified to hide")
+      end
+    end
+
+    # Review of #33, round 3: a declared secret over something the setup
+    # needs failed later with a misleading message ("prlimit is not
+    # installed" for /dev/null, "could not mask /dev/shm" for /usr).
+    describe "a declared secret the setup itself needs" do
+      it "stops the check, naming the secret and what it would take away" do
+        %w[/dev/null /usr].each do |secret|
+          plan = described_class.layout(workspace: make_repo, host: {"HOME" => make_repo}, secrets: Reanimator::Secrets.new(paths: [secret]), keep: [])
+          script = described_class.script(plan, Reanimator::ResourceLimits.default).gsub("\\ ", " ")
+
+          expect(script).to match(/declared secret #{Regexp.escape(secret)}\\? holds .*which confinement itself needs/)
+        end
+      end
     end
 
     describe ".script" do
       it "drops to the invoking user in a second namespace, so the masks it made are locked" do
-        layout = {workspace: "/w", scratch: ["/tmp"], home: "/home/u", keep: [], sealed: [], hidden: [], covering: []}
+        layout = {workspace: "/w", scratch: ["/tmp"], homes: ["/home/u"], keep: [], sealed: [], hidden: [], covering: [], needed: []}
         script = described_class.script(layout, Reanimator::ResourceLimits.default, nonce: "n0nce")
 
         expect(script).to include("exec prlimit --nproc=512:512 unshare --user --mount " \
@@ -203,7 +253,7 @@ RSpec.describe Reanimator::Confinement do
       # Review of #33: one tmpfs per scratch mount gave each its own
       # memory_mb; they now share one budget.
       it "gives /tmp, /var/tmp, /dev/shm and home one shared scratch budget" do
-        layout = {workspace: "/w", scratch: ["/tmp", "/var/tmp"], home: "/home/u", keep: [], sealed: [], hidden: [], covering: []}
+        layout = {workspace: "/w", scratch: ["/tmp", "/var/tmp"], homes: ["/home/u"], keep: [], sealed: [], hidden: [], covering: [], needed: []}
         script = described_class.script(layout, Reanimator::ResourceLimits.new(memory_mb: 300))
 
         expect(script.scan(/mount -t tmpfs -o [^ ]*size=300m/).size).to eq(1)
@@ -211,9 +261,18 @@ RSpec.describe Reanimator::Confinement do
       end
 
       it "gives the check terminals of its own" do
-        layout = {workspace: "/w", scratch: [], home: nil, keep: [], sealed: [], hidden: [], covering: []}
+        layout = {workspace: "/w", scratch: [], homes: ["/h"], keep: [], sealed: [], hidden: [], covering: [], needed: []}
 
         expect(described_class.script(layout, Reanimator::ResourceLimits.default)).to include("mount -t devpts -o newinstance")
+      end
+
+      # Review of #33, round 3: dash exec'd a single-program check as PID 1
+      # of its namespace, where signals with default disposition are
+      # dropped, so SIGXCPU never ended a CPU-bound check.
+      it "never runs the check as PID 1: a shell waits for it" do
+        layout = {workspace: "/w", scratch: [], homes: ["/h"], keep: [], sealed: [], hidden: [], covering: [], needed: []}
+
+        expect(described_class.script(layout, Reanimator::ResourceLimits.default)).to include(%("$@"; exit $?))
       end
     end
   end
@@ -370,6 +429,58 @@ RSpec.describe Reanimator::Confinement do
 
       result = confined(%(ruby -e 'p(begin; syscall(#{Reanimator::SessionKeyring.number}, 0, -3, 0); rescue SystemCallError => e; e.class; end)'))
       expect(result.output.strip).not_to eq(parent.to_s)
+    end
+
+    it "masks the account's home when Reanimator runs with no HOME" do
+      passwd = Etc.getpwuid(Process.uid).dir
+      prefix = Reanimator::Confinement::Linux.prefix(workspace: workspace, host: Reanimator::CheckEnvironment.base.except("HOME"),
+        secrets: Reanimator::Secrets.none, limits: Reanimator::ResourceLimits.default, net: false)
+      result = Reanimator::BoundedCommand.run(%(grep -E " #{passwd} .*- tmpfs " /proc/self/mountinfo >/dev/null && echo MASKED),
+        chdir: workspace, timeout: 20, env: {"PATH" => ENV["PATH"]}, prefix: prefix)
+
+      expect(result.output).to include("MASKED")
+    end
+
+    it "gives the check only the devices a check needs" do
+      devices = confined("ls -A /dev").output.lines.last(20).map(&:strip).reject { |line| line.include?("reanimator-confinement") }
+
+      expect(devices).to match_array(%w[fd full null ptmx pts random shm stderr stdin stdout tty urandom zero])
+    end
+
+    it "lets the CPU limit end a single-program check with SIGXCPU, which PID 1 would drop" do
+      limits = Reanimator::ResourceLimits.new(cpu_seconds: 1)
+      prefix = Reanimator::Confinement::Linux.prefix(workspace: workspace, host: Reanimator::CheckEnvironment.base,
+        secrets: Reanimator::Secrets.none, limits: limits, net: false)
+      result = Reanimator::BoundedCommand.run(%(ruby -e 'loop {}'), chdir: workspace, timeout: 20,
+        env: Reanimator::CheckEnvironment.base, prefix: prefix, rlimits: limits.spawn_options)
+
+      expect(limits.met_by(result)).to eq(:cpu_seconds)
+      expect(result.duration).to be < 4
+    end
+
+    it "lets a check that signals itself end as it would anywhere" do
+      result = confined(%(ruby -e 'Process.kill(:TERM, Process.pid); sleep 1; puts :alive'))
+
+      expect(result.output).not_to include("alive")
+    end
+
+    # Review of #33, round 3: killing Reanimator outright left the
+    # confined check running.
+    it "ends the confined check when Reanimator is killed outright" do
+      script = <<~RUBY
+        require "reanimator"
+        prefix = Reanimator::Confinement::Linux.prefix(workspace: #{workspace.inspect}, secrets: Reanimator::Secrets.none,
+          limits: Reanimator::ResourceLimits.default, net: false)
+        Reanimator::BoundedCommand.run("sleep 2; touch late", chdir: #{workspace.inspect}, timeout: 60,
+          env: Reanimator::CheckEnvironment.base, prefix: prefix)
+      RUBY
+      pid = Process.spawn(RbConfig.ruby, "-I", File.expand_path("../../lib", __dir__), "-e", script)
+      sleep 1
+      Process.kill(:KILL, pid)
+      Process.wait(pid)
+      sleep 3
+
+      expect(File.exist?(File.join(workspace, "late"))).to be(false)
     end
 
     it "denies the network in the same prefix when egress is denied" do

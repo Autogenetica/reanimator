@@ -17,7 +17,9 @@ module Reanimator
       # - the workspace is writable, and the root filesystem is not
       #   ("Read-only file system", not merely a permission error);
       # - every mount but the workspace and the private scratch is read-only;
-      # - the real $HOME is a fresh tmpfs, and an entry of it outside the
+      # - only the devices a check needs are in /dev;
+      # - the real $HOME, and the account's home where it differs, are fresh
+      #   tmpfs, and an entry of $HOME outside the
       #   toolchain is not visible (a home under /tmp would be hidden by the
       #   private /tmp alone, so a fake home could not prove the mask);
       # - each credential file this host has is unreadable;
@@ -51,6 +53,13 @@ module Reanimator
 
         # @return [String, nil] the first property that did not hold
         def failure
+          return "no home directory could be identified to hide" if Linux.homes(environment).empty?
+          return "the kernel cannot be asked to end a check with Reanimator (prctl)" unless ParentDeath.number
+
+          probe
+        end
+
+        def probe
           Dir.mktmpdir("reanimator-probe") { |dir| run(dir) }
         rescue SystemCallError, IOError => e
           "the probe could not run (#{e.message})"
@@ -130,13 +139,14 @@ module Reanimator
 
         def command(layout, outside:, inside:)
           processes = PROCESSES
-          home = Linux.home_of(environment)
-          writable = [layout[:workspace], "/tmp", "/var/tmp", "/dev/shm", "/dev/pts", "/dev/ptmx", home].compact
+          homes = Linux.homes(environment)
+          writable = [layout[:workspace], "/tmp", "/var/tmp", "/dev/shm", "/dev/pts", *homes]
             .map { |path| Linux.q(Linux.real(path) || path) }
           ruby = RbConfig.ruby
           hidden = layout[:home_entry] ? "[ -e #{Linux.q(layout[:home_entry])} ] && no \"the home directory was visible\"" : ":"
           own_keyring = own_keyring_check(ruby)
-          masked = home ? "[ \"$(fs_at #{Linux.q(home)})\" = tmpfs ] || no \"the home directory was not masked\"" : ":"
+          masked = homes.map { |home| "[ \"$(fs_at #{Linux.q(home)})\" = tmpfs ] || no #{Linux.q("the home directory #{home} was not masked")}" }
+          devices = (Linux::DEVICES + %w[pts shm ptmx fd stdin stdout stderr]).join(" ")
           credentials = Linux.credential_files(environment).select { |path| File.exist?(path) }
             .map { |path| "cat #{Linux.q(path)} >/dev/null 2>&1 && no #{Linux.q("the credential file #{path} was readable")}" }
           <<~SH
@@ -156,8 +166,12 @@ module Reanimator
               case "$mp" in #{writable.join("|")}|/dev/shm/*|/proc|/proc/*) continue ;; esac
               case "$opts" in ro|ro,*) ;; *) no "$mp stayed writable" ;; esac
             done < /proc/self/mountinfo
-            #{masked}
+            #{masked.join("\n")}
             #{hidden}
+            for d in /dev/* /dev/.[!.]*; do
+              [ -e "$d" ] || [ -L "$d" ] || continue
+              case " #{devices} " in *" ${d#/dev/} "*) ;; *) no "the device $d was visible" ;; esac
+            done
             #{credentials.join("\n")}
             [ -x #{Linux.q(ruby)} ] || no "the running Ruby was hidden"
             LC_ALL=C touch #{Linux.q(File.join(File.dirname(ruby), "reanimator-probe"))} 2>&1 | grep -q 'Read-only file system' ||

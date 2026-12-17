@@ -65,7 +65,7 @@ module Reanimator
           "Reanimator's own environment included"
       else
         "checks ran as you, able to read your home directory and Reanimator's own environment, write outside " \
-          "their copy, signal your processes, and leave running a process that left their session"
+          "their copy, signal your processes, and leave running a process that left their session or outlived a Reanimator killed outright"
       end
     end
 

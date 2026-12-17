@@ -21,7 +21,10 @@ module Reanimator
   # inherited without close-on-exec would otherwise reach the command, a
   # file or terminal outside its copy), and on Linux it joins a session
   # keyring of its own ({SessionKeyring}). Once the command exits, whatever
-  # it left running in its process group is ended too, not only on timeout.
+  # it left running in its process group is ended too, not only on timeout,
+  # and so is the command itself if Reanimator is interrupted (Ctrl-C no
+  # longer reaches a command in its own session) or, on Linux, killed
+  # outright ({ParentDeath}).
   #
   # An optional argv prefix wraps the shell - {EgressControl} and
   # {Confinement} use it to run the command inside namespaces. An optional
@@ -61,13 +64,16 @@ module Reanimator
       timed_out = false
       begin
         Timeout.timeout(timeout) do
-          while (chunk = out_and_err.read(READ_CHUNK))
-            if output.bytesize < MAX_OUTPUT_BYTES
-              output << chunk
-            else
-              truncated = true # keep draining, stop accumulating
-            end
+          # readpartial returns what has arrived, so a command that times
+          # out keeps what it printed before the bound.
+          loop do
+            chunk = out_and_err.readpartial(READ_CHUNK)
+            room = MAX_OUTPUT_BYTES - output.bytesize
+            output << chunk.byteslice(0, room) if room.positive?
+            truncated ||= chunk.bytesize > room # keep draining, stop accumulating
           end
+        rescue EOFError
+          # the command, and everything holding its output, is done
         end
         wait_thread.join
         kill_group(wait_thread.pid) # what it left behind in its group
@@ -75,6 +81,9 @@ module Reanimator
         timed_out = true
         kill_group(wait_thread.pid)
         wait_thread.join # reap the terminated leader
+      rescue Exception # standard:disable Lint/RescueException - Ctrl-C or SIGTERM must not leave the command running
+        kill_group(wait_thread.pid)
+        raise
       ensure
         out_and_err.close
       end
@@ -100,9 +109,11 @@ module Reanimator
     # @return [Array(IO, Thread)] the output pipe and the child's waiter
     def start(argv, **options)
       reader, writer = IO.pipe
+      parent = Process.pid
       pid = Process.fork do
         reader.close
         Process.setsid
+        ParentDeath.kill_me_with(parent)
         SessionKeyring.leave
         exec(*argv, in: File::NULL, out: writer, err: writer, close_others: true, **options)
       rescue Exception => e # standard:disable Lint/RescueException - the child must end here, and say why

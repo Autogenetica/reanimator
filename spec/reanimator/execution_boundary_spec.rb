@@ -78,7 +78,7 @@ RSpec.describe Reanimator::ExecutionBoundary do
       expect(result.result_for(:suite)).to be_verified
       expect(mode(result)).to include("not confined (no Linux namespaces on arm64-darwin25): checks ran as you, " \
         "able to read your home directory and Reanimator's own environment, write outside their copy, signal your " \
-        "processes, and leave running a process that left their session")
+        "processes, and leave running a process that left their session or outlived a Reanimator killed outright")
     end
 
     it "confines where the host proves it, without denying the network" do

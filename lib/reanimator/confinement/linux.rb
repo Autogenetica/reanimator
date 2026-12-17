@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "etc"
 require "rbconfig"
 require "securerandom"
 require "shellwords"
@@ -93,7 +94,8 @@ module Reanimator
 
       def description
         "confined to its workspace by Linux namespaces, proven on this host: read-only system, home, credential " \
-          "files and declared secrets hidden, private /tmp, no terminal, no capabilities, no process outlives its check"
+          "files and declared secrets hidden, private /tmp, only basic devices, no terminal, no capabilities, no process " \
+          "outlives its check or Reanimator"
       end
 
       # The argv placed in front of `sh -c <command>`.
@@ -117,20 +119,22 @@ module Reanimator
       # Where each mount goes, as real paths (mount follows links).
       def layout(workspace:, host:, secrets:, keep:)
         workspace = File.realpath(workspace)
-        home = home_of(host)
-        declared = secrets.expanded_paths(host["HOME"]).filter_map { |path| real(path) }
+        homes = homes(host)
+        declared = secrets.expanded_paths(host["HOME"] || homes.first).filter_map { |path| real(path) }
+        needed, declared = declared.partition { |path| needs(path) }
         covering, hidden = declared.partition { |path| inside?(workspace, path) }
         keep = keep.filter_map { |path| real(path) }
-          .select { |path| home && inside?(path, home) && path != home }
+          .select { |path| homes.any? { |home| inside?(path, home) && path != home } }
           .reject { |path| hidden.any? { |secret| inside?(path, secret) } }
         {
           workspace: workspace,
           covering: covering,
+          needed: needed.map { |path| [path, needs(path)] },
           scratch: ["/tmp", "/var/tmp"].select { |dir| File.directory?(dir) },
-          home: home,
+          homes: homes,
           keep: outermost(keep),
           sealed: [runtime_dir].compact,
-          hidden: (hidden + credential_files(host).filter_map { |path| real(path) } + sockets).uniq
+          hidden: (hidden + credential_files(host, homes).filter_map { |path| real(path) } + sockets).uniq
         }
       end
 
@@ -141,6 +145,8 @@ module Reanimator
           "nonce=#{q nonce}",
           FUNCTIONS,
           *layout[:covering].map { |path| refuse_covering(path) },
+          *layout[:needed].map { |path, what| refuse_needed(path, what) },
+          *(layout[:homes].empty? ? ["fail 'no home directory could be identified to hide'"] : []),
           "[ -d #{STAGE} ] || fail 'there is no #{STAGE} to stage mounts in'",
           "mount -t proc proc /proc || fail 'could not mount /proc for the check'",
           "mount -t tmpfs -o mode=0700,size=1m reanimator-stage #{STAGE} || fail 'could not stage mounts'",
@@ -152,21 +158,28 @@ module Reanimator
           "while read -r _ _ _ _ mp opts _; do",
           "  mp=$(printf '%b' \"$mp\")",
           "  case \"$mp\" in #{STAGE}|#{STAGE}/*|/proc|/proc/*) continue ;; esac",
+          # A mount point that is no longer there is under another mount
+          # and out of reach (inside a confined check, the host's /dev/mqueue
+          # under the check's own /dev).
+          "  [ -e \"$mp\" ] || continue",
           "  ro \"$mp\" \"$opts\"",
           "done < /proc/self/mountinfo",
-          own_terminals,
           *layout[:scratch].map { |dir| scratch(dir, (dir == "/tmp") ? "tmp" : "var-tmp") },
           *layout[:sealed].map { |dir| tmpfs(dir, "ro,mode=0700,size=4k") },
-          *(layout[:home] ? [scratch(layout[:home], "home")] : []),
+          *layout[:homes].map { |home| scratch(home, "home") },
           *held.each_with_index.drop(1).map { |path, index| move(index, path) },
           move(0, layout[:workspace]),
           *layout[:hidden].map { |path| hide(path) },
-          "mount --bind #{SCRATCH}/shm #{STAGE} || fail 'could not mask #{STAGE}'",
-          "cd #{q layout[:workspace]} || fail 'could not enter the workspace'",
           "command -v prlimit >/dev/null || fail 'prlimit is not installed'",
+          *own_devices,
+          "cd #{q layout[:workspace]} || fail 'could not enter the workspace'",
+          # The check runs as a child of a waiting shell, never as PID 1 of
+          # the namespace: PID 1 drops signals it has no handler for, so
+          # SIGXCPU would not end a CPU-bound check, nor a suite that
+          # signals itself behave as it does anywhere else.
           "exec prlimit --nproc=#{limits[:processes]}:#{limits[:processes]} " \
             "unshare --user --mount --map-user=#{Process.uid} --map-group=#{Process.gid} -- " \
-            "sh -c 'printf \"%s\\n\" \"$0\"; exec \"$@\"' #{q Confinement.started_line(nonce)} \"$@\""
+            "sh -c 'printf \"%s\\n\" \"$0\"; \"$@\"; exit $?' #{q Confinement.started_line(nonce)} \"$@\""
         ].join("\n")
       end
 
@@ -188,11 +201,53 @@ module Reanimator
           "|| fail 'could not make scratch space'"
       end
 
-      # A devpts instance of the check's own, so no terminal of the user's
-      # is there to write to.
-      def own_terminals
-        "[ ! -d /dev/pts ] || { mount -t devpts -o newinstance,ptmxmode=0666,mode=0620 devpts /dev/pts && " \
-          "mount --bind /dev/pts/ptmx /dev/ptmx; } || fail 'could not give the check terminals of its own'"
+      # A secret the setup itself needs - a directory its tools are in, /dev
+      # or /proc - would stop the setup partway with a misleading message, so
+      # the check is stopped first, naming both.
+      def refuse_needed(path, what)
+        "fail #{q("the declared secret #{path} holds #{what}, which confinement itself needs, so it cannot be hidden")}"
+      end
+
+      # What a declared secret would take from the setup, or nil.
+      def needs(path)
+        SYSTEM.find { |dir| inside?(dir, path) || inside?(path, dir) } ||
+          tool_dirs.find { |dir| inside?(dir, path) }
+      end
+
+      # /dev and /proc, which the setup mounts over and the check needs.
+      SYSTEM = %w[/dev /proc].freeze
+
+      # The programs the setup runs.
+      TOOLS = %w[sh mount mkdir touch ln prlimit unshare].freeze
+
+      def tool_dirs
+        TOOLS.filter_map do |tool|
+          dir = ENV.fetch("PATH", "/usr/bin:/bin").split(File::PATH_SEPARATOR).find { |d| File.executable?(File.join(d, tool)) }
+          dir && real(dir)
+        end.uniq
+      end
+
+      # The devices a check is given, bound from the host's: nothing that
+      # reaches a disk, a console or another terminal, whatever groups the
+      # user is in. Like bubblewrap's --dev.
+      DEVICES = %w[null zero full random urandom tty].freeze
+
+      # A /dev of the check's own: a small read-only tmpfs with those
+      # devices, its own terminals (devpts), /dev/shm from the scratch space,
+      # and the usual links. Built in the staging area, then moved over /dev,
+      # which also hides the staging area itself.
+      def own_devices
+        dev = "#{STAGE}/dev"
+        [
+          "mkdir #{dev} && mount -t tmpfs -o mode=0755,nosuid,size=64k reanimator-dev #{dev} || fail 'could not make /dev'",
+          "for d in #{DEVICES.join(" ")}; do touch #{dev}/$d && mount --bind /dev/$d #{dev}/$d || fail \"could not give the check /dev/$d\"; done",
+          "mkdir #{dev}/pts #{dev}/shm && mount -t devpts -o newinstance,ptmxmode=0666,mode=0620 devpts #{dev}/pts && " \
+            "ln -s pts/ptmx #{dev}/ptmx || fail 'could not give the check terminals of its own'",
+          "mount --bind #{SCRATCH}/shm #{dev}/shm || fail 'could not give the check /dev/shm'",
+          "ln -s /proc/self/fd #{dev}/fd && ln -s /proc/self/fd/0 #{dev}/stdin && ln -s /proc/self/fd/1 #{dev}/stdout && " \
+            "ln -s /proc/self/fd/2 #{dev}/stderr || fail 'could not link /dev/fd'",
+          "mount -o remount,bind,ro,nosuid #{dev} && mount --move #{dev} /dev || fail 'could not give the check its own /dev'"
+        ]
       end
 
       # Covers dir with its directory of the shared scratch tmpfs.
@@ -213,23 +268,35 @@ module Reanimator
           "mount -o remount,bind,ro,nosuid,nodev,noexec #{q path}; } || fail #{q("could not hide #{path}")}; fi"
       end
 
-      # Directories a Ruby check needs that may live under $HOME: the running
-      # Ruby, its gem directories, and the version manager behind a PATH
-      # entry (rbenv's and asdf's shims call into their root). Only these are
-      # bound back; ~/.gem/credentials and ~/.local/share/gem/credentials sit
-      # beside the gem directories, not inside them, and stay hidden.
+      # Directories a Ruby check needs that may live under $HOME, and only
+      # these: the running Ruby's prefix, its gem directories (Gem.path,
+      # GEM_HOME, GEM_PATH), BUNDLE_PATH, RBENV_ROOT and RUBY_ROOT, and the
+      # root of a version manager behind a `shims` PATH entry (rbenv's and
+      # asdf's shims call into it). Other PATH directories under home, such
+      # as ~/bin, stay hidden. Known credential files inside these are masked
+      # again ({credential_files}).
       def toolchain(env)
-        path = env["PATH"].to_s.split(File::PATH_SEPARATOR).map do |dir|
-          (File.basename(dir) == "shims") ? File.dirname(dir) : dir
-        end
+        shims = env["PATH"].to_s.split(File::PATH_SEPARATOR)
+          .select { |dir| File.basename(dir) == "shims" }.map { |dir| File.dirname(dir) }
         [RbConfig::CONFIG["prefix"], *Gem.path, env["GEM_HOME"], *env["GEM_PATH"].to_s.split(File::PATH_SEPARATOR),
-          env["BUNDLE_PATH"], env["RBENV_ROOT"], env["RUBY_ROOT"], *path].compact.reject(&:empty?)
+          env["BUNDLE_PATH"], env["RBENV_ROOT"], env["RUBY_ROOT"], *shims].compact.reject(&:empty?)
       end
 
-      def home_of(env)
-        home = real(env["HOME"].to_s)
-        home if home && home != "/" && File.directory?(home)
+      # Every home a check could find the user's files in: $HOME, and the
+      # account's home from the password database, which a missing or wrong
+      # HOME does not move. Empty only when neither names a directory, and
+      # then the setup stops the check.
+      def homes(env)
+        account = begin
+          Etc.getpwuid(Process.uid)&.dir
+        rescue ArgumentError
+          nil
+        end
+        [env["HOME"], account].filter_map { |dir| real(dir.to_s) }
+          .select { |dir| dir != "/" && File.directory?(dir) }.uniq
       end
+
+      def home_of(env) = homes(env).first
 
       def runtime_dir
         dir = "/run/user/#{Process.uid}"
@@ -238,10 +305,9 @@ module Reanimator
 
       def sockets = SOCKETS.filter_map { |path| real(path) }.uniq
 
-      # Where the check's home and Rubygems keep credentials.
-      def credential_files(env)
-        home = env["HOME"].to_s
-        listed = home.empty? ? [] : CREDENTIAL_FILES.map { |file| File.join(home, file) }
+      # Where each home and Rubygems keep credentials.
+      def credential_files(env, homes = homes(env))
+        listed = homes.flat_map { |home| CREDENTIAL_FILES.map { |file| File.join(home, file) } }
         gem_home = env["GEM_HOME"].to_s
         listed << File.join(gem_home, "credentials") unless gem_home.empty?
         listed.uniq

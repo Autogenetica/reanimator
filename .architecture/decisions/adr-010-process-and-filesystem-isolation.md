@@ -294,6 +294,49 @@ failure.
     check could do: read your home directory and Reanimator's environment,
     write outside its copy, signal your processes, and leave such a process
     running. As root it says the check ran as root with full capabilities.
+14. **Every home is masked, or the check does not run.** `$HOME` and the
+    account's home from the password database are both masked when they
+    differ, and credential files are taken from both. Review found that with
+    `HOME` unset, or naming no directory, nothing was masked while the probe
+    passed. When neither names a directory, the setup stops the check, and
+    the probe fails.
+15. **Only the toolchain is bound back.** These are kept:
+    - the Ruby prefix, the gem directories and `BUNDLE_PATH`;
+    - `RBENV_ROOT` and `RUBY_ROOT`;
+    - the root behind a `shims` PATH entry.
+
+    Other PATH directories under home stay hidden (review read
+    `~/bin/deploy-token` through `PATH=$HOME/bin`).
+16. **A `/dev` of the check's own** (like bubblewrap's `--dev`): a small
+    read-only tmpfs holding `null`, `zero`, `full`, `random`, `urandom` and
+    `tty` bound from the host, its own devpts and `ptmx`, `/dev/shm` from
+    the scratch space, and the `fd`/`std*` links. Review wrote to a disk-group
+    device node through the user's supplementary groups. The probe fails if
+    anything else is in `/dev`.
+17. **The check is never PID 1.** A shell waits for it, so signals with
+    default disposition (SIGXCPU from the CPU limit, a suite signalling
+    itself) behave as they do anywhere else.
+18. **Stopping Reanimator stops the check.**
+    - On any exception in `BoundedCommand` (Ctrl-C, which no longer reaches
+      a check in its own session, or SIGTERM) the check's process group is
+      ended before the exception goes on.
+    - On Linux, the forked child asks for SIGKILL when Reanimator dies
+      (prctl PR_SET_PDEATHSIG), so even SIGKILL of Reanimator ends a confined
+      check: its first process is `unshare --kill-child`, and its namespace
+      dies with it.
+    - An unconfined check's own children are not covered by that, and on
+      macOS nothing is. The `Mode:` line says an unconfined check can leave
+      a process running that outlives a Reanimator killed outright.
+    - The probe fails where the kernel cannot be asked (no prctl number for
+      the architecture).
+19. **A secret confinement itself needs is refused by name.** A declared
+    secret that contains `/dev`, `/proc` or a directory holding the setup's
+    tools (`sh`, `mount`, `prlimit`, `unshare`, ...), or lies inside `/dev`
+    or `/proc`, stops the check, naming both. Before, it failed later with
+    a misleading message ("prlimit is not installed" for `/dev/null`).
+20. **A timed-out check keeps what it printed.** Output is read as it
+    arrives rather than in 16 KiB blocks.
+
 ### Not built in this slice
 
 macOS through Apple `container` (decision 2) - `Confinement::BACKENDS` is the
