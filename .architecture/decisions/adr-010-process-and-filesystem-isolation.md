@@ -1,7 +1,7 @@
 # ADR-010: Confine executed checks to their workspace (proposed)
 
-- Status: Proposed — needs the owner's decisions below before it is built
-- Date: 2026-10-30
+- Status: Accepted (owner's decisions 2026-12-17); not yet built
+- Date: 2026-10-30, decided 2026-12-17
 
 ## Context
 
@@ -52,7 +52,7 @@ running without one; under `unshare --user --map-root-user --pid --fork
 kills every process in a PID namespace when its first process exits. No
 `/proc` remount is needed for that.
 
-## Proposed design
+## Design
 
 `BoundedCommand` gains a confinement prefix alongside the egress prefix, built
 the same way: probed once, trusted only after the probe proves the property,
@@ -72,33 +72,73 @@ and refused - never silently skipped - where it cannot be had.
 4. **Proof.** The probe checks each property - a write outside the workspace
    fails, `$HOME` is empty, a background process does not outlive the command -
    the way ADR-007's probe checks for loopback only.
-5. **Refusal.** Where confinement is required and cannot be proven (macOS;
-   Linux without unprivileged user namespaces), execution is refused with the
-   reason, exactly as ADR-007 refuses unenforceable egress.
+5. **Refusal.** Where confinement is required and cannot be proven (Linux
+   without unprivileged user namespaces; a Mac without a proven Apple
+   `container`, see decision 2), execution is refused with the reason,
+   exactly as ADR-007 refuses unenforceable egress.
 
 With this in place the submit rung can resume from PR #14: `repair --propose`
 runs confined, so nothing it executes can outlive it, rewrite the proposal, or
 read the submit step's token.
 
-## Decisions needed from the owner
+## Decisions (owner, 2026-12-17)
 
-1. **Which postures require confinement?** Options: `strict` and `local` only
-   (mirrors egress; `balanced` users keep today's behaviour); or every posture
-   whenever `--execute` is given (safest, but macOS could then execute nothing).
-2. **macOS.** Refuse where required (consistent with egress), or offer a
-   documented, weaker mode (e.g. `sandbox-exec`, which is deprecated)?
-3. **What counts as secret beyond `$HOME`?** A fixed list, a contract key, or
-   both?
-4. **Resource defaults.** Values for CPU seconds, memory and process count, and
-   whether exceeding them is a failure or an error.
-5. **Resume the submit rung** once confinement is in place, under which
-   postures?
+1. **Postures.** Confinement is **required** under `strict` and `local`: where
+   it cannot be proven, execution is refused, as for egress. Under
+   `balanced` it is **best effort**: applied wherever the host can prove it,
+   and where it cannot, checks run unconfined and the `Mode:` line says so.
+2. **macOS: Apple `container`, built together with Linux.** On Apple silicon
+   with macOS 26 or later, each check runs in Apple's `container` (one
+   lightweight Linux VM per container, Apache-2.0). Only the disposable copy
+   is shared, with a read-only root, private `/tmp`, `--network none`, CPU and
+   memory caps, and nothing outliving the VM. Reanimator never installs it,
+   starts its services or pulls images: it probes a pinned minimum version, a
+   running service and a present, pinned image, then proves the properties
+   with a probe run, and refuses otherwise. This also lets `strict` and
+   `local` execute on a Mac for the first time. Accepted trade-offs: checks
+   run on Linux arm64, not macOS, and the report must say so; macOS CI mostly
+   refuses (no nested virtualisation), so Linux `unshare` stays the CI path;
+   about 0.5-1 s and 1 GiB per check, to be measured. `sandbox-exec` is not a
+   confinement mode: tested on macOS 27, a background process outlived it and
+   `~/.local/share/gem/credentials` was readable inside. Research, with
+   sources: `.architecture/research/2026-12-17-macos-sandbox.md`.
+3. **Secrets.** A safe default plus a contract key. By default `$HOME` is
+   hidden (Linux: masked; macOS: never shared), with read-only Ruby, Bundler
+   and gem caches where checks need them, and only an allowlist of
+   environment variables is passed (PATH, LANG, HOME, CI and the like). A
+   contract key, `security: { secrets: { paths: [...], env: [...] } }`, can
+   add more to hide and can never unhide the defaults.
+4. **Resources.** Generous defaults per check: 30 minutes of CPU, 4 GiB of
+   memory, 512 processes, 1024 open files. Configurable in the contract, and
+   capped by the safety floor. Hitting a limit is an **error** (Unproven, "we
+   could not tell"), not a failure of the code, with a message naming the
+   limit and the key that raises it.
+5. **Submit rung.** Resumes under any posture, but `submit` refuses unless the
+   `repair --propose` run that produced the proposal was **proven** confined,
+   on Linux or macOS. Best-effort confinement under `balanced` is not enough
+   for submission: no proof, no pull request.
+
+### Still open
+
+- **Toolchain image (macOS).** Which Ruby image is trusted, pinned by digest,
+  and whether a contract may name its own.
+- **Network for installing gems.** Checks run with egress denied, but a
+  Linux bundle has to be installed first. Either a separate, confined,
+  network-enabled prepare step, or `vendor/cache` only, under `strict` and
+  `local`. Until decided, the macOS path runs only checks that need no gem
+  install and refuses the rest with the reason.
 
 ## Alternatives considered
 
 - **Containers (Docker, Podman).** Strong isolation, but a runtime dependency
   for a tool whose default promises to change nothing, and unavailable in many
-  CI and developer setups. Rejected for the same reason as in ADR-007.
+  CI and developer setups. Rejected for the same reason as in ADR-007. Apple's
+  `container` is the exception on macOS because there is no namespace
+  alternative there: it is first-party, gives each check its own VM, shares
+  no host path by default, and is optional - where it is absent, Reanimator
+  refuses or, under `balanced`, says it ran unconfined.
+- **`sandbox-exec` on macOS.** Deprecated, and tested to fail the property
+  the submit rung depends on: a background process outlived the check.
 - **bubblewrap (`bwrap`).** Does exactly this, well, but is another binary to
   install; the namespaces it uses are reachable directly with `unshare`, which
   egress control already depends on. Worth reconsidering if the hand-built
