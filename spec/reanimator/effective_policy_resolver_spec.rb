@@ -58,6 +58,15 @@ RSpec.describe Reanimator::EffectivePolicyResolver do
     expect(contract.waiver_for(:old)).to be_nil
   end
 
+  it "fails with a contract error, not a crash, on a waiver without a target or a check with a bad evaluator" do
+    expect {
+      resolve(files: {".reanimator.yml" => "version: 1\nwaivers:\n  - criterion: boot\n    reason: x\n"})
+    }.to raise_error(Reanimator::ContractError, /Waiver 1 has no target/)
+    expect {
+      resolve(files: {".reanimator.yml" => "version: 1\nacceptance:\n  checks:\n    - id: smoke\n      evaluator: 5\n"})
+    }.to raise_error(Reanimator::ContractError, /Check smoke has evaluator 5/)
+  end
+
   it "carries provenance from the discovered command onto the tests criterion" do
     contract = resolve(files: {
       "Gemfile" => "gemspec\n", "widget.gemspec" => "x", ".rspec" => "--color\n"
