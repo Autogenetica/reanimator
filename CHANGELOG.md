@@ -6,6 +6,69 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A malformed `.reanimator.yml` is a contract error, not a crash.** A
+  waiver written with `criterion:` or `check:` instead of `target:` crashed
+  every command with `undefined method 'to_sym' for nil`, and a check whose
+  `evaluator:` was a number or a list crashed the same way. Both now stop
+  with one line naming the field and what was expected (for example
+  `Waiver 2 has no target; name the acceptance criterion it waives with
+  \`target:\`. It says \`criterion: boot\`; rename that key to
+  \`target:\`.`) and exit 1, as an unknown intent does. So do the siblings
+  that crashed with a `TypeError`, `NoMethodError`, `ArgumentError` or Psych
+  error:
+  - a file that is not a mapping at the top level, such as a bare list or word
+  - an `intent:` or `profile:` that is a number or a list
+  - `security:` or `autonomy:` that is not a mapping, a security `posture:`
+    that is a number, an autonomy level that is blank or not a name, and a
+    family `id:` that is a number (which crashed `portfolio` and `gates`)
+  - a protected path that is a number
+  - waivers or checks that are not a list of mappings, and `acceptance:` that
+    is not a mapping
+  - a waiver target or check id that is a number
+  - a list for `run:` (which crashed only under `--execute`)
+  - a number or list for a check's `target:` (which crashed a
+    `security_evidence` check under `--execute`)
+  - a number for `risk_class:`
+  - a Ruby symbol such as `evaluator: :command`, which is now named with its
+    line and the plain string to write instead, and any other Ruby-specific
+    YAML tag
+  - a YAML anchor or alias
+  - a key YAML does not read as a name, such as `on:` (read as `true`) or a
+    number; the message says to quote it.
+
+### Changed
+
+- **Contract inputs that loaded quietly before are now refused**, because
+  each one meant something other than what the owner wrote:
+  - A blank `run: ""` (or only spaces) ran nothing, exited 0, and read as a
+    verified check, so `baseline --execute` reported `ALIVE`.
+  - A waiver `expires:` that is not a real date, such as `march` or
+    `2030-02-30`, was read by `Time.parse` as a guess that could fall in the
+    future. Only a YAML date or time, or a strict ISO 8601 string, is read,
+    so a quoted Ruby `Time#to_s` string such as `"2030-01-01 10:00:00 +0200"`,
+    which loaded before, is refused too; write `2030-01-01T10:00:00+02:00`.
+  - `required:` left blank was read as optional, so the check stopped
+    blocking; a `required:` that is not `true` or `false` is refused.
+  - Two declared checks with the same id: the later one silently replaced
+    the earlier, so `required: false` on a second `smoke` stopped the first
+    from blocking. Declaring a profile criterion's id once, to override it,
+    still works.
+  - Two waivers for the same criterion, which left which one applied to
+    their order and expiry.
+  - A list or mapping for a waiver's `expires:` was read as whatever date
+    first appeared in its printed form (`[2030-12-31]` and
+    `{date: 2030-12-31}` both loaded as 2030-12-31).
+  - `waivers: {}` and `acceptance: {checks: {}}` were read as empty.
+  - A blank `evaluator:` was read as `command`, a blank check `id:` became a
+    generated `declared-<number>` id, and a blank `risk_class:` was read as
+    `normal`.
+  - A blank check `target:` is refused like any other blank name.
+  - `agents:`, `upgrades:`, `notifications:` and `family:` that are not
+    mappings were ignored; they are refused, as is a family `role:` that is
+    not a name.
+
 ## [0.3.0] - 2026-12-16
 
 ### Changed
