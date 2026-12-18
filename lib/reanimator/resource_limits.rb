@@ -110,8 +110,14 @@ module Reanimator
       missing << :memory_mb unless linux
       missing << :processes unless confined
       parts << "no #{missing.map { |key| LABELS[key] }.join(" or ")} limit here" if missing.any?
-      parts << "not limited: #{["memory across processes", *(confined ? [NESTED_TMPFS] : []), "disk in the workspace"].join(", ")}"
+      parts << "not limited: #{unlimited(confined: confined).join(", ")}"
       parts.join("; ")
+    end
+
+    # What no limit here covers. A tmpfs in a namespace of the check's own
+    # escapes only the scratch budget, which exists only when confined.
+    def unlimited(confined:)
+      ["memory across processes", *(confined ? [NESTED_TMPFS] : []), "disk in the workspace"]
     end
 
     # The limit a failed check met, or nil.
