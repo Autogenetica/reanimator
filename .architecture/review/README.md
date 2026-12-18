@@ -1,0 +1,145 @@
+# Adversarial review
+
+Every pull request here is reviewed adversarially before it merges, and the
+reviews find real fail-open defects that a green suite missed. This
+directory makes the process repeatable: how a round is run, how a reviewer
+is briefed, and the catalogues of attack classes earlier rounds found.
+
+- [`lenses.md`](lenses.md): briefs to copy, with placeholders.
+- [`catalogue-confinement.md`](catalogue-confinement.md): executed-check
+  confinement, egress and the safety floor.
+- [`catalogue-contract.md`](catalogue-contract.md): reading `.reanimator.yml`.
+- `script/review/linux`: a throwaway Linux container with an unprivileged
+  user and planted fake secrets.
+- `script/review/mutate`: applies one-line mutations to a copy and reports
+  which ones the suite notices.
+
+## The process
+
+**Default: one structured reviewer per round.** Brief one fresh reviewer
+from `lenses.md` to make three passes in order:
+
+1. **Channel sweep.** List every surface the change touches, and every
+   channel through which a hostile input or process could reach something
+   it should not (files, descriptors, devices, sockets, `/proc`, signals,
+   terminals, environment, the report). Test each one, not a sample.
+2. **Inputs as attacker.** Treat every input as hostile: every contract
+   field the change reads, every environment variable Reanimator starts
+   with, and how Reanimator itself is started, interrupted and killed.
+3. **Regression.** Walk the catalogue for the area and test each class
+   against this change.
+
+Then look beyond the catalogue. A catalogue records what earlier rounds
+found; a reviewer who stops at it only finds old bugs.
+
+**Security-critical pull requests** (confinement, egress, the safety floor,
+the `submit` rung): round 1 is a team of three reviewers working in parallel,
+one lens each: the channel sweep; inputs as attacker, including the
+contract; and process lifetime, limits and the truthfulness of the docs.
+Later rounds go back to one structured reviewer each, until one returns
+MERGE.
+
+**The merge gate is unchanged.** A fresh reviewer each round, never one who
+saw an earlier round's conclusions. Merge only when a reviewer returns
+MERGE, its should-fix items are done, and CI is green (hosted, or `bin/ci`
+locally and quoted in the pull request). Fixes are verified by running the
+CLI and by mutation, not only by the suite.
+
+## Why this shape
+
+On 2026-12-18 the round-1 commit of PR #33 (`5888ec1`, Linux confinement)
+was reviewed again by fresh reviewers under different briefs, and graded
+against the 21 items rounds 1 to 3 of that pull request had found, 8 of them
+blocking:
+
+| Arm | Blocking found | All valid found | Beyond the 21 | False positives | Wall time | Tokens (approx.) |
+|---|---|---|---|---|---|---|
+| Original rounds 1 to 3 | 8/8 | 21/21 | - | - | hours, three rounds with fixes between | - |
+| A: the original round-1 brief | 3/8 | 5/21 | 1 | 0 | 8.4 min | - |
+| B: one structured reviewer, three passes and a checklist | 8/8 | 13/21 | 1 | 0 | 7.7 min | ~133k |
+| C: three parallel lenses (union) | 7/8 | 16/21 | 1 | 0 | 7.2 min | ~339k |
+| B and C together | 8/8 | 17/21 | 3 | 0 | - | - |
+
+Read it with its limits in view:
+
+- **It is one pull request.** One area, one commit, one grader.
+- **B and C are upper bounds.** B's checklist and C's lens briefs were
+  written after their author had seen the answers, so they are steered
+  towards them. A, the brief round 1 actually used, is the only clean arm,
+  and it found 3 of 8 blocking items, about what round 1 found then (4).
+- **What it does show:** a structured brief roughly tripled what a single
+  first round found, at the same wall time, with no false positives. Three
+  lenses found more items in total (16 against 13) at about two and a half
+  times the tokens, and missed one blocking item the single reviewer found
+  (a withheld variable read from the parent's environment). Every arm found
+  something none of the original rounds had.
+- **Never found by any arm:** a stale doc line, a crash on a field that did
+  not exist yet at that commit, `PATH` directories under the home, and two
+  misleading messages. All docs or nits; the truthfulness lens exists
+  because docs are what reviewers skip.
+
+So the default is the cheaper arm that found every blocking item, and the
+team is kept for the pull requests where a missed item costs most.
+
+## Briefing a reviewer
+
+**Write the threat model first.** Reviews converge only once the brief says
+whom the code guards against. The Ruby floor reader (ADR-011) drew fourteen
+adversarial reviews, each finding a new way of writing a floor that a line
+reader missed, until the ADR said it guards against an owner's honest
+mistake and that deliberate indirection is a recorded limit; after that the
+rounds converged. State it plainly in the brief:
+
+- Contract parsing and static readers: an owner's honest mistake, never
+  deliberate obfuscation; a shape the reader cannot follow fails closed, and
+  a hostile file never takes the run down.
+- Executed-check confinement: the check is hostile. It wants to read a
+  secret, write outside its copy, outlive its run, or make the report lie.
+
+**Give the reviewer:** the pull request and commit, the threat model, the
+ADR, the area's catalogue, and the tools here. Tell it to verify by running:
+every finding needs a reproduction against the commit, on the platform it
+claims, and a finding that does not reproduce is not a finding.
+
+**Never show a reviewer an earlier round's answers** when the point is to
+measure or to find what is left: not the previous findings, not the fix
+list, not the ground truth of an evaluation. A reviewer that sees answers
+confirms them. (The catalogues are classes, not answers; see below.)
+
+**Ask for this report format:**
+
+```
+Verdict: MERGE | MERGE AFTER FIXES | DO NOT MERGE
+
+1. [blocking | should-fix | nit] One-line title
+   What: the defect, and which claim (code, docs, report) it breaks.
+   Repro: exact commands and the output they printed, on <platform>.
+   Fix: what would close it (optional).
+2. ...
+
+Checked and clean: the classes tested that held, one line each.
+```
+
+The "checked and clean" list is what lets the next round, and the
+catalogue, know what was covered.
+
+## Growing a catalogue
+
+After each round, every confirmed finding becomes a catalogue entry, in the
+same pull request as its fix or the next one:
+
+- **Phrase it as a class, not as the bug.** "A descriptor the parent
+  inherited reaches the check", not "`close_others` was missing in
+  `BoundedCommand#start`". The class is what the next change can repeat;
+  the specific bug is fixed.
+- **Give it a one-line "how to test"** that a reviewer can run without
+  knowing the old answer.
+- **Credit its source:** the pull request and round that found it, e.g.
+  `(#33 r2)`.
+- Add to an existing class rather than duplicating it, and add a class for
+  a whole new shape. A finding that was rejected as out of scope belongs in
+  the ADR's limits, not here.
+
+A catalogue that grows only by class stays short enough to walk in one pass,
+and it is not an answer key: a reviewer still has to find where, in this
+change, a class applies.
