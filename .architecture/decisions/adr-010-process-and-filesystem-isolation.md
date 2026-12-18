@@ -410,6 +410,38 @@ failure.
       token is unreadable, and `bundle exec rspec` passes in the confined
       check.
 
+22. **Denied egress says what it does not cover.** The `Mode:` line said
+    only "network egress denied", and `SECURITY.md` "leaving only
+    loopback", while a confined check could still send to a listener on a
+    path-based Unix socket such as `/run/proxy.sock` (review of the
+    follow-ups): a socket on the filesystem is reached through a path, not a
+    network interface. The denied-egress reason now names that, and
+    `SECURITY.md` says it. Masking every socket under `/run` and `/var/run`
+    was considered and not built: a check may need one (a test database's
+    socket under `/var/run/postgresql`, the system journal's), the masked
+    list already covers the sockets that would be root on the host, and a
+    socket outside those two directories would stay reachable anyway.
+23. **A user namespace a check makes is left open, and named.** A confined
+    check can still `unshare --user --map-root-user --mount` and mount a
+    tmpfs of any size there, holding host memory beyond its scratch budget
+    (review of the follow-ups). Closing it was tried: setting
+    `/proc/sys/user/max_user_namespaces` to 1 in the setup's namespace
+    before the inner one is made (bubblewrap's `--disable-userns`) makes
+    the kernel refuse any further user namespace ("No space left on
+    device"). It was not kept, because it ends nesting: confinement inside a
+    confined check, which the stewardship job runs (this repository's suite,
+    in its own confined check, confines its specs again) and which any check
+    using a sandbox of its own (Chromium's, bubblewrap, rootless containers)
+    needs. Measured in the official `ruby:3.4` image with `bin/ci`'s flags:
+    with the limit set, the probe inside a confined check fails ("unshare
+    failed: No space left on device") and the confinement specs run there
+    go from 2 pending to 25, so the stewardship job would still pass while
+    proving less. This is the same gap as "memory across a
+    check's processes" (6 above), which only a cgroup closes, and the
+    `Mode:` line and `SECURITY.md` now name it: not limited, "a tmpfs a
+    check mounts in a user namespace of its own". The probe still proves
+    such a namespace cannot lift a mask.
+
 ### Not built in this slice
 
 macOS through Apple `container` (decision 2) - `Confinement::BACKENDS` is the

@@ -24,7 +24,11 @@ disclosure timeline.
   so a spawned child cannot outlive the bound.
 - **Network egress follows the posture.** Under `strict` and `local`, which deny
   egress, executed checks run inside an empty network namespace (unprivileged
-  `unshare` on Linux), leaving only loopback. Where that cannot be enforced — macOS,
+  `unshare` on Linux), with no network interface but loopback. That does not
+  cover Unix sockets on the filesystem: a check can still connect to a
+  listener on a path such as `/run/*.sock` or `/var/run/*.sock`, other than
+  the system sockets confinement masks (below), and the `Mode:` line says
+  so. Where that cannot be enforced — macOS,
   or Linux without unprivileged user namespaces — Reanimator refuses to execute
   and says why, rather than running unprotected. GitHub-hosted Ubuntu 24.04
   runners restrict these namespaces by default; run
@@ -132,8 +136,9 @@ disclosure timeline.
     kernel counts every process the user owns).
   - A confined check's scratch space (`/tmp`, `/var/tmp`, `/dev/shm`,
     `$HOME`) is one tmpfs of `memory_mb` in total.
-  - **Not limited:** memory across a check's processes, and disk written
-    into its workspace.
+  - **Not limited:** memory across a check's processes, a tmpfs a check
+    mounts in a user namespace of its own (a confined check may still make
+    one, and size it as it likes), and disk written into its workspace.
   - A check that runs into a limit is an error, unproven, never a failure
     or a pass.
 - **Known limitations.**
@@ -145,7 +150,11 @@ disclosure timeline.
     whose permissions let its owner read it can be read by a check.
   - Confined checks under `balanced` keep network access (the registry
     allowlist is advisory), and with it the host's abstract Unix sockets.
-  - Filesystem sockets other than those listed above stay reachable.
+  - Filesystem sockets other than those listed above stay reachable, under
+    denied egress too: an empty network namespace does not stop a
+    connection made through a path. They are not all masked, because a
+    check may need one, such as a test database's socket under
+    `/var/run/postgresql`.
   - The process running Reanimator is not itself confined.
   - Treat `--execute` on untrusted repositories accordingly; it is off by
     default.

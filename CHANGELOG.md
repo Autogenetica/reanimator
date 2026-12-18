@@ -64,6 +64,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   read-only copy with only its settings, so `bundle exec` still finds
   `path`; the disposable copy's own `.bundle/config` is rewritten the same
   way. The probe proves it.
+- **The `Mode:` line says what denied egress and the scratch budget do not
+  cover.** An empty network namespace does not stop a connection to a Unix
+  socket on the filesystem (`/run/*.sock`) other than the masked system
+  ones, and a confined check can still make a user namespace of its own and
+  mount a tmpfs there of any size, beyond its scratch space. Both are now
+  stated where the run reports what held, and in `SECURITY.md`.
 
 ### Changed
 

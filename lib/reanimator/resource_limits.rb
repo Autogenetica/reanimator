@@ -31,6 +31,12 @@ module Reanimator
 
     UNITS = {cpu_seconds: "s", memory_mb: " MiB", processes: " processes", open_files: " open files"}.freeze
 
+    # A confined check can still make a user namespace of its own and mount
+    # a tmpfs there of any size, outside its scratch budget. Closing that
+    # (max_user_namespaces) would also end confinement nested inside a check,
+    # which the stewardship job runs, so it is named instead (ADR-010).
+    NESTED_TMPFS = "a tmpfs a check mounts in a user namespace of its own"
+
     # Seconds between SIGXCPU and SIGKILL, so a CPU-bound check is stopped by
     # a signal that names the cause rather than an anonymous kill.
     CPU_GRACE = 5
@@ -104,7 +110,7 @@ module Reanimator
       missing << :memory_mb unless linux
       missing << :processes unless confined
       parts << "no #{missing.map { |key| LABELS[key] }.join(" or ")} limit here" if missing.any?
-      parts << "not limited: memory across processes, disk in the workspace"
+      parts << "not limited: #{["memory across processes", *(confined ? [NESTED_TMPFS] : []), "disk in the workspace"].join(", ")}"
       parts.join("; ")
     end
 

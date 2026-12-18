@@ -47,7 +47,8 @@ RSpec.describe Reanimator::ResourceLimits do
   it "states which limits hold and per what, and what no limit covers" do
     expect(described_class.default.describe(confined: true, platform: "x86_64-linux"))
       .to eq("limits per process 1800s CPU, 4096 MiB address space, 1024 open files; per check 512 processes, " \
-        "4096 MiB of scratch space; not limited: memory across processes, disk in the workspace")
+        "4096 MiB of scratch space; not limited: memory across processes, a tmpfs a check mounts in a user namespace of " \
+        "its own, disk in the workspace")
     expect(described_class.default.describe(confined: false, platform: "arm64-darwin25"))
       .to eq("limits per process 1800s CPU, 1024 open files; no memory (address space) or process count limit here; " \
         "not limited: memory across processes, disk in the workspace")

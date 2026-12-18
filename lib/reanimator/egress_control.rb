@@ -37,6 +37,14 @@ module Reanimator
 
     # Passes only when the namespace really is empty: the sole interface listed
     # in the process's own /proc/net/dev is loopback.
+    # What denied egress holds, and what it does not: a Unix socket on the
+    # filesystem is reached through a path, not a network interface, so a
+    # listener at /run/*.sock still answers. Confinement masks the system
+    # sockets that would be root on the host (Confinement::Linux::SOCKETS);
+    # the rest stay, since a check may need one (a test database's).
+    DENIED = "network egress denied by an empty network namespace, though Unix sockets on the filesystem other " \
+      "than the masked system ones stay reachable"
+
     LOOPBACK_ONLY = %q(test "$(sed -n '3,$p' /proc/net/dev | cut -d: -f1 | tr -d ' ')" = lo)
 
     module_function
@@ -49,7 +57,7 @@ module Reanimator
       when :deny
         prefix = namespace.call
         if prefix
-          Decision.new(mode: :denied, prefix: prefix, reason: "network egress denied by an empty network namespace")
+          Decision.new(mode: :denied, prefix: prefix, reason: DENIED)
         else
           Decision.new(mode: :refused, prefix: nil, reason: refusal(posture))
         end
