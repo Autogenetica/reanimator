@@ -82,8 +82,9 @@ module Reanimator
         net: egress.denied?, nonce: nonce)
     end
 
-    # Whether the confinement said the check started - a line only it can
-    # print, since only it knows the nonce - and the output without it.
+    # Whether the confinement said the check started - a line carrying a
+    # nonce that only the setup knows until it has printed the line, before
+    # the check runs - and the output without that first copy of it.
     def started(outcome, nonce)
       line = "#{Confinement.started_line(nonce)}\n"
       outcome.started = outcome.output.include?(line)

@@ -286,12 +286,22 @@ failure.
     check.** The setup makes a nonce per run and hands a line carrying it
     to the shell that waits for the check. It is passed on descriptor 3,
     from a here-document, and the shell prints it and closes the
-    descriptor before the check runs. The nonce is in no argv or
-    environment the check's `/proc` shows. In review round 4 it had been in
-    the waiting shell's argv, readable from `/proc/1/cmdline`. A Linux spec
-    reads every `/proc/*/cmdline` and `environ` inside the check to prove
-    it is gone. So the check can neither print that line nor fake a setup
-    failure. Text from a check or a contract that reaches a report has its
+    descriptor before the check runs. Whether the check started is decided
+    by the first copy of the line in the output, which the setup prints
+    before the check exists. The nonce therefore only has to stay secret
+    until then.
+    - It is in no argv or environment the check's `/proc` shows. In review
+      round 4 it had been in the waiting shell's argv, readable from
+      `/proc/1/cmdline`. A Linux spec reads every `/proc/*/cmdline` and
+      `environ` inside the check to prove it is gone, and another proves the
+      descriptor is closed.
+    - It is not secret afterwards everywhere. Where
+      `kernel.yama.ptrace_scope` is 0 (Docker Desktop, Debian's default),
+      the check can read the waiting shell's memory, which `unset` does not
+      wipe (review round 5).
+    - A check that learns it can at most print the line again after the
+      first copy. That cannot fake a setup failure, which is the absence of
+      the line, or change any result. Text from a check or a contract that reaches a report has its
     control characters removed (`Printable`).
 13. **Unconfined checks.** After an unconfined check exits, whatever it left
     in its process group is ended, not only on timeout (review saw a macOS

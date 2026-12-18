@@ -571,6 +571,15 @@ RSpec.describe Reanimator::Confinement do
       expect(result.output.scan(nonce).size).to eq(1)
     end
 
+    # Review of #33, round 5: nothing pinned that the descriptor carrying
+    # the started line is closed before the check runs.
+    it "leaves the descriptor that carried the started line closed, in the check and in the shell waiting for it" do
+      result = confined("[ -e /proc/self/fd/3 ] && echo CHECK-HAS-FD3; [ -e /proc/1/fd/3 ] && echo WAITER-HAS-FD3; echo done")
+
+      expect(result.output).to include("done")
+      expect(result.output).not_to include("HAS-FD3")
+    end
+
     it "denies the network in the same prefix when egress is denied" do
       result = confined(Reanimator::EgressControl::LOOPBACK_ONLY, net: true)
 

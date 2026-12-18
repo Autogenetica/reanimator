@@ -197,9 +197,10 @@ module Reanimator
       # exit 128+n, which ResourceLimits#met_by expects.
       #
       # The started line reaches the waiting shell on descriptor 3, from
-      # a here-document, and the shell closes it before the check runs:
-      # in its argv or environment the nonce would be readable from
-      # /proc/1/cmdline or /proc/1/environ for as long as the check runs.
+      # a here-document, and the shell closes it before the check runs, so
+      # the nonce is not in /proc/1/cmdline or /proc/1/environ. It may still
+      # be in the shell's memory, readable where ptrace_scope is 0, but by
+      # then the line is printed; see Confinement.started_line.
       # The setup's own argv carried the nonce, but every exec in the
       # chain replaced it, and the outer unshare lives in the host's PID
       # namespace, out of the check's /proc.
