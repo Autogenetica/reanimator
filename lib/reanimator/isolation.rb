@@ -133,12 +133,20 @@ module Reanimator
       link = File.symlink?(path)
       return false if link && !File.file?(path)
 
-      filtered = (kind == :git) ? BundlerConfig.read_git(path) : BundlerConfig.read(path, root: File.dirname(path, 2))
+      filtered = filtered_copy(path, kind)
       return false if filtered&.dropped&.zero? && !link
 
       File.delete(path) if link
       File.write(path, filtered ? filtered.text : "")
       true
+    end
+
+    # A git cache's config loses its URLs' userinfo; a config file keeps its
+    # settings, reading a relative local override from beside its .bundle.
+    def filtered_copy(path, kind)
+      return BundlerConfig.read_git(path) if kind == :git
+
+      BundlerConfig.read(path, root: File.dirname(path, 2))
     end
 
     # Names the files, never what was left out of them.

@@ -78,7 +78,7 @@ module Reanimator
     # @param text [String] a Bundler config file's contents
     # @return [Filtered]
     def filter(text, root: nil)
-      lines = text.dup.force_encoding(Encoding::UTF_8).scrub("").lines.map(&:chomp)
+      lines = lines_of(text).map(&:chomp)
       kept = lines.select { |line| line == "---" || kept?(line, root) }
       dropped = lines.count { |line| !line.strip.empty? } - kept.size
       Filtered.new(kept.map { |line| "#{line}\n" }.join, dropped)
@@ -87,11 +87,14 @@ module Reanimator
     # @param text [String] a git config file's contents
     # @return [Filtered]
     def filter_git(text)
-      lines = text.dup.force_encoding(Encoding::UTF_8).scrub("").lines
+      lines = lines_of(text)
       stripped = lines.map { |line| line.gsub(USERINFO, '\1') }
       kept = stripped.reject { |line| line.match?(/extraheader/i) }
       Filtered.new(kept.join, (stripped.size - kept.size) + lines.zip(stripped).count { |line, after| line != after })
     end
+
+    # A file's lines as text, whatever bytes it held.
+    def lines_of(text) = text.dup.force_encoding(Encoding::UTF_8).scrub("").lines
 
     def kept?(line, root)
       key, value = line.match(SETTING)&.captures
