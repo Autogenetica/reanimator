@@ -29,6 +29,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   proven (macOS, or Linux without unprivileged user namespaces), as they
   already did for denied egress; `balanced` and `custom` confine where they
   can and otherwise say on the `Mode:` line that checks ran unconfined.
+- **Executed checks are confined on an Apple-silicon Mac** (ADR-010), through
+  Apple's `container` 1.8.0+ on macOS 26+. Each check runs in a Linux arm64
+  VM of its own (`container run --rm`) from the official `ruby` image for the
+  contract's Ruby floor, pinned by digest in Reanimator's source, and the
+  `Mode:` line says it ran on Linux, not macOS. Only the disposable copy is
+  shared; the root is read-only; `/tmp`, `/var/tmp` and home are the VM's
+  own; the check runs as your uid with no capabilities and no terminal; with
+  denied egress the VM has no network (`--network none`), so `strict` and
+  `local` can execute on a Mac for the first time. Memory and processes bound
+  the whole VM. Its container is killed, deleted and confirmed gone after
+  every check, and a host watchdog tears it down within about 2 s if
+  Reanimator is killed outright. Reanimator never installs `container`,
+  starts it or pulls an image: a missing image is refused with the exact
+  `container image pull` command. A probe proves every property, by running
+  exactly a check's launch, before any check is trusted to it. A check that
+  runs through the repository's bundle is not confined yet (installing gems
+  is a later step): `strict` and `local` make it an error, `balanced` runs
+  it unconfined and names it on the `Mode:` line.
 - **No check gets your terminal, descriptors or keyring.** Every executed
   check starts in a session of its own with `/dev/null` as input and no
   other descriptor, and on Linux in a new session keyring. So it cannot open

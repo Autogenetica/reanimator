@@ -39,7 +39,9 @@ module Reanimator
 
     # started - for a confined command, whether its confinement reported the
     # command started (nil when not confined); see {ExecutionBoundary}.
-    Result = Struct.new(:success, :output, :duration, :timed_out, :exit_code, :signal, :started, :nonce) do
+    # refused - why the boundary did not run it, or why what it did proves
+    # nothing (nil when it ran and its result stands).
+    Result = Struct.new(:success, :output, :duration, :timed_out, :exit_code, :signal, :started, :nonce, :refused) do
       def success? = success
       def timed_out? = timed_out
     end

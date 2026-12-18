@@ -24,9 +24,11 @@ disclosure timeline.
   so a spawned child cannot outlive the bound.
 - **Network egress follows the posture.** Under `strict` and `local`, which deny
   egress, executed checks run inside an empty network namespace (unprivileged
-  `unshare` on Linux), leaving only loopback. Where that cannot be enforced — macOS,
-  or Linux without unprivileged user namespaces — Reanimator refuses to execute
-  and says why, rather than running unprotected. GitHub-hosted Ubuntu 24.04
+  `unshare` on Linux), leaving only loopback. On a Mac, where Apple `container`
+  confinement is proven (below), each check's VM has no network but loopback
+  (`--network none`). Where neither can be had — a Mac without it, or Linux
+  without unprivileged user namespaces — Reanimator refuses to execute and
+  says why, rather than running unprotected. GitHub-hosted Ubuntu 24.04
   runners restrict these namespaces by default; run
   `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` before
   Reanimator to enforce rather than refuse; the same setting lets checks be
@@ -45,9 +47,10 @@ disclosure timeline.
     it exits.
   - If Reanimator is interrupted (Ctrl-C) or terminated, the check is ended
     first. On Linux, if Reanimator is killed outright (SIGKILL), the kernel
-    ends the check's first process, and with it a whole confined check. An
-    unconfined check's own children survive that, as does anything on
-    macOS.
+    ends the check's first process, and with it a whole confined check. On
+    macOS a host watchdog tears a confined check's VM down within about 2 s
+    of SIGKILL (measured: 0.5 s). An unconfined check's own children survive
+    that, on either.
   - A timed-out check's output up to the bound is kept.
   - Text a check prints, or a contract's command holds, has its control
     characters removed before it reaches a report.
@@ -87,10 +90,35 @@ disclosure timeline.
   - A probe proves each of these on the host, once per process, before any
     check is trusted to it. For the process limit, the probe starts more
     processes than it allows and counts what ran.
+- **Executed checks are confined on an Apple-silicon Mac** (ADR-010), with
+  Apple's `container` 1.8.0 or later on macOS 26 or later, its services
+  running and the pinned image pulled. Reanimator never installs `container`,
+  starts it or pulls an image; it names the `container image pull` command.
+  - Each check runs in a Linux arm64 VM of its own (`container run --rm`),
+    not on macOS, and the report says so. The image is the official `ruby`
+    image for the contract's Ruby floor, pinned by digest in Reanimator's
+    source; a repository cannot choose it.
+  - Only the disposable copy is shared. Nothing else of the host is: no
+    home, credential file, keychain, ssh-agent or socket. The root is
+    read-only; `/tmp`, `/var/tmp` and the check's home are its own.
+  - The check runs as your uid with no capabilities (an empty bounding
+    set), no terminal, `/dev/null` as input and only descriptors 0-2.
+  - `container` itself starts with nothing of Reanimator's environment but
+    a fixed `PATH`; the check gets the allowlist less every name that holds
+    a host path.
+  - When a check ends, however it ends, its container is killed, deleted
+    and confirmed gone; a container still there makes the check an error.
+  - A probe proves each of these, by running exactly the launch a check
+    gets, before any check is trusted to it.
+  - A check that runs through the repository's bundle is not confined yet:
+    installing gems is a later step (ADR-010 decision 7). Under `strict` and
+    `local` it is not run (an error); under `balanced` it runs unconfined and
+    the `Mode:` line names it.
 - **Confinement follows the posture.**
-  - `strict` and `local` require it. Where it cannot be proven (macOS, Linux
-    without unprivileged user namespaces, or running as root), Reanimator
-    refuses to execute and says why.
+  - `strict` and `local` require it. Where it cannot be proven (a Mac
+    without Apple `container` proven, Linux without unprivileged user
+    namespaces, or running as root), Reanimator refuses to execute and says
+    why.
   - `balanced` and `custom` confine where it is proven and otherwise run
     checks unconfined, and the `Mode:` line says so. Such a check runs as
     you, can read your home directory and Reanimator's own environment
@@ -113,10 +141,13 @@ disclosure timeline.
   reading Reanimator's own environment (above), and Reanimator does not
   scrub its own, since those interfaces show the environment it was started
   with.
-- **Resource limits, per process.** 30 minutes of CPU, 4 GiB of address
-  space and 1024 open files per process, and, when confined, 512 processes
-  per check. Configure them under `security.limits`; the safety floor caps
-  them (7200 s, 16 GiB, 4096, 65536).
+- **Resource limits.** 30 minutes of CPU, 4 GiB of address space and 1024
+  open files per process, and, when confined, 512 processes per check.
+  Configure them under `security.limits`; the safety floor caps them (7200 s,
+  16 GiB, 4096, 65536).
+  - Confined on a Mac, memory bounds the whole check: its VM and its
+    container's `memory.max` are `memory_mb`, its scratch directories
+    included; address space is not limited separately. It gets 4 CPUs.
   - Address space is limited on Linux only (macOS rejects the limit).
   - The process count applies only inside confinement (outside it the
     kernel counts every process the user owns).
@@ -127,7 +158,12 @@ disclosure timeline.
   - A check that runs into a limit is an error, unproven, never a failure
     or a pass.
 - **Known limitations.**
-  - macOS has no confinement yet (Apple `container` is planned).
+  - On a Mac, confinement is Apple `container`'s VM boundary: a check can
+    reach what the runtime exposes to its guest (vsock, virtio), and the
+    image's setuid programs can give euid 0 in the VM, though no
+    capability. Under `balanced` the VM has the container network: the
+    internet, other containers, and services on the Mac that listen on its
+    gateway. macOS CI runners mostly refuse (no nested virtualization).
   - Under `balanced`, an unconfined check still runs as you, and a process it
     starts in a session of its own can outlive it, as can its processes when
     Reanimator is killed outright.

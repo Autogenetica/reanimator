@@ -21,10 +21,13 @@ module Reanimator
   module Confinement
     # How one run's checks are confined.
     #
-    # mode    - :confined, :unconfined or :refused
-    # backend - the proven backend (nil unless confined)
-    # reason  - plain-language statement of what holds, or why it does not
-    Decision = Struct.new(:mode, :backend, :reason) do
+    # mode     - :confined, :unconfined or :refused
+    # backend  - the proven backend (nil unless confined)
+    # reason   - plain-language statement of what holds, or why it does not
+    # required - what requires it ("strict posture", the contract's
+    #            secrets), or nil where it is best effort; a check the
+    #            backend cannot hold is then not run without it
+    Decision = Struct.new(:mode, :backend, :reason, :required) do
       def confined? = mode == :confined
 
       def refused? = mode == :refused
@@ -35,23 +38,28 @@ module Reanimator
 
     REQUIRED_POSTURES = %i[strict local].freeze
 
-    # Backends tried in order. macOS (Apple `container`, ADR-010 decision 2)
-    # is a later slice and slots in here.
-    BACKENDS = -> { [Linux] }
+    # Backends tried in order, given the contract's Ruby floor (Apple
+    # `container` picks its toolchain image by it, ADR-010 decision 6). Only
+    # those for this platform are probed (see {.probe}).
+    BACKENDS = ->(ruby = nil) { [Linux, AppleContainer.for(ruby)] }
 
     module_function
 
     # @param posture [SecurityPosture]
     # @param secrets [Secrets]
     # @param net [Boolean] whether the run also denies network egress
-    # @param proof [#call] (net) -> Proof
+    # @param ruby [String, nil] the contract's Ruby floor, major.minor
+    # @param proof [#call, nil] (net) -> Proof; by default {.proof}
     # @return [Decision]
-    def for(posture, secrets: Secrets.none, net: false, proof: method(:proof))
-      found = proof.call(net)
-      return Decision.new(mode: :confined, backend: found.backend, reason: found.backend.description) if found.backend
+    def for(posture, secrets: Secrets.none, net: false, ruby: nil, proof: nil)
+      found = (proof || ->(asked) { self.proof(asked, ruby) }).call(net)
+      required = requirement(posture, secrets) if required?(posture, secrets)
+      if found.backend
+        return Decision.new(mode: :confined, backend: found.backend, reason: found.backend.description, required: required)
+      end
 
-      if required?(posture, secrets)
-        Decision.new(mode: :refused, reason: "the #{requirement(posture, secrets)} requires checks confined to their " \
+      if required
+        Decision.new(mode: :refused, required: required, reason: "the #{required} requires checks confined to their " \
           "workspace and this runner cannot prove it (#{found.failure})")
       else
         Decision.new(mode: :unconfined, reason: "not confined (#{found.failure}): #{exposure}")
@@ -92,18 +100,23 @@ module Reanimator
     end
 
     # The first backend proven on this host, or why none was. Probed once per
-    # process and network setting: what the kernel allows does not change
-    # while running.
+    # process, network setting and Ruby floor: what the host allows does not
+    # change while running.
     # @return [Proof]
-    def proof(net = false)
+    def proof(net = false, ruby = nil)
       @proofs ||= {}
-      return @proofs[net] if @proofs.key?(net)
+      key = [net, ruby]
+      return @proofs[key] if @proofs.key?(key)
 
-      @proofs[net] = probe(net)
+      @proofs[key] = probe(net, ruby)
     end
 
-    def probe(net)
-      failures = BACKENDS.call.map do |backend|
+    # Probes the backends for this platform; where none is, every backend
+    # says why it does not apply.
+    def probe(net, ruby = nil)
+      backends = BACKENDS.call(ruby)
+      local = backends.select(&:here?)
+      failures = (local.empty? ? backends : local).map do |backend|
         failure = backend.unproven(net: net)
         return Proof.new(backend: backend) unless failure
 

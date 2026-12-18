@@ -164,6 +164,86 @@ RSpec.describe Reanimator::ExecutionBoundary do
     end
   end
 
+  # ADR-010 decision 2: a backend that denies the network itself (Apple
+  # `container --network none`) is the denial where the host has no network
+  # namespace, and a check the backend cannot hold is not run without it
+  # where confinement is required.
+  describe "a backend that holds the network and cannot hold every check" do
+    def holding(**options)
+      backend = ConfinementStub::HoldingBackend.new([], **options)
+      allow(Reanimator::Confinement).to receive(:proof).and_return(Reanimator::Confinement::Proof.new(backend: backend))
+      backend
+    end
+
+    it "takes the backend's own denial of the network where no namespace can deny it" do
+      network_namespace(nil)
+      backend = holding
+      result = baseline(:strict, run: "true")
+
+      expect(result.result_for(:suite)).to be_verified
+      expect(backend.calls.first).to include(net: true)
+      expect(mode(result)).to include("network egress denied: the stand-in VM has no network")
+        .and include("limits as the stand-in holds them")
+      expect(backend.torn_down).to eq(1)
+    end
+
+    it "does not run, under strict, a check the backend cannot hold, and says why" do
+      network_namespace(nil)
+      holding
+      marker = File.join(make_repo, "ran")
+      suite = baseline(:strict, run: "bundle exec touch #{marker}").result_for(:suite)
+
+      expect(File.exist?(marker)).to be(false)
+      expect(suite.status).to eq(:error)
+      expect(suite.detail).to eq("Not run: the strict posture requires checks confined to their workspace, and this " \
+        "one cannot be confined here: it needs gems.")
+    end
+
+    it "runs it unconfined under balanced, and the Mode line names it and what that exposes" do
+      holding
+      result = baseline(:balanced, run: "bundle --version >/dev/null 2>&1; true")
+
+      expect(result.result_for(:suite)).to be_verified
+      expect(mode(result)).to include("bundle --version >/dev/null 2>&1; true could not be confined here and ran " \
+        "unconfined: checks ran as you")
+    end
+
+    it "refuses it even under balanced once the contract declares secrets" do
+      holding
+      suite = baseline(:balanced, run: "bundle exec true", security: "secrets:\n  env: [AWS_PROFILE]").result_for(:suite)
+
+      expect(suite.status).to eq(:error)
+      expect(suite.detail).to include("the contract's secrets (security.secrets) requires checks confined")
+    end
+
+    it "makes an error of a check whose container could not be removed, even one that passed" do
+      holding(kept: false)
+      suite = baseline(:balanced, run: "true").result_for(:suite)
+
+      expect(suite.status).to eq(:error)
+      expect(suite.detail).to include("could not be removed")
+    end
+
+    it "makes an error of a confined check that failed for want of what the backend lacks" do
+      holding
+      suite = baseline(:balanced, run: "echo Bundler::GemNotFound; exit 1").result_for(:suite)
+
+      expect(suite.status).to eq(:error)
+      expect(suite.detail).to eq("it lacked its gems")
+    end
+  end
+
+  it "chooses the toolchain by the contract's Ruby floor" do
+    asked = []
+    allow(Reanimator::Confinement).to receive(:proof) { |net, ruby| asked << ruby and Reanimator::Confinement::Proof.new(failure: "x") }
+    root = make_repo(files: {"x.gemspec" => %(Gem::Specification.new { |s| s.required_ruby_version = ">= 3.4.1" }),
+                             ".ruby-version" => "4.0.7\n", ".reanimator.yml" => "version: 1\nintent: maintain\nprofile: generic\n"})
+    contract = Reanimator::EffectivePolicyResolver.new(Reanimator::Repository.at(root)).resolve
+    described_class.for_contract(contract)
+
+    expect(asked).to eq(["3.4"])
+  end
+
   it "keeps control characters a check prints, or a contract's command holds, out of the report" do
     unconfinable
     suite = baseline(:balanced, run: %q(printf "\033[2J\033]0;TITLE\007done\n"; exit 1 # ) + "\a").result_for(:suite)
