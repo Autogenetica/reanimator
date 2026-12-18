@@ -46,6 +46,28 @@ MERGE, its should-fix items are done, and CI is green (hosted, or `bin/ci`
 locally and quoted in the pull request). Fixes are verified by running the
 CLI and by mutation, not only by the suite.
 
+## Trust the tools only from main
+
+`bin/ci`, `script/review/linux` and `script/review/mutate` decide whether a
+change passes, so they cannot be copies the change under review wrote:
+a pull request that edits them could make itself pass. Each one compares
+itself with origin/main's copy and, when they differ, runs origin/main's
+instead and says so; `--self` runs the checkout's own copy, for developing
+the tool, and labels the run untrusted. That catches an edit to the tool,
+but not a pull request that removes the check itself, so for a change you
+do not trust, start main's copy rather than the checkout's:
+
+```bash
+mkdir -p tmp && git fetch -q origin main && git show origin/main:bin/ci > tmp/bin-ci-main && bash tmp/bin-ci-main
+```
+
+and run `script/review/linux` and `script/review/mutate` from a checkout of
+main, with `--src` pointing at the tree under review. The gem caches both
+use are built only from origin/main, keyed by its commit, and mounted
+read-only. `bin/ci`'s jobs keep the network, as hosted CI's do;
+`script/review/linux` takes it away from the tree under review (see its
+header for what setup can still do).
+
 ## Why this shape
 
 On 2026-12-18 the round-1 commit of PR #33 (`5888ec1`, Linux confinement)
@@ -110,7 +132,7 @@ confirms them. (The catalogues are classes, not answers; see below.)
 **Ask for this report format:**
 
 ```
-Verdict: MERGE | MERGE AFTER FIXES | DO NOT MERGE
+Verdict: MERGE | CHANGES
 
 1. [blocking | should-fix | nit] One-line title
    What: the defect, and which claim (code, docs, report) it breaks.

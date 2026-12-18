@@ -117,11 +117,13 @@ evidence. Tools: script/review/linux (a container with an unprivileged
 user and fake secrets in the home, off the network; --root, --tty,
 --network, --packages, --default-seccomp) and script/review/mutate (shows
 whether a spec defends a guard; it refuses a mutation whose text does not
-match exactly, and reports a crash as ERROR rather than killed).
+match exactly, and reports a crash as ERROR rather than killed). Run both
+from a checkout of main with --src pointing at this tree, never this
+tree's own copies (see .architecture/review/README.md).
 
 Do not edit the branch. Report in this format:
 
-Verdict: MERGE | MERGE AFTER FIXES | DO NOT MERGE
+Verdict: MERGE | CHANGES
 
 1. [blocking | should-fix | nit] One-line title
    What: the defect, and which claim (code, docs, report) it breaks.

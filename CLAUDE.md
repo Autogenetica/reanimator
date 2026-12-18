@@ -40,6 +40,10 @@ process, `lenses.md` for briefs, and the catalogues of attack classes.
 Write the threat model into the brief first, never show a reviewer an
 earlier round's answers, and turn each confirmed finding into a catalogue
 class. `script/review/linux` and `script/review/mutate` are the harnesses.
+These tools and `bin/ci` are trusted only as origin/main's copies, since a
+pull request can edit its own: they run main's copy when theirs differs,
+`--self` is for developing them, and for an untrusted change start main's
+copy yourself (the README's "Trust the tools only from main").
 
 ## Commands
 
