@@ -43,6 +43,14 @@ RSpec.describe Reanimator::Family::GateRunner do
     expect(File.exist?(File.join(downstream, "sentinel.txt"))).to be(false)
   end
 
+  it "tells the confinement which checkout the downstream copy came from" do
+    backend = confine_with
+    _upstream, downstream = make_portfolio({"widget" => {}, "widget-examples" => {"lib/x.rb" => "x"}})
+
+    described_class.new(family_with(check: "true", downstream_path: downstream), execute: true).run
+    expect(backend.calls.first[:origin]).to eq(downstream)
+  end
+
   it "refuses to run a strict member's check when egress cannot be enforced" do
     allow(Reanimator::EgressControl).to receive(:namespace_prefix).and_return(nil)
     strict = "version: 1\nintent: maintain\nprofile: generic\nsecurity:\n  posture: strict\n"

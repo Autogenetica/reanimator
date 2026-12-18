@@ -21,6 +21,11 @@ module Reanimator
     # absolute, or relative past its root - is left out: a check must prove
     # the repository, not whatever a link points at, and an absolute link
     # would lead back into the original working tree.
+    #
+    # Each `.bundle/config` is copied with its credentials left out
+    # ({BundlerConfig}). Without BUNDLE_APP_CONFIG, `bundle config set --local`
+    # writes a source's token there, untracked, beside the `path` a check
+    # needs.
     def copy(root)
       destination = Dir.mktmpdir("reanimator-iso")
       begin
@@ -30,6 +35,7 @@ module Reanimator
           FileUtils.cp_r(File.join(root, child), File.join(destination, child), dereference_root: false)
         end
         report_dropped(drop_links_out(destination) + drop_git_files(destination))
+        report_filtered(filter_bundler_configs(destination))
       rescue Exception # standard:disable Lint/RescueException - nothing may leave the copy behind
         FileUtils.remove_entry(destination, true)
         raise
@@ -99,6 +105,27 @@ module Reanimator
         File.join(path, part).tap { |next_path| through_link ||= File.symlink?(next_path) }
       end
       false
+    end
+
+    # Rewrites each Bundler config file in the copy without what
+    # {BundlerConfig} leaves out.
+    # @return [Array<String>] the copy-relative paths rewritten
+    def filter_bundler_configs(destination)
+      BundlerConfig.under(destination).filter_map do |path|
+        filtered = BundlerConfig.filter(File.read(path))
+        next if filtered.dropped.zero?
+
+        File.write(path, filtered.text)
+        path.delete_prefix("#{destination}/")
+      end
+    end
+
+    # Names the files, never what was left out of them.
+    def report_filtered(paths)
+      return if paths.empty?
+
+      Reanimator.logger.warn("Left Bundler credentials and unknown settings out of the disposable copy's " \
+        "#{paths.join(", ")}")
     end
 
     # A link left out changes what a check sees, so the run says so.

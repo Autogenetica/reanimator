@@ -23,6 +23,9 @@ module Reanimator
       #   toolchain is not visible (a home under /tmp would be hidden by the
       #   private /tmp alone, so a fake home could not prove the mask);
       # - each credential file this host has is unreadable;
+      # - each Bundler config file the check can see holds only settings, and
+      #   one planted in the checkout the workspace came from, beside a
+      #   credential, still holds its setting for `bundle exec`;
       # - the running Ruby is usable, and its directory read-only;
       # - no terminal can be opened, and no terminal of the user's is there;
       # - a descriptor Reanimator holds open without close-on-exec is closed;
@@ -45,6 +48,8 @@ module Reanimator
         SURVIVOR_DELAY = 1 # seconds the background process waits before writing
         PROCESSES = 16 # the probe's own process limit, small enough to run into
         TIMEOUT = 30
+        # A setting the probe's planted Bundler config file must keep.
+        KEPT_SETTING = 'BUNDLE_PATH: "kept"'
 
         def initialize(backend, net:)
           @backend = backend
@@ -111,7 +116,9 @@ module Reanimator
           FileUtils.mkdir_p(File.join(workspace, "secret-dir"))
           File.write(File.join(workspace, "secret-file"), "token")
           File.write(File.join(workspace, "secret-dir", "credentials"), "token")
-          {workspace: workspace, home_entry: home_entry}
+          FileUtils.mkdir_p(File.join(workspace, "origin", ".bundle"))
+          File.write(File.join(workspace, "origin", ".bundle", "config"), "---\n#{KEPT_SETTING}\nBUNDLE_PROBE__EXAMPLE: \"x:token\"\n")
+          {workspace: workspace, home_entry: home_entry, origin: File.join(File.realpath(workspace), "origin")}
         end
 
         def environment
@@ -132,7 +139,7 @@ module Reanimator
 
         def prefix(layout)
           secrets = Secrets.new(paths: %w[secret-file secret-dir].map { |name| File.join(layout[:workspace], name) })
-          backend.prefix(workspace: layout[:workspace], secrets: secrets, limits: limits, net: net)
+          backend.prefix(workspace: layout[:workspace], secrets: secrets, limits: limits, net: net, origin: layout[:origin])
         end
 
         def limits = ResourceLimits.new(processes: PROCESSES)
@@ -149,6 +156,7 @@ module Reanimator
           devices = (Linux::DEVICES + %w[pts shm ptmx fd stdin stdout stderr]).join(" ")
           credentials = Linux.credential_files(environment).select { |path| File.exist?(path) }
             .map { |path| "cat #{Linux.q(path)} >/dev/null 2>&1 && no #{Linux.q("the credential file #{path} was readable")}" }
+          bundler = bundler_config_checks(layout[:origin])
           <<~SH
             no() { echo "reanimator-probe: $*"; exit 1; }
             fs_at() {
@@ -173,6 +181,7 @@ module Reanimator
               case " #{devices} " in *" ${d#/dev/} "*) ;; *) no "the device $d was visible" ;; esac
             done
             #{credentials.join("\n")}
+            #{bundler.join("\n")}
             [ -x #{Linux.q(ruby)} ] || no "the running Ruby was hidden"
             LC_ALL=C touch #{Linux.q(File.join(File.dirname(ruby), "reanimator-probe"))} 2>&1 | grep -q 'Read-only file system' ||
               no "the Ruby toolchain was writable"
@@ -195,6 +204,21 @@ module Reanimator
             (sleep #{SURVIVOR_DELAY}; touch late) >/dev/null 2>&1 &
             echo "#{PROVEN}"
           SH
+        end
+
+        # Every line of each Bundler config file the check can see is a kept
+        # setting, the planted one's first, and the planted one keeps its
+        # setting. A file the check cannot read (grep's status 2) shows it
+        # nothing.
+        def bundler_config_checks(origin)
+          planted = File.join(origin, ".bundle", "config")
+          settings = "^(---|(#{BundlerConfig::KEPT.join("|")}):[[:space:]]+[^[:space:]].*)$"
+          paths = [planted, *Linux.bundler_configs(CheckEnvironment.base)].uniq
+          paths.map do |path|
+            "[ -e #{Linux.q(path)} ] && grep -Eqv #{Linux.q(settings)} #{Linux.q(path)} && " \
+              "no #{Linux.q("the Bundler config file #{path} showed the check more than its settings")}"
+          end + ["grep -qxF #{Linux.q(KEPT_SETTING)} #{Linux.q(planted)} || " \
+            "no #{Linux.q("the Bundler config file #{planted} lost its settings, which bundle exec needs")}"]
         end
 
         # Starts twice as many processes as the probe's limit allows, in a

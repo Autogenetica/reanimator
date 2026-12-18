@@ -49,7 +49,7 @@ module Reanimator
         return result(gate, :skipped, detail: "Not run in #{member.full_name}: #{boundary.refusal}.") if boundary.refused?
 
         outcome = Isolation.copy(member.path) do |workspace|
-          boundary.run(check, workspace: workspace, timeout: timeout)
+          boundary.run(check, workspace: workspace, origin: member.path, timeout: timeout)
         end
 
         if outcome.success?

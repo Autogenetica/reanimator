@@ -141,6 +141,8 @@ Execution is held to the security posture, and the `Mode:` line says how:
     write lands;
   - `$HOME` is hidden, with the Ruby, gem and Bundler directories under it
     kept read-only and credential files in them masked;
+  - every Bundler config file it can reach keeps its settings (`path`,
+    `without`, ...) and none of its source credentials;
   - `/tmp` is private;
   - it gets no terminal and no capabilities, and no process outlives it.
 

@@ -157,6 +157,8 @@ both) around a setup script that, as root of that namespace:
   the scratch tmpfs;
 - masks `/run/user/<uid>` (read-only) and the common system sockets;
 - moves the workspace back read-write and the toolchain read-only;
+- replaces each Bundler config file it can locate with a read-only copy
+  holding only its settings;
 - masks known credential files and each declared secret;
 - then `exec`s `prlimit --nproc` and an inner `unshare --user --mount
   --map-user=<uid> --map-group=<gid>` that runs the check.
@@ -202,9 +204,10 @@ failure.
 4. **More is masked than `$HOME`.**
    - Known credential files are masked again after the toolchain is bound
      back: `~/.gem/credentials`, `~/.local/share/gem/credentials`,
-     `~/.config/gem/credentials`, `~/.bundle/config`, `~/.netrc` and
-     `$GEM_HOME/credentials`. Review found `BUNDLE_PATH=~/.bundle` exposing
-     `~/.bundle/config` and `GEM_HOME=~/.gem` exposing `~/.gem/credentials`.
+     `~/.config/gem/credentials`, `~/.netrc` and `$GEM_HOME/credentials`.
+     Review found `BUNDLE_PATH=~/.bundle` exposing `~/.bundle/config` and
+     `GEM_HOME=~/.gem` exposing `~/.gem/credentials`. Bundler's config files
+     are filtered rather than masked (21 below).
    - The runtime directory is masked, and so are the common sockets of
      Docker, containerd, Podman, the D-Bus system bus, systemd and snapd. A
      socket on a read-only mount still accepts connections, and Docker's
@@ -352,6 +355,60 @@ failure.
     a misleading message ("prlimit is not installed" for `/dev/null`).
 20. **A timed-out check keeps what it printed.** Output is read as it
     arrives rather than in 16 KiB blocks.
+
+21. **No Bundler config file a check can reach holds credentials.** A
+    later review found the token from `bundle config set --local github.com
+    x:TOKEN` readable under `strict` in the official `ruby` image, while the
+    `Mode:` line said credential files were hidden. That image sets
+    `BUNDLE_APP_CONFIG=/usr/local/bundle`, so the "local" config lands
+    outside `$HOME`, on the read-only system mount, where no mask reached;
+    without `BUNDLE_APP_CONFIG` it lands in the checkout's own
+    `.bundle/config`, which the disposable copy took along. The same file
+    holds `path` (`bin/ci` and the stewardship job set `path /bundle`
+    there), so masking it whole would break `bundle exec`, and a file bound
+    over with `/dev/null` (as other masks are) cannot even be opened, which
+    stops Bundler with a permission error.
+    - **Settings kept, credentials dropped, by an allowlist.** Bundler reads
+      a credential from any key named after a host or source URL
+      (`BUNDLE_GITHUB__COM`, `BUNDLE_HTTPS://...`), and the same files keep
+      mirror URLs and client certificates, so no list of credential names
+      could be complete. `BundlerConfig` keeps only named settings that
+      choose where gems are, which load and how Bundler behaves (`path`,
+      `without`, `frozen`, `jobs`, ...), one `KEY: "value"` per line as
+      Bundler writes them, and drops every other line, as `CheckEnvironment`
+      passes only named variables. A setting Bundler adds later is dropped
+      until it is listed: a check that then fails for want of it is an
+      honest failure, never a leak.
+    - **Which files.** Located from Reanimator's own environment, never the
+      check's (10 above): `$BUNDLE_APP_CONFIG/config`, the user's file
+      (`~/.bundle/config` under every home, or where `BUNDLE_USER_CONFIG`,
+      `BUNDLE_CONFIG` or `BUNDLE_USER_HOME` put it), and each
+      `.bundle/config` in the checkout the workspace was copied from, which
+      `ExecutionBoundary#run` is now told (`origin:`). Each one the check can
+      see is covered, after the masks above, by a read-only bind of its
+      filtered copy, written into the staging area; one Reanimator cannot
+      read is masked whole, since what to keep cannot be told. A config
+      file nothing in that environment names (a copy left in
+      `/usr/local/bundle` with `BUNDLE_APP_CONFIG` unset) is not found, and
+      is no different from any other file holding a token: declare it in
+      `security.secrets.paths`.
+    - **The copy's own** `.bundle/config` files, at the top and beside any
+      nested Gemfile, are rewritten without the dropped lines as the copy is
+      made (`Isolation.copy`), for every check, confined or not, and the run
+      logs which files, never what was in them. The copy stays writable, so
+      a check may still `bundle config set --local` there.
+    - **Rejected: masking and passing settings as variables.** Moving `path`
+      and the rest into allowlisted `BUNDLE_*` variables would change their
+      precedence (a variable beats every file) and need the environment
+      allowlist to take values from files; the filtered copy keeps
+      Bundler's own reading of its files unchanged.
+    - The probe plants a config file holding a credential beside `path` in
+      a checkout inside its workspace, and proves the check sees the setting
+      and not the credential, and that every Bundler config file it can see
+      on the host holds only kept settings. Proven in the official
+      `ruby:3.4` image as an unprivileged user with `bin/ci`'s flags: the
+      token is unreadable, and `bundle exec rspec` passes in the confined
+      check.
 
 ### Not built in this slice
 

@@ -152,9 +152,46 @@ RSpec.describe Reanimator::Confinement do
         expect(plan[:hidden]).to include(File.join(File.realpath(home), ".gem/credentials"))
         real = File.realpath(home)
         expect(described_class.credential_files(env)).to include(
-          File.join(real, ".gem/credentials"), File.join(real, ".local/share/gem/credentials"),
-          File.join(real, ".bundle/config"), File.join(real, ".netrc")
+          File.join(real, ".gem/credentials"), File.join(real, ".local/share/gem/credentials"), File.join(real, ".netrc")
         )
+      end
+
+      # Review of the confinement follow-ups: the official ruby image sets
+      # BUNDLE_APP_CONFIG=/usr/local/bundle, so `bundle config set --local
+      # github.com x:token` lands outside home, where no mask reached it. The
+      # same file holds `path`, which `bundle exec` needs, so it is replaced
+      # by a copy with only the settings, never hidden whole.
+      it "replaces every Bundler config file it can locate with one that holds no credentials" do
+        app_config = make_repo(files: {"config" => %(BUNDLE_PATH: "/bundle"\nBUNDLE_GITHUB__COM: "x:APPTOKEN"\n)})
+        user_config = make_repo(files: {"config" => %(BUNDLE_X__COM: "x:USERTOKEN"\n)})
+        origin = make_repo(files: {".bundle/config" => %(BUNDLE_WITHOUT: "docs"\nBUNDLE_Y__COM: "x:ORIGINTOKEN"\n),
+                                   "engines/a/.bundle/config" => %(BUNDLE_Z__COM: "x:NESTEDTOKEN"\n)})
+        FileUtils.mkdir_p(File.join(home, ".bundle"))
+        File.write(File.join(home, ".bundle/config"), %(BUNDLE_JOBS: "4"\nBUNDLE_H__COM: "x:HOMETOKEN"\n))
+        host = env.merge("BUNDLE_APP_CONFIG" => app_config, "BUNDLE_USER_CONFIG" => File.join(user_config, "config"))
+        plan = described_class.layout(workspace: workspace, host: host, secrets: Reanimator::Secrets.none, keep: [], origin: origin)
+        script = described_class.script(plan, Reanimator::ResourceLimits.default)
+
+        expect(plan[:filtered].to_h).to eq(
+          File.join(File.realpath(app_config), "config") => %(BUNDLE_PATH: "/bundle"\n),
+          File.join(File.realpath(user_config), "config") => "",
+          File.join(File.realpath(home), ".bundle/config") => %(BUNDLE_JOBS: "4"\n),
+          File.join(File.realpath(origin), ".bundle/config") => %(BUNDLE_WITHOUT: "docs"\n),
+          File.join(File.realpath(origin), "engines/a/.bundle/config") => ""
+        )
+        expect(script).to include("filter_into 0 #{Shellwords.escape(File.join(File.realpath(app_config), "config"))} ")
+        expect(script).not_to match(/TOKEN/)
+      end
+
+      it "hides whole a Bundler config file it cannot read, since it cannot tell what to keep" do
+        app_config = make_repo(files: {"config" => %(BUNDLE_GITHUB__COM: "x:APPTOKEN"\n)})
+        allow(File).to receive(:read).and_call_original
+        allow(File).to receive(:read).with(File.join(File.realpath(app_config), "config"), any_args).and_raise(Errno::EACCES)
+        plan = described_class.layout(workspace: workspace, host: env.merge("BUNDLE_APP_CONFIG" => app_config),
+          secrets: Reanimator::Secrets.none, keep: [])
+
+        expect(plan[:filtered].to_h).not_to include(File.join(File.realpath(app_config), "config"))
+        expect(plan[:hidden]).to include(File.join(File.realpath(app_config), "config"))
       end
 
       # Review of #33, round 2: the layout read $HOME from the check's
@@ -350,6 +387,18 @@ RSpec.describe Reanimator::Confinement do
 
       expect(failure_of(unmasked)).to match(/\Athe home directory \S+ was not masked\z/)
     end
+
+    it "refuses when a Bundler config file shows the check its credentials" do
+      unfiltered = broken { |script| script.sub("filter_into() {", "filter_into() { return 0;") }
+
+      expect(failure_of(unfiltered)).to match(%r{\Athe Bundler config file \S+/origin/\.bundle/config showed the check more than its settings\z})
+    end
+
+    it "refuses when a Bundler config file loses the settings bundle exec needs" do
+      emptied = broken { |script| script.gsub(/^(filter_into \d+ \S+) .*$/, '\1') }
+
+      expect(failure_of(emptied)).to match(%r{\Athe Bundler config file \S+/origin/\.bundle/config lost its settings})
+    end
   end
 
   it "refuses confinement where the kernel cannot be asked to end a check with Reanimator" do
@@ -448,6 +497,23 @@ RSpec.describe Reanimator::Confinement do
       expect(result.output).not_to include("SECRET")
     ensure
       FileUtils.rm_rf(root) if root
+    end
+
+    # Inside the workspace, which is bound back, so the private /tmp the
+    # fixtures live under cannot be what hides them.
+    it "shows the check each Bundler config file with its settings and without its credentials" do
+      File.write(File.join(workspace, "config"), %(---\nBUNDLE_PATH: "/bundle"\nBUNDLE_GITHUB__COM: "x:APPTOKEN"\n))
+      FileUtils.mkdir_p(File.join(workspace, "origin/.bundle"))
+      File.write(File.join(workspace, "origin/.bundle/config"), %(BUNDLE_WITHOUT: "docs"\nBUNDLE_Y__COM: "x:ORIGINTOKEN"\n))
+      env = Reanimator::CheckEnvironment.base.merge("BUNDLE_APP_CONFIG" => workspace)
+      prefix = Reanimator::Confinement::Linux.prefix(workspace: workspace, host: env, secrets: Reanimator::Secrets.none,
+        limits: Reanimator::ResourceLimits.default, net: false, origin: File.join(workspace, "origin"))
+      result = Reanimator::BoundedCommand.run("cat config origin/.bundle/config; echo end", chdir: workspace, timeout: 20,
+        env: Reanimator::CheckEnvironment.for(env), prefix: prefix)
+
+      expect(result.output).to include(%(BUNDLE_PATH: "/bundle"), %(BUNDLE_WITHOUT: "docs"), "end")
+      expect(result.output).not_to include("TOKEN")
+      expect(File.read(File.join(workspace, "config"))).to include("APPTOKEN") # the host's file is untouched
     end
 
     it "stops a check whose declared secret holds its workspace, rather than running it with the secret visible" do

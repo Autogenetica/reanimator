@@ -22,6 +22,9 @@ module Reanimator
     # - the Ruby, gem and Bundler directories under $HOME bound back
     #   read-only so `bundle exec` works, with known credential files in
     #   them masked again;
+    # - every Bundler config file Reanimator can locate - $BUNDLE_APP_CONFIG,
+    #   the user's, and each in the checkout the workspace was copied from -
+    #   replaced by a read-only copy with only its settings ({BundlerConfig});
     # - the user's runtime directory and the common system sockets (Docker,
     #   containerd, D-Bus, ...) masked, since a socket on a read-only mount
     #   still accepts connections;
@@ -51,10 +54,11 @@ module Reanimator
       SCRATCH = "#{STAGE}/scratch"
 
       # Credential files a check never needs, under a home whose toolchain
-      # directories are bound back: Rubygems' API keys, Bundler's user
-      # config (where `bundle config` keeps source credentials) and netrc.
+      # directories are bound back: Rubygems' API keys and netrc. Bundler's
+      # config files hold settings a check does need beside source
+      # credentials, so they are filtered instead ({bundler_configs}).
       CREDENTIAL_FILES = %w[
-        .gem/credentials .local/share/gem/credentials .config/gem/credentials .bundle/config .netrc
+        .gem/credentials .local/share/gem/credentials .config/gem/credentials .netrc
       ].freeze
 
       # Sockets that would hand a check more than its own process: a
@@ -94,6 +98,14 @@ module Reanimator
           done
           mount --options-source disable -o "remount,bind,$f" "$1" 2>/dev/null || fail "could not make $1 read-only"
         }
+        filter_into() {
+          n=$1 f=$2; shift 2
+          [ -e "$f" ] || return 0
+          { : > #{STAGE}/bundler-config-$n && { [ $# -eq 0 ] || printf '%s\\n' "$@" > #{STAGE}/bundler-config-$n; } &&
+            mount --bind #{STAGE}/bundler-config-$n "$f" &&
+            mount --options-source disable -o remount,bind,ro,nosuid,nodev,noexec "$f"; } ||
+            fail "could not leave the credentials out of $f"
+        }
         ro_at() {
           o=
           while read -r _ _ _ _ m p _; do [ "$(printf '%b' "$m")" = "$1" ] && o=$p; done < /proc/self/mountinfo
@@ -122,13 +134,16 @@ module Reanimator
       #   {Confinement.started_line}
       # @param keep [Array<String>, nil] directories under HOME to keep
       #   readable; by default the Ruby toolchain's
-      def prefix(workspace:, secrets:, limits:, net:, host: CheckEnvironment.base, nonce: SecureRandom.hex(16), keep: nil)
-        layout = layout(workspace: workspace, host: host, secrets: secrets, keep: keep || toolchain(host))
+      # @param origin [String, nil] the checkout the workspace was copied
+      #   from, whose Bundler config files are filtered too
+      def prefix(workspace:, secrets:, limits:, net:, host: CheckEnvironment.base, nonce: SecureRandom.hex(16), keep: nil,
+        origin: nil)
+        layout = layout(workspace: workspace, host: host, secrets: secrets, keep: keep || toolchain(host), origin: origin)
         [*UNSHARE, *(net ? ["--net"] : []), "sh", "-c", script(layout, limits, nonce: nonce), "reanimator-confine"]
       end
 
       # Where each mount goes, as real paths (mount follows links).
-      def layout(workspace:, host:, secrets:, keep:)
+      def layout(workspace:, host:, secrets:, keep:, origin: nil)
         workspace = File.realpath(workspace)
         homes = homes(host)
         declared = secrets.expanded_paths(host["HOME"] || homes.first).filter_map { |path| real(path) }
@@ -137,6 +152,8 @@ module Reanimator
         keep = keep.filter_map { |path| real(path) }
           .select { |path| homes.any? { |home| inside?(path, home) && path != home } }
           .reject { |path| hidden.any? { |secret| inside?(path, secret) } }
+        filtered, unreadable = bundler_configs(host, homes, origin).map { |path| [path, settings_of(path)] }
+          .partition { |_, text| text }
         {
           workspace: workspace,
           covering: covering,
@@ -145,7 +162,9 @@ module Reanimator
           homes: homes,
           keep: outermost(keep),
           sealed: [runtime_dir].compact,
-          hidden: (hidden + credential_files(host, homes).filter_map { |path| real(path) } + sockets).uniq
+          filtered: filtered,
+          hidden: (hidden + credential_files(host, homes).filter_map { |path| real(path) } + unreadable.map(&:first) +
+            sockets).uniq
         }
       end
 
@@ -180,6 +199,7 @@ module Reanimator
           *layout[:homes].map { |home| scratch(home, "home") },
           *held.each_with_index.drop(1).map { |path, index| move(index, path) },
           move(0, layout[:workspace]),
+          *layout.fetch(:filtered, []).each_with_index.map { |(path, text), index| filter_into(index, path, text) },
           *layout[:hidden].map { |path| hide(path) },
           "command -v prlimit >/dev/null || fail 'prlimit is not installed'",
           *own_devices,
@@ -289,6 +309,12 @@ module Reanimator
           "mount --options-source disable -o remount,bind,ro,nosuid,nodev,noexec #{q path}; } || fail #{q("could not hide #{path}")}; fi"
       end
 
+      # Covers a Bundler config file, where the check can see it, with a
+      # read-only copy holding only the given settings, one argument a line.
+      def filter_into(index, path, text)
+        ["filter_into #{index} #{q path}", *text.lines.map { |line| q(line.chomp) }].join(" ")
+      end
+
       # Directories a Ruby check needs that may live under $HOME, and only
       # these: the running Ruby's prefix, its gem directories (Gem.path,
       # GEM_HOME, GEM_PATH), BUNDLE_PATH, RBENV_ROOT and RUBY_ROOT, and the
@@ -332,6 +358,33 @@ module Reanimator
         gem_home = env["GEM_HOME"].to_s
         listed << File.join(gem_home, "credentials") unless gem_home.empty?
         listed.uniq
+      end
+
+      # Every Bundler config file Reanimator can locate from its own
+      # environment: $BUNDLE_APP_CONFIG/config (the official ruby image sets
+      # BUNDLE_APP_CONFIG=/usr/local/bundle, so `bundle config set --local`
+      # writes there), the user's file under each home or where
+      # BUNDLE_USER_CONFIG, BUNDLE_CONFIG or BUNDLE_USER_HOME put it, and each
+      # `.bundle/config` in the checkout the workspace was copied from. The
+      # copy's own were filtered as it was made ({Isolation.copy}).
+      def bundler_configs(env, homes = homes(env), origin = nil)
+        listed = []
+        listed << File.join(env["BUNDLE_APP_CONFIG"], "config") if env["BUNDLE_APP_CONFIG"].to_s.start_with?("/")
+        listed.concat(%w[BUNDLE_USER_CONFIG BUNDLE_CONFIG].map { |name| env[name].to_s })
+        listed << File.join(env["BUNDLE_USER_HOME"], "config") unless env["BUNDLE_USER_HOME"].to_s.empty?
+        listed.concat(homes.map { |home| File.join(home, ".bundle/config") })
+        listed.concat(BundlerConfig.under(origin)) if origin && File.directory?(origin)
+        listed.filter_map { |path| real(path) }.uniq
+      end
+
+      # A Bundler config file's settings without its credentials, or nil when
+      # Reanimator cannot read it to tell them apart, and it is hidden whole.
+      def settings_of(path)
+        return unless File.file?(path)
+
+        BundlerConfig.filter(File.read(path)).text
+      rescue SystemCallError, IOError
+        nil
       end
 
       def real(path)

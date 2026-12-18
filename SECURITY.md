@@ -60,8 +60,18 @@ disclosure timeline.
     tmpfs. Only the Ruby, gem and Bundler directories under `$HOME` are
     bound back, read-only, and known credential files in them are masked
     again (`~/.gem/credentials`, `~/.local/share/gem/credentials`,
-    `~/.config/gem/credentials`, `~/.bundle/config`, `~/.netrc`,
-    `$GEM_HOME/credentials`).
+    `~/.config/gem/credentials`, `~/.netrc`, `$GEM_HOME/credentials`).
+  - Bundler config files keep their settings and lose their credentials.
+    Each one Reanimator can locate from its own environment
+    (`$BUNDLE_APP_CONFIG/config`, `~/.bundle/config` or wherever
+    `BUNDLE_USER_CONFIG`, `BUNDLE_CONFIG` or `BUNDLE_USER_HOME` put it, and
+    each `.bundle/config` in the original checkout) is covered by a
+    read-only copy holding only named settings such as `path`, `without`
+    and `frozen`. Source credentials (`BUNDLE_GITHUB__COM` and the like),
+    mirrors and every unlisted key are left out. One Reanimator cannot read
+    is hidden whole. The disposable copy's own `.bundle/config` files are
+    rewritten the same way when it is made, for every check, confined or
+    not.
   - The home and credential masks follow the environment Reanimator runs
     with, so a contract that drops `HOME` from the check's environment does
     not switch them off. The account's home from the password database is

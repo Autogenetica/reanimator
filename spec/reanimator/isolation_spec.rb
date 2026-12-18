@@ -66,6 +66,23 @@ RSpec.describe Reanimator::Isolation do
     expect(Reanimator.logger).to have_received(:warn).with(%r{worktrees/feature/\.git})
   end
 
+  # Without BUNDLE_APP_CONFIG, `bundle config set --local github.com
+  # user:token` writes the checkout's own .bundle/config, untracked, and the
+  # copy took it along for the check to read.
+  it "leaves Bundler source credentials out of every .bundle/config it copies, and keeps the settings" do
+    allow(Reanimator.logger).to receive(:warn)
+    config = %(---\nBUNDLE_PATH: "vendor/bundle"\nBUNDLE_GITHUB__COM: "x:APPTOKEN"\n)
+    root = make_repo(files: {".bundle/config" => config, "engines/admin/.bundle/config" => config, "a" => "x"})
+
+    described_class.copy(root) do |copy|
+      [".bundle/config", "engines/admin/.bundle/config"].each do |path|
+        expect(File.read(File.join(copy, path))).to eq(%(---\nBUNDLE_PATH: "vendor/bundle"\n))
+      end
+    end
+    expect(File.read(File.join(root, ".bundle/config"))).to eq(config)
+    expect(Reanimator.logger).to have_received(:warn).with(%r{\A(?!.*APPTOKEN).*engines/admin/\.bundle/config}m)
+  end
+
   it "leaves no copy behind when interrupted" do
     allow(FileUtils).to receive(:cp_r).and_raise(Interrupt)
     before = Dir.glob(File.join(Dir.tmpdir, "reanimator-iso*"))

@@ -16,7 +16,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   only its own processes; and nothing it started still running once it ends.
   The command runs as your own uid in a second namespace with no
   capabilities, so it cannot unmount what hides your files. Known credential
-  files (`~/.gem/credentials`, `~/.bundle/config`, `~/.netrc`, ...) stay
+  files (`~/.gem/credentials`, `~/.netrc`, ...) stay
   masked even inside kept toolchain directories, and so do the common system
   sockets (Docker, containerd, D-Bus). The account's home is masked even
   when `HOME` is unset or wrong. Only the Ruby toolchain is bound back under
@@ -56,6 +56,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unconfined check could read a dropped variable from Reanimator's own
   environment. Drift reports a secret no longer hidden, or a raised limit, as
   a policy change.
+- **No Bundler config file a confined check can reach holds credentials.**
+  In the official `ruby` image `bundle config set --local` writes to
+  `/usr/local/bundle/config`, outside `$HOME`, and a source token stored
+  there was readable under `strict`. Every Bundler config file Reanimator
+  can locate, the original checkout's included, is now covered by a
+  read-only copy with only its settings, so `bundle exec` still finds
+  `path`; the disposable copy's own `.bundle/config` is rewritten the same
+  way. The probe proves it.
 
 ### Changed
 
