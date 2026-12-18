@@ -67,17 +67,23 @@ and run `script/review/linux` and `script/review/mutate` from a checkout of
 main, with `--src` pointing at the tree under review: both take the
 trusted copy and the gem seed from that checkout's origin/main, never from
 `--src`'s, which a fork chooses. The gem seeds are built only from
-origin/main, keyed by its commit, and mounted read-only.
+origin/main, keyed by its commit and the UTC day, and mounted read-only.
 
 Neither tool gives the tree under review the network. `bin/ci` installs a
-job's gems offline from the seed and runs the job with `--network none`;
-only when the seed lacks a gem the tree adds does that install take the
-network, with a warning, and then the tree's Gemfile and gemspec can reach
-this machine's services. `bin/ci`'s secret scan keeps the network, since
-TruffleHog verifies a candidate secret by trying it; it runs none of the
-tree. `script/review/linux` is offline the same way (see its header for
-`--online-setup` and `--network`). Hosted CI is not the same: its runner
-has the network throughout, but no maintainer's services behind it.
+job's gems offline from the seed and runs the job with `--network none`.
+If that install fails, for any reason, the job fails and says why (naming
+a gem the seed lacks); it is never retried with the network. Only
+`bin/ci --online-install` lets the install step fetch gems, and then the
+tree's Gemfile and gemspec can reach this machine's services while they
+install, which the run's last line says. `bin/ci`'s secret scan keeps the
+network, since TruffleHog verifies a candidate secret by trying it; it runs
+none of the tree. `script/review/linux` is offline the same way (see its
+header for `--online-setup` and `--network`).
+
+Hosted CI is not the same in two ways: its runner has the network
+throughout, but no maintainer's services behind it; and it resolves gems
+fresh on every run (Gemfile.lock is not committed), where `bin/ci` uses
+the day's seed, so a gem released since then reaches hosted CI first.
 
 ## Why this shape
 
