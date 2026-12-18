@@ -32,6 +32,20 @@ changing a single line of code*. Read-only first, and read-only by default.
   which is usually the more useful half.
 - Commit messages explain **why** in prose, not what the diff already shows.
 
+### Reviewing changes
+
+Every pull request gets fresh adversarial reviewers, one round at a time,
+until one returns MERGE; see `.architecture/review/README.md` for the
+process, `lenses.md` for briefs, and the catalogues of attack classes.
+Write the threat model into the brief first, never show a reviewer an
+earlier round's answers, and turn each confirmed finding into a catalogue
+class. `script/review/linux` and `script/review/mutate` are the harnesses.
+These tools and `bin/ci` are trusted only as origin/main's copies, since a
+pull request can edit its own: they run main's copy when theirs differs,
+`--self` is for developing them, and for an untrusted change start main's
+copy yourself, from a directory outside the checkout (the README's "Trust
+the tools only from main").
+
 ## Commands
 
 ```bash
