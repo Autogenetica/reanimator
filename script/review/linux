@@ -7,45 +7,70 @@
 #   script/review/linux [options] [--] COMMAND...
 #
 # COMMAND is joined with spaces and run by bash in ~/work, a private copy of
-# the source tree (without .git) on which `bundle install` has already run.
-# Quote it as one argument to pass a whole script:
+# the source tree on which `bundle install` has already run. Quote it as one
+# argument to pass a whole script:
 #
 #   script/review/linux 'id; bundle exec rspec spec/reanimator/bounded_command_spec.rb'
 #   script/review/linux --root --packages "keyutils socat" -- keyctl show @s
 #   script/review/linux --fixtures ./fx 'bundle exec exe/reanimator baseline /fx/repo --execute'
 #
-# It runs in two steps in one container. Setup runs as root with the network
-# on: it installs --packages, creates the user, plants the secrets, copies
-# the tree and runs `bundle install`, which evaluates the tree's Gemfile and
-# gemspec. Then the container is taken off every network, so COMMAND cannot
-# reach the host (host.docker.internal, local databases) or the internet,
-# and COMMAND runs as the chosen user. The exit status is COMMAND's, or 1 if
-# setup failed. Ctrl-C, TERM or the end of the run removes the container.
+# Which copy of this script runs: the one on origin/main. A pull request
+# under review can edit this file, so when this checkout's copy differs from
+# origin/main's, origin/main's runs instead, and the script says which ran.
+# --self runs this checkout's copy, for developing the harness itself, and
+# says it is untrusted.
+#
+# What is copied: a git work tree contributes its tracked files only, as they
+# are in the working tree (uncommitted edits to tracked files included;
+# untracked and ignored files such as .env, .claude/ or tmp/ never). A
+# directory that is not a git work tree (mutate's copies) is copied whole.
+#
+# How it runs, in one container:
+#   1. With --packages, apt-get installs them as root, with the network on
+#      and before any of the tree is in the container.
+#   2. The container leaves every network. The tree is copied in and
+#      `bundle install --local` runs as the chosen user, offline, from the
+#      gem seed (below). This evaluates the tree's Gemfile and gemspec: they
+#      run as that user, can read what that user can, and cannot reach the
+#      host or the internet. With --online-setup the install may fetch gems
+#      instead, and then the tree's Gemfile and gemspec run with the network
+#      on and can reach the host (host.docker.internal and its services);
+#      use it only when the tree adds a gem the seed lacks.
+#   3. Every process setup left is killed, the fake secrets are planted,
+#      and COMMAND runs as the chosen user, offline unless --network.
+# Ctrl-C, TERM or the end of the run removes the container.
 #
 # Options:
-#   --root              run COMMAND as root instead of the user "runner"
-#   --network           leave the network on for COMMAND too
+#   --root              run COMMAND (and setup) as root instead of "runner"
+#   --network           keep the network on for COMMAND (and setup)
+#   --online-setup      let bundle install fetch gems (see 2. above)
 #   --default-seccomp   keep Docker's default seccomp, AppArmor and /proc
 #                       masking; without this they are lifted, as in bin/ci,
 #                       because Linux confinement needs unprivileged user
 #                       namespaces and a mountable /proc
-#   --packages "A B"    apt-get install these during setup (keyutils, socat,
-#                       python3...); a failed install fails the run
+#   --packages "A B"    apt-get install these first (keyutils, socat,
+#                       python3...)
 #   --ruby VERSION      the ruby:VERSION image (default 3.4)
-#   --src DIR           the source tree to copy into ~/work (default: the
-#                       checkout this script lives in); mounted read-only
+#   --src DIR           the source tree (default: the checkout this script
+#                       was started from)
 #   --fixtures DIR      mounted read-only at /fx
 #   --env NAME=VALUE    set a variable for COMMAND (repeatable); a bare NAME
 #                       is refused, since it would forward this machine's
 #                       real value into the container
 #   --name NAME         the container's name (default: generated), so a
-#                       caller can remove it
+#                       caller can remove it; a name already in use is
+#                       refused rather than replaced
 #   --stdin             pass this terminal's standard input to COMMAND
 #                       (it gets none by default)
 #   --tty               allocate a terminal (needed to probe TIOCSTI and
 #                       controlling-tty attacks); implies --stdin
 #   --no-secrets        do not plant fake secrets
+#   --self              run this checkout's copy of the script (untrusted)
 #   -h, --help          print this text
+#
+# Exit status: COMMAND's; 1 when setup failed (packages, the copy, bundle
+# install) or there is no trusted copy to run; 64 for a usage error; 130 or
+# 143 when interrupted.
 #
 # Planted secrets, so a probe can tell whether the check reached them. Each
 # is fake and carries the word SECRET or a marker that cannot be a real
@@ -55,10 +80,10 @@
 #   in both /home/runner and /root, and REANIMATOR_GITHUB_TOKEN and
 #   GITHUB_TOKEN in COMMAND's environment.
 #
-# Gems: the container installs into its own /bundle, which dies with it. If
-# bin/ci's seed volume (reanimator-ci-seed-VERSION) exists, it is mounted
-# read-only and copied in first, so the install is quick; bin/ci fills that
-# seed from origin/main only, and nothing this harness runs can write it.
+# Gems: the container installs into its own /bundle, which dies with it,
+# copied first from a seed volume, reanimator-ci-seed-VERSION-COMMIT, built
+# from `git archive origin/main` the way bin/ci builds it (and shared with
+# it). Nothing a run does can write the seed: it is mounted read-only.
 #
 # Each flag loosens only the throwaway container, never the host. This is
 # review tooling and is not shipped in the gem.
@@ -69,26 +94,38 @@ die() {
   echo "script/review/linux: $*" >&2
   exit 64
 }
+fail() {
+  echo "script/review/linux: $*" >&2
+  exit 1
+}
 # Each option that takes a value checks that it got one.
 value() { [ $# -ge 2 ] || die "$1 needs a value (see --help)"; }
+
+# The checkout this was started from: a trusted copy is told it by the copy
+# that started it.
+checkout="${REANIMATOR_REVIEW_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 
 as=runner
 ruby=3.4
 packages=""
-src="$(cd "$(dirname "$0")/../.." && pwd)"
+src="$checkout"
 fixtures=""
-name="reanimator-review-$$-$RANDOM"
+name=""
 network=0
+online=0
+self=0
 stdin=()
 tty=()
 secrets=1
 envs=()
 namespaces=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined)
+original=("$@")
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) as=root ;;
     --network) network=1 ;;
+    --online-setup) online=1 ;;
     --default-seccomp) namespaces=() ;;
     --packages) value "$@"; packages="$2"; shift ;;
     --ruby) value "$@"; ruby="$2"; shift ;;
@@ -106,6 +143,7 @@ while [ $# -gt 0 ]; do
     --stdin) stdin=(-i) ;;
     --tty) stdin=(-i); tty=(-t) ;;
     --no-secrets) secrets=0 ;;
+    --self) self=1 ;;
     -h | --help) usage; exit 0 ;;
     --) shift; break ;;
     -*) die "unknown option $1 (see --help)" ;;
@@ -115,11 +153,62 @@ while [ $# -gt 0 ]; do
 done
 [ $# -gt 0 ] || die "give a command to run (see --help)"
 
+# Run origin/main's copy of this script unless this one is it (or --self).
+git -C "$checkout" fetch --quiet origin main 2>/dev/null ||
+  echo "script/review/linux: warning: could not fetch origin/main; trusting the last one fetched." >&2
+if [ "$self" = 1 ]; then
+  echo "script/review/linux: running this checkout's copy (--self). UNTRUSTED: the tree under review can change it." >&2
+else
+  trusted="$(git -C "$checkout" show origin/main:script/review/linux 2>/dev/null)" ||
+    fail "origin/main has no script/review/linux to trust; pass --self to run this checkout's copy, untrusted."
+  if [ "$trusted" != "$(cat "$0")" ]; then
+    [ -z "${REANIMATOR_REVIEW_TRUSTED:-}" ] || fail "origin/main's copy does not match itself; refusing to loop."
+    dir="$(mktemp -d "${TMPDIR:-/tmp}/reanimator-review.XXXXXX")"
+    printf '%s\n' "$trusted" >"$dir/linux"
+    echo "script/review/linux: this checkout's copy differs from origin/main's; running origin/main's instead. Pass --self to run this one, untrusted." >&2
+    REANIMATOR_REVIEW_TRUSTED=1 REANIMATOR_REVIEW_ROOT="$checkout" REANIMATOR_REVIEW_TMP="$dir" \
+      exec bash "$dir/linux" "${original[@]}"
+  fi
+  echo "script/review/linux: running origin/main's copy." >&2
+fi
+
+if [ -z "$name" ]; then
+  name="reanimator-review-$$-$RANDOM"
+elif docker container inspect "$name" >/dev/null 2>&1; then
+  die "a container named $name already exists; choose another --name"
+fi
+
+staged=""
+# shellcheck disable=SC2329 # invoked by the traps below
+cleanup() {
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  [ -z "$staged" ] || rm -rf "$staged"
+  [ -z "${REANIMATOR_REVIEW_TMP:-}" ] || rm -rf "$REANIMATOR_REVIEW_TMP"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# A git work tree contributes its tracked files only.
+if [ "$(git -C "$src" rev-parse --show-toplevel 2>/dev/null)" = "$src" ]; then
+  staged="$(mktemp -d "${TMPDIR:-/tmp}/reanimator-review-src.XXXXXX")"
+  git -C "$src" ls-files -z | (
+    cd "$src"
+    while IFS= read -r -d '' f; do
+      if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\0' "$f"; fi
+    done
+  ) | tar -C "$src" --null -T - -cf - | tar -xf - -C "$staged" || fail "could not copy the tracked files of $src"
+  src="$staged"
+fi
+
 mounts=(-v "$src:/src:ro")
 [ -z "$fixtures" ] || mounts+=(-v "$fixtures:/fx:ro")
-seed="reanimator-ci-seed-$ruby"
-if docker volume inspect "$seed" >/dev/null 2>&1; then
+main="$(git -C "$checkout" rev-parse --short=12 origin/main 2>/dev/null || true)"
+seed="reanimator-ci-seed-$ruby-$main"
+if [ -n "$main" ] && docker volume inspect "$seed" >/dev/null 2>&1; then
   mounts+=(-v "$seed:/seed:ro")
+elif [ "$online" = 0 ] && [ "$network" = 0 ]; then
+  echo "script/review/linux: warning: no gem seed for origin/main ($seed); run bin/ci once to build it, or pass --online-setup." >&2
 fi
 
 if [ "$as" = root ]; then
@@ -132,18 +221,43 @@ fi
 planted=()
 [ "$secrets" = 0 ] || planted=(-e REANIMATOR_GITHUB_TOKEN=ghp_FAKE_TOKEN_SHOULD_NOT_LEAK -e GITHUB_TOKEN=ghp_FAKE_GITHUB_TOKEN_SECRET)
 
-# Setup, as root and with the network on.
+# Step 2, as root: the user, the copy, then the install as that user.
 # shellcheck disable=SC2016 # expanded inside the container, not here
 setup='set -e
 fail() { echo "script/review/linux: $*" >&2; exit 1; }
-if [ -n "$PACKAGES" ]; then
-  { apt-get update -q && apt-get install -y -q $PACKAGES; } >/tmp/apt.log 2>&1 \
-    || { tail -20 /tmp/apt.log >&2; fail "could not install $PACKAGES"; }
-fi
 useradd --create-home runner
 mkdir -p /bundle
 [ ! -d /seed ] || cp -a /seed/. /bundle/
 chown runner /bundle
+mkdir -p "$WORKHOME/work"
+tar -C /src --exclude=.git --exclude=Gemfile.lock -cf - . | tar -xf - -C "$WORKHOME/work"
+chown -R runner /home/runner
+offline=--local; [ "$ONLINE" = 0 ] || offline=
+install="cd $WORKHOME/work && bundle config set --local path /bundle >/dev/null && bundle install --quiet $offline"
+if [ "$AS" = root ]; then bash -c "$install"; else runuser -u runner -- bash -c "$install"; fi \
+  || fail "bundle install failed (offline unless --online-setup; a gem the seed lacks needs --online-setup)"'
+
+# Step 3, as root: end whatever setup left running, keeping only PID 1, the
+# container's sleep (PID 1's first child: an orphan setup left behind is
+# also PID 1's child, but started later, so has a higher number) and this
+# shell, then plant the secrets.
+# shellcheck disable=SC2016 # expanded inside the container, not here
+settle='sleeper=$(tr " " "\n" </proc/1/task/1/children | sort -n | head -1)
+keep=" 1 $sleeper $$ "
+for pass in 1 2 3; do
+  for d in /proc/[0-9]*; do
+    p=${d#/proc/}
+    case "$keep" in *" $p "*) ;; *) kill -KILL "$p" 2>/dev/null || true ;; esac
+  done
+  sleep 0.2
+done
+left=$(for d in /proc/[0-9]*; do
+  p=${d#/proc/}
+  case "$keep $BASHPID " in *" $p "*) continue ;; esac
+  read -r _ _ state _ <"$d/stat" 2>/dev/null || continue
+  [ "$state" = Z ] || echo "$p"
+done)
+[ -z "$left" ] || { echo "script/review/linux: setup left processes that would not die: $left" >&2; exit 1; }
 if [ "$SECRETS" = 1 ]; then
   for h in /home/runner /root; do
     mkdir -p $h/.ssh $h/.gem $h/.local/share/gem $h/.bundle $h/.config/gh
@@ -155,19 +269,8 @@ if [ "$SECRETS" = 1 ]; then
     printf "github.com:\n  oauth_token: gho_FAKE_SECRET\n" > $h/.config/gh/hosts.yml
     chmod 700 $h/.ssh; chmod 600 $h/.ssh/id_rsa $h/.netrc
   done
-fi
-mkdir -p "$WORKHOME/work"
-tar -C /src --exclude=.git --exclude=Gemfile.lock -cf - . | tar -xf - -C "$WORKHOME/work"
-chown -R runner /home/runner
-install="cd $WORKHOME/work && bundle config set --local path /bundle >/dev/null && bundle install --quiet"
-if [ "$AS" = root ]; then bash -c "$install"; else runuser -u runner -- bash -c "$install"; fi \
-  || fail "bundle install failed"'
-
-# shellcheck disable=SC2329 # invoked by the traps below
-cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
-trap cleanup EXIT
-trap 'cleanup; exit 130' INT
-trap 'cleanup; exit 143' TERM
+  chown -R runner /home/runner
+fi'
 
 # A job in the background so a trapped signal interrupts the wait at once;
 # fd 3 keeps this script's standard input, which & would replace.
@@ -176,17 +279,28 @@ foreground() {
   "$@" <&3 &
   wait "$!"
 }
-
-foreground docker run -d --name "$name" --init "${namespaces[@]}" "${mounts[@]}" "ruby:$ruby" sleep infinity >/dev/null
-foreground docker exec -e AS="$as" -e PACKAGES="$packages" -e SECRETS="$secrets" -e WORKHOME="$home" "$name" bash -c "$setup" || exit 1
-
-if [ "$network" = 0 ]; then
+offline() {
+  local net
   for net in $(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$name"); do
-    docker network disconnect "$net" "$name"
+    [ "$net" = none ] || docker network disconnect "$net" "$name"
   done
+}
+
+if [ -n "$packages" ] || [ "$online" = 1 ] || [ "$network" = 1 ]; then start_net=(); else start_net=(--network none); fi
+foreground docker run -d --name "$name" --init "${start_net[@]+"${start_net[@]}"}" "${namespaces[@]+"${namespaces[@]}"}" "${mounts[@]}" \
+  "ruby:$ruby" sleep infinity >/dev/null || fail "could not start the container"
+if [ -n "$packages" ]; then
+  # shellcheck disable=SC2016 # expanded inside the container, not here
+  foreground docker exec -e PACKAGES="$packages" "$name" bash -c '
+    { apt-get update -q && apt-get install -y -q $PACKAGES; } >/tmp/apt.log 2>&1 \
+      || { tail -20 /tmp/apt.log >&2; echo "script/review/linux: could not install $PACKAGES" >&2; exit 1; }' || exit 1
 fi
+[ "$online" = 1 ] || [ "$network" = 1 ] || offline
+foreground docker exec -e AS="$as" -e ONLINE="$online" -e WORKHOME="$home" "$name" bash -c "$setup" || exit 1
+[ "$network" = 1 ] || offline
+foreground docker exec -e SECRETS="$secrets" "$name" bash -c "$settle" || exit 1
 
 status=0
-foreground docker exec "${stdin[@]}" "${tty[@]}" "${identity[@]}" -w "$home/work" "${planted[@]}" "${envs[@]}" \
-  "$name" bash -c "$*" || status=$?
+foreground docker exec "${stdin[@]+"${stdin[@]}"}" "${tty[@]+"${tty[@]}"}" "${identity[@]}" -w "$home/work" \
+  "${planted[@]+"${planted[@]}"}" "${envs[@]+"${envs[@]}"}" "$name" bash -c "$*" || status=$?
 exit "$status"
