@@ -1,0 +1,98 @@
+# frozen_string_literal: true
+
+# A Bundler config file holds settings a check needs (where the bundle is,
+# which groups load) beside source credentials it must never see
+# (`bundle config set github.com user:token` stores BUNDLE_GITHUB__COM).
+RSpec.describe Reanimator::BundlerConfig do
+  let(:written) do
+    <<~YAML
+      ---
+      BUNDLE_PATH: "/bundle"
+      BUNDLE_WITHOUT: "development:docs"
+      BUNDLE_GITHUB__COM: "x:APPTOKEN"
+      BUNDLE_HTTPS://RUBYGEMS__PKG__GITHUB__COM/ORG/: "x:PKGTOKEN"
+      BUNDLE_MIRROR__HTTPS://RUBYGEMS__ORG/: "https://mirror.example/MIRRORTOKEN/"
+      BUNDLE_SSL_CLIENT_CERT: "/home/u/client.pem"
+      BUNDLE_FROZEN: "true"
+    YAML
+  end
+
+  it "keeps the settings that choose where gems are and which load, and drops everything else" do
+    filtered = described_class.filter(written)
+
+    expect(filtered.text).to eq(%(---\nBUNDLE_PATH: "/bundle"\nBUNDLE_WITHOUT: "development:docs"\nBUNDLE_FROZEN: "true"\n))
+    expect(filtered.dropped).to eq(4)
+  end
+
+  it "keeps no setting it does not know, so a credential under a new name is dropped too" do
+    expect(described_class.filter(%(BUNDLE_SOMETHING_NEW: "secret"\nBUNDLE_PATH: "vendor"\n)).text)
+      .to eq(%(BUNDLE_PATH: "vendor"\n))
+  end
+
+  it "drops a line that is not one setting per line, rather than guess what it continues" do
+    filtered = described_class.filter(%(BUNDLE_PATH: "vendor"\n  - x:TOKEN\nBUNDLE_GITHUB__COM:\n  x:TOKEN\n))
+
+    expect(filtered.text).to eq(%(BUNDLE_PATH: "vendor"\n))
+    expect(filtered.dropped).to eq(3)
+  end
+
+  it "reads a file that is not UTF-8 without raising" do
+    expect(described_class.filter("BUNDLE_PATH: \"/b\xFFndle\"\nBUNDLE_X__COM: \"t\"\n".b).text).to start_with("BUNDLE_PATH:")
+  end
+
+  # Review of #36: dropping these broke `bundle exec` (a local git override
+  # is "not yet checked out") or changed which Gemfile and Bundler ran.
+  it "keeps every setting Bundler names, and a local git override that names a directory" do
+    dir = make_repo
+    text = %(BUNDLE_GEMFILE: "gems.rb"\nBUNDLE_VERSION: "2.6.9"\nBUNDLE_AUTO_INSTALL: "true"\nBUNDLE_PLUGINS: "false"\n) +
+      %(BUNDLE_SSL_VERIFY_MODE: "0"\nBUNDLE_DISABLE_LOCAL_BRANCH_CHECK: "true"\nBUNDLE_TRUST___POLICY: "HighSecurity"\n) +
+      %(BUNDLE_LOCAL__FOO: "#{dir}"\nBUNDLE_LOCAL__BAR: "../bar"\nBUNDLE_LOCAL__COM: "x:TOKEN"\nBUNDLE_BUILD__COM: "x:TOKEN"\n)
+
+    kept = described_class.filter(text, root: File.join(dir, "app")).text
+    FileUtils.mkdir_p(File.join(dir, "bar"))
+    with_bar = described_class.filter(text, root: File.join(dir, "app")).text
+
+    expect(kept.lines.size).to eq(8)
+    expect(kept).to include(%(BUNDLE_LOCAL__FOO: "#{dir}"), "BUNDLE_TRUST___POLICY").and(satisfy { |t| !t.include?("TOKEN") })
+    expect(with_bar).to include(%(BUNDLE_LOCAL__BAR: "../bar"))
+    expect(described_class.filter(%(BUNDLE_LOCAL__BAR: "../bar"\n)).text).to be_empty # no root to read it from
+  end
+
+  # Review of #36: a NUL byte crashed the setup's quoting, and a 200 MB file
+  # was read whole before any check ran.
+  it "refuses to read a file too large, too long or holding a NUL byte, so the caller hides it whole" do
+    dir = make_repo(files: {"nul" => "BUNDLE_PATH: \"a\0b\"\n", "big" => "x" * (described_class::MAX_BYTES + 1),
+                            "long" => "\n" * (described_class::MAX_LINES + 1), "fine" => %(BUNDLE_PATH: "/b"\n)})
+
+    expect(%w[nul big long].map { |name| described_class.read(File.join(dir, name)) }).to all(be_nil)
+    expect(described_class.read(File.join(dir, "fine")).text).to eq(%(BUNDLE_PATH: "/b"\n))
+    expect(described_class.read(File.join(dir, "missing"))).to be_nil
+  end
+
+  it "takes the password out of every URL in a cached git source's config" do
+    filtered = described_class.filter_git(%([remote "origin"]\n\turl = https://x:GITTOKEN@gems.example/foo.git\n) +  # trufflehog:ignore - fake credential fixture
+      %(\tpushurl = ssh://git@gems.example/foo.git\n[http]\n\textraheader = AUTHORIZATION: basic GITTOKEN\n))
+
+    expect(filtered.text).to eq(%([remote "origin"]\n\turl = https://gems.example/foo.git\n\tpushurl = ssh://gems.example/foo.git\n[http]\n))
+    expect(filtered.dropped).to eq(3)
+  end
+
+  # Review of #36: `**/.bundle/config` skipped hidden directories (.tools,
+  # .github, .devcontainer) and a relative BUNDLE_APP_CONFIG.
+  it "finds config files in hidden directories and under a relative BUNDLE_APP_CONFIG, never inside .git" do
+    root = make_repo(files: {".bundle/config" => "", ".tools/lint/.bundle/config" => "", "ci-bundle/config" => "",
+                             "engines/a/ci-bundle/config" => "", ".git/x/.bundle/config" => "", "lib/config" => ""})
+
+    expect(described_class.under(root, app_config: "ci-bundle").map { |path| path.delete_prefix("#{root}/") })
+      .to contain_exactly(".bundle/config", ".tools/lint/.bundle/config", "ci-bundle/config", "engines/a/ci-bundle/config")
+    expect(described_class.under(root, app_config: "/usr/local/bundle").size).to eq(2)
+  end
+
+  # Review of #36: `BUNDLE_APP_CONFIG=ci-bundle bundle config set --local`
+  # wrote a config Reanimator's own environment did not name.
+  it "finds a config Bundler wrote under a BUNDLE_APP_CONFIG nothing names, by how it starts" do
+    root = make_repo(files: {"ci/bundle/config" => %(---\nBUNDLE_X__COM: "x:T"\n), "app/config" => "port: 80\n"})
+
+    expect(described_class.under(root).map { |path| path.delete_prefix("#{root}/") }).to eq(["ci/bundle/config"])
+  end
+end

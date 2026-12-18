@@ -5,6 +5,8 @@ require "rbconfig"
 require "securerandom"
 require "shellwords"
 require "tmpdir"
+require "fileutils"
+require "rubygems/config_file"
 
 module Reanimator
   module Confinement
@@ -22,6 +24,15 @@ module Reanimator
     # - the Ruby, gem and Bundler directories under $HOME bound back
     #   read-only so `bundle exec` works, with known credential files in
     #   them masked again;
+    # - the checkout the workspace was copied from hidden whole: the check
+    #   has its copy, and the original holds the untracked .bundle/config
+    #   files and caches the copy was filtered of. Nothing of it is bound
+    #   back, even a toolchain directory inside it: the copy's config names
+    #   the copy's own gems ({Isolation.copy});
+    # - every Bundler and RubyGems file Reanimator can locate from its own
+    #   environment that may hold a credential - Bundler's config files, its
+    #   cached git sources, gemrc - replaced by a read-only copy without it
+    #   ({BundlerConfig}), written outside the argument list;
     # - the user's runtime directory and the common system sockets (Docker,
     #   containerd, D-Bus, ...) masked, since a socket on a read-only mount
     #   still accepts connections;
@@ -51,11 +62,19 @@ module Reanimator
       SCRATCH = "#{STAGE}/scratch"
 
       # Credential files a check never needs, under a home whose toolchain
-      # directories are bound back: Rubygems' API keys, Bundler's user
-      # config (where `bundle config` keeps source credentials) and netrc.
+      # directories are bound back: Rubygems' API keys and netrc. Bundler's
+      # config files hold settings a check does need beside source
+      # credentials, so they are filtered instead ({bundler_configs}).
       CREDENTIAL_FILES = %w[
-        .gem/credentials .local/share/gem/credentials .config/gem/credentials .bundle/config .netrc
+        .gem/credentials .local/share/gem/credentials .config/gem/credentials .netrc
       ].freeze
+
+      # What a check is shown in place of a gemrc.
+      EMPTY_GEMRC = "--- {}\n"
+
+      # The longest setup script passed as one argument (MAX_ARG_STRLEN is
+      # 128 KiB), with room to spare.
+      MAX_SCRIPT = 120 * 1024
 
       # Sockets that would hand a check more than its own process: a
       # container runtime (root on the host), the system bus, systemd. Other
@@ -94,6 +113,15 @@ module Reanimator
           done
           mount --options-source disable -o "remount,bind,$f" "$1" 2>/dev/null || fail "could not make $1 read-only"
         }
+        filter_all() {
+          tab=$(printf '\\t')
+          while IFS=$tab read -r n f; do
+            [ -e "$f" ] || continue
+            { mount --bind #{STAGE}/filtered/"$n" "$f" &&
+              mount --options-source disable -o remount,bind,ro,nosuid,nodev,noexec "$f"; } ||
+              fail "could not leave the credentials out of $f"
+          done < #{STAGE}/filtered/manifest
+        }
         ro_at() {
           o=
           while read -r _ _ _ _ m p _; do [ "$(printf '%b' "$m")" = "$1" ] && o=$p; done < /proc/self/mountinfo
@@ -104,9 +132,10 @@ module Reanimator
       module_function
 
       def description
-        "confined to its workspace by Linux namespaces, proven on this host: read-only system, home, credential " \
-          "files and declared secrets hidden, private /tmp, only basic devices, no terminal, no capabilities, no process " \
-          "outlives its check or Reanimator"
+        "confined to its workspace by Linux namespaces, proven on this host: read-only system, home, the original " \
+          "checkout and declared secrets hidden, the Bundler and RubyGems credentials Reanimator can locate from its " \
+          "environment and the repository left out, private /tmp, only basic devices, no terminal, no capabilities, " \
+          "no process outlives its check or Reanimator"
       end
 
       # The argv placed in front of `sh -c <command>`.
@@ -122,21 +151,61 @@ module Reanimator
       #   {Confinement.started_line}
       # @param keep [Array<String>, nil] directories under HOME to keep
       #   readable; by default the Ruby toolchain's
-      def prefix(workspace:, secrets:, limits:, net:, host: CheckEnvironment.base, nonce: SecureRandom.hex(16), keep: nil)
-        layout = layout(workspace: workspace, host: host, secrets: secrets, keep: keep || toolchain(host))
-        [*UNSHARE, *(net ? ["--net"] : []), "sh", "-c", script(layout, limits, nonce: nonce), "reanimator-confine"]
+      # @param origin [String, nil] the checkout the workspace was copied
+      #   from, hidden whole
+      # @param filtered_dir [String, nil] an empty directory of Reanimator's
+      #   own, outside the workspace, for the filtered copies; the caller
+      #   removes it once the check has ended. Without one, a directory is
+      #   made and removed when Reanimator exits.
+      def prefix(workspace:, secrets:, limits:, net:, host: CheckEnvironment.base, nonce: SecureRandom.hex(16), keep: nil,
+        origin: nil, filtered_dir: nil)
+        layout = layout(workspace: workspace, host: host, secrets: secrets, keep: keep || toolchain(host), origin: origin)
+        layout[:staged] = stage_filtered(layout.delete(:filtered), filtered_dir)
+        [*UNSHARE, *(net ? ["--net"] : []), "sh", "-c", bounded(script(layout, limits, nonce: nonce), nonce),
+          "reanimator-confine"]
+      end
+
+      # The kernel takes no single argument over MAX_ARG_STRLEN (128 KiB). A
+      # setup that would not fit stops the check, saying why, instead of
+      # failing to start with "Argument list too long".
+      def bounded(script, nonce)
+        return script if script.bytesize <= MAX_SCRIPT
+
+        "nonce=#{q nonce}
+#{FUNCTIONS}
+fail #{q("the confinement setup is #{script.bytesize} bytes, more than the " \
+          "#{MAX_SCRIPT} one argument can hold; declare fewer secret paths")}"
+      end
+
+      # Writes each filtered copy into the directory, with a manifest of
+      # where each goes, so no file's text passes through the argument
+      # list. A target whose path holds a tab or newline, which the
+      # manifest cannot carry, is hidden whole instead.
+      # @return [Hash, nil] {dir:, hidden: [paths]}, nil when nothing is
+      #   filtered
+      def stage_filtered(filtered, dir)
+        return if filtered.empty?
+
+        dir ||= Dir.mktmpdir("reanimator-filtered").tap { |made| at_exit { FileUtils.remove_entry(made, true) } }
+        plain, odd = filtered.partition { |path, _| !path.match?(/[\t\n]/) }
+        plain.each_with_index { |(_, text), index| File.write(File.join(dir, index.to_s), text) }
+        File.write(File.join(dir, "manifest"), plain.each_with_index.map { |(path, _), index| "#{index}\t#{path}\n" }.join)
+        {dir: File.realpath(dir), hidden: odd.map(&:first)}
       end
 
       # Where each mount goes, as real paths (mount follows links).
-      def layout(workspace:, host:, secrets:, keep:)
+      def layout(workspace:, host:, secrets:, keep:, origin: nil)
         workspace = File.realpath(workspace)
         homes = homes(host)
         declared = secrets.expanded_paths(host["HOME"] || homes.first).filter_map { |path| real(path) }
         needed, declared = declared.partition { |path| needs(path) }
         covering, hidden = declared.partition { |path| inside?(workspace, path) }
+        origin = real(origin.to_s)
         keep = keep.filter_map { |path| real(path) }
           .select { |path| homes.any? { |home| inside?(path, home) && path != home } }
           .reject { |path| hidden.any? { |secret| inside?(path, secret) } }
+        filtered, unreadable = credential_masks(host, homes, origin && [origin, workspace])
+        holding = (origin && inside?(workspace, origin)) ? origin : nil
         {
           workspace: workspace,
           covering: covering,
@@ -145,7 +214,9 @@ module Reanimator
           homes: homes,
           keep: outermost(keep),
           sealed: [runtime_dir].compact,
-          hidden: (hidden + credential_files(host, homes).filter_map { |path| real(path) } + sockets).uniq
+          filtered: filtered,
+          holding: holding,
+          hidden: (hidden + [(origin unless holding)].compact + credential_files(host, homes).filter_map { |path| real(path) } + unreadable + sockets).uniq
         }
       end
 
@@ -158,10 +229,13 @@ module Reanimator
           *layout[:covering].map { |path| refuse_covering(path) },
           *layout[:needed].map { |path, what| refuse_needed(path, what) },
           *(layout[:homes].empty? ? ["fail 'no home directory could be identified to hide'"] : []),
+          *(layout[:holding] ? [refuse_holding(layout[:holding])] : []),
           "[ -d #{STAGE} ] || fail 'there is no #{STAGE} to stage mounts in'",
           "mount -t proc proc /proc || fail 'could not mount /proc for the check'",
           "mount -t tmpfs -o mode=0700,size=1m reanimator-stage #{STAGE} || fail 'could not stage mounts'",
           make_scratch(limits[:memory_mb]),
+          *(layout[:staged] ? ["mkdir #{STAGE}/filtered && mount --bind #{q layout[:staged][:dir]} #{STAGE}/filtered " \
+            "|| fail 'could not hold the filtered credential files'"] : []),
           *held.each_with_index.map do |path, index|
             readonly = index.zero? ? "" : " && ro_at #{STAGE}/#{index}"
             "mkdir #{STAGE}/#{index} && mount --bind #{q path} #{STAGE}/#{index}#{readonly} || fail #{q("could not hold #{path}")}"
@@ -180,7 +254,8 @@ module Reanimator
           *layout[:homes].map { |home| scratch(home, "home") },
           *held.each_with_index.drop(1).map { |path, index| move(index, path) },
           move(0, layout[:workspace]),
-          *layout[:hidden].map { |path| hide(path) },
+          *(layout[:staged] ? ["filter_all"] : []),
+          *(layout[:hidden] + (layout[:staged] ? layout[:staged][:hidden] : [])).map { |path| hide(path) },
           "command -v prlimit >/dev/null || fail 'prlimit is not installed'",
           *own_devices,
           "cd #{q layout[:workspace]} || fail 'could not enter the workspace'",
@@ -289,6 +364,12 @@ module Reanimator
           "mount --options-source disable -o remount,bind,ro,nosuid,nodev,noexec #{q path}; } || fail #{q("could not hide #{path}")}; fi"
       end
 
+      # Checks run in a copy, so a checkout that holds the workspace means
+      # the check would run in the original; it does not start.
+      def refuse_holding(path)
+        "fail #{q("the checkout #{path} holds the check's workspace; checks run in a disposable copy of it")}"
+      end
+
       # Directories a Ruby check needs that may live under $HOME, and only
       # these: the running Ruby's prefix, its gem directories (Gem.path,
       # GEM_HOME, GEM_PATH), BUNDLE_PATH, RBENV_ROOT and RUBY_ROOT, and the
@@ -331,8 +412,85 @@ module Reanimator
         listed = homes.flat_map { |home| CREDENTIAL_FILES.map { |file| File.join(home, file) } }
         gem_home = env["GEM_HOME"].to_s
         listed << File.join(gem_home, "credentials") unless gem_home.empty?
+        listed << File.join(env["XDG_DATA_HOME"], "gem", "credentials") if absolute?(env["XDG_DATA_HOME"])
         listed.uniq
       end
+
+      # Every Bundler config file Reanimator can locate from its own
+      # environment, read as Bundler reads them: $BUNDLE_APP_CONFIG/config
+      # (the official ruby image sets BUNDLE_APP_CONFIG=/usr/local/bundle, so
+      # `bundle config set --local` writes there; a relative one is read
+      # against the directory Reanimator runs in), the user's file under
+      # each home or where BUNDLE_CONFIG, BUNDLE_USER_CONFIG or
+      # BUNDLE_USER_HOME put it (relative ones, too, against that
+      # directory), and $GEM_HOME/config, where the official image's
+      # BUNDLE_APP_CONFIG points, so it is covered even with that unset. The
+      # copy's own were filtered as it was made
+      # ({Isolation.copy}), and the original checkout is hidden whole.
+      def bundler_configs(env, homes = homes(env))
+        listed = []
+        listed << File.join(File.expand_path(env["BUNDLE_APP_CONFIG"]), "config") unless env["BUNDLE_APP_CONFIG"].to_s.empty?
+        listed.concat(%w[BUNDLE_CONFIG BUNDLE_USER_CONFIG].filter_map { |name| expanded(env[name]) })
+        listed << File.join(expanded(env["BUNDLE_USER_HOME"]), "config") if expanded(env["BUNDLE_USER_HOME"])
+        listed.concat(homes.map { |home| File.join(home, ".bundle/config") })
+        listed << File.join(env["GEM_HOME"], "config") if absolute?(env["GEM_HOME"])
+        listed.filter_map { |path| real(path) }.uniq
+      end
+
+      # RubyGems' config files, which may name a source with its password
+      # (a `:sources:` URL with `user:token@` in it): the system-wide one (this
+      # Ruby's, such as /usr/local/etc/gemrc, and /etc/gemrc, which a
+      # distribution's Ruby reads), those
+      # GEMRC lists, and the user's under each home and XDG_CONFIG_HOME, as
+      # Gem::ConfigFile finds them.
+      def gemrc_files(env, homes = homes(env))
+        listed = [Gem::ConfigFile::SYSTEM_WIDE_CONFIG_FILE, "/etc/gemrc"]
+        listed.concat(env["GEMRC"].to_s.split(File::PATH_SEPARATOR).filter_map { |path| expanded(path) })
+        listed << File.join(env["XDG_CONFIG_HOME"], "gem", "gemrc") if absolute?(env["XDG_CONFIG_HOME"])
+        listed.concat(homes.flat_map { |home| [File.join(home, ".gemrc"), File.join(home, ".config/gem/gemrc")] })
+        listed.filter_map { |path| real(path) }.uniq
+      end
+
+      # The config of every git source Bundler cached where Reanimator can
+      # tell it installs: GEM_HOME, the gem path, BUNDLE_PATH (from the
+      # environment or a located config file) and Bundler's user cache
+      # under each home or BUNDLE_USER_CACHE. The bare clone's `url` holds
+      # the credential Bundler fetched it with.
+      def git_caches(env, homes = homes(env))
+        configured = bundler_configs(env, homes).flat_map do |path|
+          BundlerConfig.read(path)&.text.to_s.scan(/^BUNDLE_PATH: "(\/[^"]*)"$/).flatten
+        end
+        dirs = [env["GEM_HOME"], *Gem.path, *env["GEM_PATH"].to_s.split(File::PATH_SEPARATOR), expanded(env["BUNDLE_PATH"]),
+          *configured, expanded(env["BUNDLE_USER_CACHE"]), *homes.map { |home| File.join(home, ".bundle") }]
+        dirs.filter_map { |dir| real(dir.to_s) }.uniq.flat_map { |dir| BundlerConfig.git_caches_in(dir) }
+          .filter_map { |path| real(path) }.uniq
+      end
+
+      # Each such file paired with what the check is shown instead, and the
+      # paths of those that cannot be read safely, which are hidden whole.
+      # A gemrc is shown empty: a check runs with the network denied or
+      # needs no gem source of the user's, and RubyGems reads an empty hash
+      # without a warning.
+      # @return [Array(Array<Array(String, String)>, Array<String>)]
+      # A located config's path into the checkout names the workspace instead,
+      # as the copy's own do.
+      def credential_masks(env, homes, moved = nil)
+        planned = bundler_configs(env, homes).map { |path| [path, relocated(BundlerConfig.read(path)&.text, moved)] } +
+          git_caches(env, homes).map { |path| [path, BundlerConfig.read_git(path)&.text] } +
+          gemrc_files(env, homes).map { |path| [path, File.file?(path) ? EMPTY_GEMRC : nil] }
+        filtered, unreadable = planned.uniq(&:first).partition { |_, text| text }
+        [filtered, unreadable.map(&:first)]
+      end
+
+      def relocated(text, moved)
+        return text unless text && moved
+
+        BundlerConfig.relocate(text, from: moved[0], to: moved[1])
+      end
+
+      def expanded(path) = path.to_s.empty? ? nil : File.expand_path(path)
+
+      def absolute?(path) = path.to_s.start_with?("/")
 
       def real(path)
         return unless path.start_with?("/")

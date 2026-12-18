@@ -16,7 +16,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   only its own processes; and nothing it started still running once it ends.
   The command runs as your own uid in a second namespace with no
   capabilities, so it cannot unmount what hides your files. Known credential
-  files (`~/.gem/credentials`, `~/.bundle/config`, `~/.netrc`, ...) stay
+  files (`~/.gem/credentials`, `~/.netrc`, ...) stay
   masked even inside kept toolchain directories, and so do the common system
   sockets (Docker, containerd, D-Bus). The account's home is masked even
   when `HOME` is unset or wrong. Only the Ruby toolchain is bound back under
@@ -56,6 +56,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unconfined check could read a dropped variable from Reanimator's own
   environment. Drift reports a secret no longer hidden, or a raised limit, as
   a policy change.
+- **Confined checks no longer see the Bundler and RubyGems credentials
+  Reanimator can locate.** In the official `ruby` image `bundle config set
+  --local` writes to `/usr/local/bundle/config`, outside `$HOME`, and a
+  source token stored there was readable under `strict`. Now:
+  - the original checkout is hidden whole, and nothing of it is bound back:
+    a copied config's path into it (setup-ruby's `path $PWD/vendor/bundle`)
+    names the copy instead;
+  - Bundler's config files, its cached git sources (whose URL holds the
+    token) and RubyGems' gemrc files, wherever Reanimator's environment
+    locates them, are covered by read-only copies without credentials;
+  - the disposable copy's own (hidden directories, a relative
+    `BUNDLE_APP_CONFIG`, links, a `vendor/bundle` git cache included) are
+    rewritten the same way.
+
+  Every setting Bundler names, and a local git override, is kept, so
+  `bundle exec` still works. Files too large or not text are hidden whole
+  rather than read, and nothing is passed through the setup's argument
+  list. The probe proves it, and the `Mode:` line now says exactly what is
+  covered.
+- **The `Mode:` line says what denied egress and the scratch budget do not
+  cover.** An empty network namespace does not stop a connection to a Unix
+  socket on the filesystem (`/run/*.sock`) other than the masked system
+  ones, and a confined check can still make a user namespace of its own and
+  mount a tmpfs there of any size, beyond its scratch space. Both are now
+  stated where the run reports what held, and in `SECURITY.md`.
 
 ### Changed
 

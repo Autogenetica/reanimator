@@ -180,6 +180,17 @@ RSpec.describe Reanimator::ExecutionBoundary do
     expect(backend.calls.first[:host]).to include("HOME" => ENV["HOME"])
   end
 
+  # The copy took the checkout's own .bundle/config, so the checkout's is
+  # one more Bundler config file the confinement must reach.
+  it "tells the confinement which checkout the copy came from" do
+    network_namespace
+    backend = confine_with
+    contract = contract_for(:strict, run: "true")
+    Reanimator::BaselineRunner.new(contract, execute: true).run
+
+    expect(backend.calls.first[:origin]).to eq(contract.repository.path)
+  end
+
   it "never decides, so never probes, in the read-only default" do
     expect(Reanimator::Confinement).not_to receive(:proof)
     result = Reanimator::BaselineRunner.new(contract_for(:strict, run: "true")).run

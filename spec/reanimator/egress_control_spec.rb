@@ -16,6 +16,16 @@ RSpec.describe Reanimator::EgressControl do
       expect(decision.reason).to include("network egress denied")
     end
 
+    # Review of the confinement follow-ups: a listener on a path-based Unix
+    # socket (/run/*.sock) is reached through the filesystem, not a network
+    # interface, so an empty network namespace does not stop it.
+    it "says that Unix sockets on the filesystem stay reachable when egress is denied" do
+      decision = described_class.for(posture(:strict), namespace: -> { %w[unshare --net] })
+
+      expect(decision.reason).to eq("network egress denied by an empty network namespace, though Unix sockets on " \
+        "the filesystem other than the masked system ones stay reachable")
+    end
+
     it "refuses, and says why, when a denying posture cannot be enforced" do
       decision = described_class.for(posture(:local), namespace: -> {})
 

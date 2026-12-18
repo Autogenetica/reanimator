@@ -1,0 +1,195 @@
+# frozen_string_literal: true
+
+module Reanimator
+  # Bundler's files with their credentials left out (ADR-010).
+  #
+  # A config file holds both what a check needs and what it must never see:
+  # `bundle config set --local path /bundle` and `bundle config set
+  # github.com user:token` land side by side, as BUNDLE_PATH and
+  # BUNDLE_GITHUB__COM. Bundler reads a credential from any key named after a
+  # host or source URL, and also keeps mirror URLs here, so no list of
+  # credential names could be complete. Only the settings Bundler itself
+  # names (its BOOL_KEYS, NUMBER_KEYS, ARRAY_KEYS and STRING_KEYS) are kept,
+  # and a local git override (`local.<gem>`) whose value is a directory; a
+  # key Bundler adds later is dropped until it is listed.
+  #
+  # Bundler writes one `KEY: "value"` per line. Any other line - a list item,
+  # a value continued on the next line, a key Bundler would not write - is
+  # dropped, rather than guessed at. A file too large to be one Bundler
+  # wrote, or holding a NUL byte, is not read at all: the caller hides it
+  # whole.
+  #
+  # The git sources Bundler caches keep the credential too: the bare clone's
+  # `config` holds a `url` with `user:token@` in it. Those are filtered
+  # the same way, with the userinfo taken out of every URL.
+  module BundlerConfig
+    SETTINGS = %w[
+      allow_offline_install auto_clean_without_path auto_install cache_all cache_all_platforms clean
+      default_install_uses_path deployment disable_checksum_validation disable_exec_load
+      disable_local_branch_check disable_local_revision_check disable_shared_gems disable_version_check
+      force_ruby_platform forget_cli_options frozen gem.changelog gem.coc gem.mit git.allow_insecure
+      global_gem_cache ignore_messages init_gems_rb inline lockfile_checksums no_install no_prune
+      path_relative_to_cwd path.system plugins prefer_patch print_only_version_number
+      setup_makes_kernel_gem_public silence_deprecations silence_root_warning update_requires_all_flag
+      jobs redirect retry ssl_verify_mode timeout
+      only with without
+      bin cache_path console gem.ci gem.github_username gem.linter gem.rubocop gem.test gemfile path shebang
+      system_bindir trust-policy version
+    ].freeze
+
+    # As Bundler spells them in a file: `.` is `__`, `-` is `___`.
+    KEPT = SETTINGS.map { |name| "BUNDLE_#{name.gsub(".", "__").gsub("-", "___").upcase}" }.freeze
+
+    # `local.<gem>`, kept only when it names a directory: a host such as
+    # local.example would be spelled the same, and its value is a token.
+    LOCAL = /\ABUNDLE_LOCAL__[A-Z0-9_]+\z/
+
+    SETTING = /\A(BUNDLE_[A-Z0-9_]+):[ \t]+(\S.*)\z/
+
+    # The settings whose value names a file or directory.
+    PATHS = %w[BUNDLE_PATH BUNDLE_BIN BUNDLE_CACHE_PATH BUNDLE_GEMFILE BUNDLE_SYSTEM_BINDIR].freeze
+
+    # Larger than any file Bundler or git writes for one project.
+    MAX_BYTES = 64 * 1024
+    MAX_LINES = 1000
+
+    # Where Bundler keeps its bare clones of git sources, under an install
+    # directory (`<path>/ruby/<version>` or a GEM_HOME), and under its user
+    # cache (`~/.bundle/cache`, or BUNDLE_USER_CACHE itself).
+    GIT_CACHES = %w[cache/bundler/git/*/config ruby/*/cache/bundler/git/*/config cache/git/*/config git/*/config].freeze
+
+    USERINFO = %r{(\w[\w+.-]*://)[^/\s@]*@}
+
+    # text    - the file as a check may see it
+    # dropped - how many lines were left out
+    Filtered = Struct.new(:text, :dropped)
+
+    module_function
+
+    # A Bundler config file as a check may see it, or nil when it cannot be
+    # told apart: unreadable, too large, or not text Bundler wrote.
+    # @param root [String, nil] the directory a relative `local.*` path is
+    #   read from; without one, only an absolute path is kept
+    # @return [Filtered, nil]
+    def read(path, root: nil) = contents(path)&.then { |text| filter(text, root: root) }
+
+    # A cached git source's config without the userinfo in its URLs, or nil
+    # as for {read}.
+    # @return [Filtered, nil]
+    def read_git(path) = contents(path)&.then { |text| filter_git(text) }
+
+    # @param text [String] a Bundler config file's contents
+    # @return [Filtered]
+    def filter(text, root: nil)
+      lines = lines_of(text).map(&:chomp)
+      kept = lines.select { |line| line == "---" || kept?(line, root) }
+      dropped = lines.count { |line| !line.strip.empty? } - kept.size
+      Filtered.new(kept.map { |line| "#{line}\n" }.join, dropped)
+    end
+
+    # @param text [String] a git config file's contents
+    # @return [Filtered]
+    def filter_git(text)
+      lines = lines_of(text)
+      stripped = lines.map { |line| line.gsub(USERINFO, '\1') }
+      kept = stripped.reject { |line| line.match?(/extraheader/i) }
+      Filtered.new(kept.join, (stripped.size - kept.size) + lines.zip(stripped).count { |line, after| line != after })
+    end
+
+    # The config with each path setting that names a place inside `from`
+    # naming the same place inside `to`: a copy's config pointed back into
+    # the checkout it was copied from (setup-ruby's `path $PWD/vendor/bundle`)
+    # names its own copy of that directory instead. A path outside `from`,
+    # after `..` is resolved, is left as written.
+    # @param text [String] a filtered config ({filter})
+    # @return [String]
+    def relocate(text, from:, to:)
+      roots = [from, (File.realpath(from) rescue from)].uniq # standard:disable Style/RescueModifier
+      text.lines.map { |line| relocate_line(line, roots, to) }.join
+    end
+
+    # One line, moved when it is a path setting naming a place in a root.
+    def relocate_line(line, roots, to)
+      key, value = line.chomp.match(SETTING)&.captures
+      return line unless path_setting?(key)
+
+      quoted = value.start_with?('"') && value.end_with?('"')
+      path = quoted ? value[1..-2] : value
+      root = path.start_with?("/") && roots.find { |dir| File.expand_path(path).then { |p| p == dir || p.start_with?("#{dir}/") } }
+      return line unless root
+
+      moved = "#{to}#{File.expand_path(path).delete_prefix(root)}"
+      "#{key}: #{quoted ? %("#{moved}") : moved}\n"
+    end
+
+    def path_setting?(key) = !key.nil? && (PATHS.include?(key) || key.match?(LOCAL))
+
+    # A file's lines as text, whatever bytes it held.
+    def lines_of(text) = text.dup.force_encoding(Encoding::UTF_8).scrub("").lines
+
+    def kept?(line, root)
+      key, value = line.match(SETTING)&.captures
+      return false unless key
+      return KEPT.include?(key) unless key.match?(LOCAL)
+
+      directory?(value.delete_prefix('"').delete_suffix('"'), root)
+    end
+
+    def directory?(value, root)
+      return false unless value.start_with?("/") || root
+
+      File.directory?(File.expand_path(value, root || "/"))
+    end
+
+    # The file's text, or nil when it is unreadable, over the bounds, or
+    # holds a NUL byte. Never reads more than MAX_BYTES.
+    def contents(path)
+      return unless File.file?(path)
+
+      text = File.read(path, MAX_BYTES + 1)
+      return if text.nil? || text.bytesize > MAX_BYTES || text.include?("\0") || text.count("\n") > MAX_LINES
+
+      text
+    rescue SystemCallError, IOError
+      nil
+    end
+
+    # Every Bundler config file under a directory, hidden directories
+    # included, but never inside a .git: each `.bundle/config` beside a
+    # Gemfile, `<dir>/<app_config>/config` for a relative
+    # BUNDLE_APP_CONFIG, which Bundler reads against each app root, and any
+    # other file named `config` that starts as Bundler writes one. Links
+    # are listed too, so a caller can replace one.
+    # @return [Array<String>] absolute paths
+    def under(root, app_config: nil)
+      patterns = ["**/.bundle/config"]
+      patterns << "**/#{app_config.delete_suffix("/").gsub(/[*?\[\]{}\\]/) { |c| "\\#{c}" }}/config" if relative?(app_config)
+      (in_tree(root, patterns) + in_tree(root, ["**/config"]).select { |path| written_by_bundler?(path) }).uniq
+    end
+
+    # Whether a file named `config` starts as Bundler writes one, so a
+    # config written under a BUNDLE_APP_CONFIG Reanimator's environment does
+    # not name is found too.
+    def written_by_bundler?(path)
+      File.file?(path) && File.read(path, 256).to_s.b.match?(/\A(---[ \t]*\r?\n)?BUNDLE_[A-Z0-9_]+:/)
+    rescue SystemCallError, IOError
+      false
+    end
+
+    # Every cached git source's config under a directory tree.
+    def git_caches_under(root) = in_tree(root, ["**/cache/bundler/git/*/config"])
+
+    # Every cached git source's config Bundler keeps directly under an
+    # install or cache directory.
+    def git_caches_in(dir) = GIT_CACHES.flat_map { |pattern| Dir.glob(pattern, base: dir).map { |path| File.join(dir, path) } }
+
+    def in_tree(root, patterns)
+      patterns.flat_map { |pattern| Dir.glob(pattern, File::FNM_DOTMATCH, base: root) }.uniq
+        .reject { |relative| relative.split("/").include?(".git") }
+        .map { |relative| File.join(root, relative) }
+        .select { |path| File.symlink?(path) || File.file?(path) }
+    end
+
+    def relative?(app_config) = !app_config.to_s.empty? && !app_config.start_with?("/")
+  end
+end

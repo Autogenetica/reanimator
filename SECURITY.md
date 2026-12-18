@@ -24,7 +24,11 @@ disclosure timeline.
   so a spawned child cannot outlive the bound.
 - **Network egress follows the posture.** Under `strict` and `local`, which deny
   egress, executed checks run inside an empty network namespace (unprivileged
-  `unshare` on Linux), leaving only loopback. Where that cannot be enforced — macOS,
+  `unshare` on Linux), with no network interface but loopback. That does not
+  cover Unix sockets on the filesystem: a check can still connect to a
+  listener on a path such as `/run/*.sock` or `/var/run/*.sock`, other than
+  the system sockets confinement masks (below), and the `Mode:` line says
+  so. Where that cannot be enforced — macOS,
   or Linux without unprivileged user namespaces — Reanimator refuses to execute
   and says why, rather than running unprotected. GitHub-hosted Ubuntu 24.04
   runners restrict these namespaces by default; run
@@ -60,8 +64,49 @@ disclosure timeline.
     tmpfs. Only the Ruby, gem and Bundler directories under `$HOME` are
     bound back, read-only, and known credential files in them are masked
     again (`~/.gem/credentials`, `~/.local/share/gem/credentials`,
-    `~/.config/gem/credentials`, `~/.bundle/config`, `~/.netrc`,
-    `$GEM_HOME/credentials`).
+    `~/.config/gem/credentials`, `~/.netrc`, `$GEM_HOME/credentials`, and
+    `$XDG_DATA_HOME/gem/credentials`).
+  - The original checkout the disposable copy was made from is hidden
+    whole, so its untracked `.bundle/config` files and caches are out of
+    reach. Nothing of it is bound back. Instead, each path setting in the
+    copy's Bundler configs that names a place in the checkout (setup-ruby's
+    `path $PWD/vendor/bundle`, at any level) is rewritten to name the same
+    place in the copy, which holds those gems. A repository's config cannot
+    choose what a confined check sees. A checkout that holds the workspace
+    stops the check.
+  - Bundler and RubyGems credentials are left out wherever Reanimator can
+    locate them from its own environment and the repository. Only these are
+    covered:
+    - Bundler config files: `$BUNDLE_APP_CONFIG/config`, `$GEM_HOME/config`
+      (where the official image's `BUNDLE_APP_CONFIG` points), and the user's
+      file (`~/.bundle/config`, or where `BUNDLE_CONFIG`,
+      `BUNDLE_USER_CONFIG` or `BUNDLE_USER_HOME` put it). Relative values
+      are read against the directory Reanimator runs in. Each is covered by
+      a read-only copy that keeps the settings Bundler itself names (`path`,
+      `without`, `gemfile`, ...) and a `local.<gem>` override that names a
+      directory. Source credentials (`BUNDLE_GITHUB__COM` and the like),
+      mirrors and every unlisted key are left out.
+    - Bundler's cached git sources under `GEM_HOME`, the gem path,
+      `BUNDLE_PATH` (from the environment or those config files) and its
+      user cache: the bare clone's `url` loses its `user:password@`.
+    - RubyGems' gemrc files (`/etc/gemrc` and this Ruby's own, such as `/usr/local/etc/gemrc`, `GEMRC`,
+      `~/.gemrc`, `$XDG_CONFIG_HOME/gem/gemrc`), shown as empty. Its
+      credentials (`~/.gem/credentials`, `$XDG_DATA_HOME/gem/credentials`)
+      are hidden.
+    - In the disposable copy, for every check, confined or not: every
+      `.bundle/config`, in hidden directories too, and
+      `<dir>/<BUNDLE_APP_CONFIG>/config` for a relative one, and any file
+      named `config` that starts as Bundler writes one, filtered the same
+      way; a link to one is replaced by the filtered file; and each
+      git source cached under the copy (a `vendor/bundle`) loses its
+      password.
+    - A file too large (over 64 KiB or 1000 lines), holding a NUL byte, or
+      unreadable is hidden whole, or emptied in the copy.
+
+    Files outside these places stay readable where the check can read
+    anything else. That includes another checkout's `.bundle/config` beside
+    this one (`/work/other-repo`) outside `$HOME`. Declare such paths in
+    `security.secrets.paths`.
   - The home and credential masks follow the environment Reanimator runs
     with, so a contract that drops `HOME` from the check's environment does
     not switch them off. The account's home from the password database is
@@ -122,8 +167,9 @@ disclosure timeline.
     kernel counts every process the user owns).
   - A confined check's scratch space (`/tmp`, `/var/tmp`, `/dev/shm`,
     `$HOME`) is one tmpfs of `memory_mb` in total.
-  - **Not limited:** memory across a check's processes, and disk written
-    into its workspace.
+  - **Not limited:** memory across a check's processes, a tmpfs a check
+    mounts in a user namespace of its own (a confined check may still make
+    one, and size it as it likes), and disk written into its workspace.
   - A check that runs into a limit is an error, unproven, never a failure
     or a pass.
 - **Known limitations.**
@@ -135,7 +181,11 @@ disclosure timeline.
     whose permissions let its owner read it can be read by a check.
   - Confined checks under `balanced` keep network access (the registry
     allowlist is advisory), and with it the host's abstract Unix sockets.
-  - Filesystem sockets other than those listed above stay reachable.
+  - Filesystem sockets other than those listed above stay reachable, under
+    denied egress too: an empty network namespace does not stop a
+    connection made through a path. They are not all masked, because a
+    check may need one, such as a test database's socket under
+    `/var/run/postgresql`.
   - The process running Reanimator is not itself confined.
   - Treat `--execute` on untrusted repositories accordingly; it is off by
     default.

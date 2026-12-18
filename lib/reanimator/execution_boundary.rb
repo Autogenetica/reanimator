@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "securerandom"
+require "tmpdir"
 
 module Reanimator
   # Everything that holds an executed check in (specification section 12):
@@ -49,11 +50,17 @@ module Reanimator
     end
 
     # Runs one command inside the boundary.
+    # @param workspace [String] the disposable copy the command runs in
+    # @param origin [String] the checkout it was copied from, whose Bundler
+    #   config files the copy's were filtered from and the confinement
+    #   filters too ({Confinement::Linux.bundler_configs})
     # @return [BoundedCommand::Result]
-    def run(command, workspace:, timeout:)
+    def run(command, workspace:, origin:, timeout:)
       nonce = SecureRandom.hex(16)
-      outcome = BoundedCommand.run(command, chdir: workspace, timeout: timeout, env: CheckEnvironment.for(drop: secrets.env),
-        prefix: prefix(workspace, nonce), rlimits: limits.spawn_options)
+      outcome = Dir.mktmpdir("reanimator-filtered") do |filtered|
+        BoundedCommand.run(command, chdir: workspace, timeout: timeout, env: CheckEnvironment.for(drop: secrets.env),
+          prefix: prefix(workspace, origin, nonce, filtered), rlimits: limits.spawn_options)
+      end
       confinement.confined? ? started(outcome, nonce) : outcome
     end
 
@@ -75,11 +82,13 @@ module Reanimator
     # the network namespace itself when egress is denied.
     # The confinement is planned from Reanimator's own environment
     # (`host:`), never the check's, which the contract may thin out.
-    def prefix(workspace, nonce)
+    # Filtered copies of credential files are written to `filtered`, which
+    # outlives the check and no longer.
+    def prefix(workspace, origin, nonce, filtered)
       return egress.prefix unless confinement.confined?
 
       confinement.backend.prefix(workspace: workspace, host: CheckEnvironment.base, secrets: secrets, limits: limits,
-        net: egress.denied?, nonce: nonce)
+        net: egress.denied?, nonce: nonce, origin: origin, filtered_dir: filtered)
     end
 
     # Whether the confinement said the check started - a line carrying a

@@ -152,9 +152,151 @@ RSpec.describe Reanimator::Confinement do
         expect(plan[:hidden]).to include(File.join(File.realpath(home), ".gem/credentials"))
         real = File.realpath(home)
         expect(described_class.credential_files(env)).to include(
-          File.join(real, ".gem/credentials"), File.join(real, ".local/share/gem/credentials"),
-          File.join(real, ".bundle/config"), File.join(real, ".netrc")
+          File.join(real, ".gem/credentials"), File.join(real, ".local/share/gem/credentials"), File.join(real, ".netrc")
         )
+      end
+
+      # Review of the confinement follow-ups: the official ruby image sets
+      # BUNDLE_APP_CONFIG=/usr/local/bundle, so `bundle config set --local
+      # github.com x:token` lands outside home, where no mask reached it. The
+      # same file holds `path`, which `bundle exec` needs, so it is replaced
+      # by a copy with only the settings, never hidden whole.
+      it "replaces every Bundler config file it can locate with one that holds no credentials" do
+        app_config = make_repo(files: {"config" => %(BUNDLE_PATH: "/bundle"\nBUNDLE_GITHUB__COM: "x:APPTOKEN"\n)})
+        user_config = make_repo(files: {"config" => %(BUNDLE_X__COM: "x:USERTOKEN"\n)})
+        FileUtils.mkdir_p(File.join(home, ".bundle"))
+        File.write(File.join(home, ".bundle/config"), %(BUNDLE_JOBS: "4"\nBUNDLE_H__COM: "x:HOMETOKEN"\n))
+        gem_home = make_repo(files: {"config" => %(BUNDLE_G__COM: "x:GEMHOMETOKEN"\n)})
+        host = env.merge("BUNDLE_APP_CONFIG" => app_config, "BUNDLE_USER_CONFIG" => File.join(user_config, "config"),
+          "GEM_HOME" => gem_home)
+        plan = described_class.layout(workspace: workspace, host: host, secrets: Reanimator::Secrets.none, keep: [])
+
+        expect(plan[:filtered].to_h).to include(
+          File.join(File.realpath(gem_home), "config") => "",
+          File.join(File.realpath(app_config), "config") => %(BUNDLE_PATH: "/bundle"\n),
+          File.join(File.realpath(user_config), "config") => "",
+          File.join(File.realpath(home), ".bundle/config") => %(BUNDLE_JOBS: "4"\n)
+        )
+      end
+
+      # Review of #36: Bundler reads a relative BUNDLE_APP_CONFIG, and a
+      # relative BUNDLE_CONFIG, against where it runs; they were skipped.
+      it "reads relative Bundler config locations against the directory Reanimator runs in" do
+        here = make_repo(files: {"ci-bundle/config" => %(BUNDLE_A__COM: "x:RELTOKEN"\n), "user.yml" => %(BUNDLE_B__COM: "x:T"\n)})
+        plan = Dir.chdir(here) do
+          described_class.layout(workspace: workspace, host: env.merge("BUNDLE_APP_CONFIG" => "ci-bundle", "BUNDLE_CONFIG" => "user.yml"),
+            secrets: Reanimator::Secrets.none, keep: [])
+        end
+
+        expect(plan[:filtered].to_h).to include(File.join(File.realpath(here), "ci-bundle/config") => "",
+          File.join(File.realpath(here), "user.yml") => "")
+      end
+
+      # Review of #36: `bundle install` of a git source fetched with a
+      # credential leaves a `url` with `user:token@` in the bare clone it
+      # caches, under the install path or Bundler's user cache.
+      it "shows the check each cached git source without the password in its URL" do
+        git = "[remote \"origin\"]\n\turl = https://x:GITTOKEN@gems.example/foo.git\n\textraheader = AUTHORIZATION: basic GITTOKEN\n"  # trufflehog:ignore - fake credential fixture
+        gems = make_repo(files: {"ruby/3.4.0/cache/bundler/git/foo-1/config" => git})
+        cache = make_repo(files: {"git/bar-1/config" => git})
+        app_config = make_repo(files: {"config" => %(BUNDLE_PATH: "#{gems}"\n)})
+        plan = described_class.layout(workspace: workspace, host: env.merge("BUNDLE_APP_CONFIG" => app_config,
+          "BUNDLE_USER_CACHE" => cache), secrets: Reanimator::Secrets.none, keep: [])
+
+        expected = "[remote \"origin\"]\n\turl = https://gems.example/foo.git\n"
+        expect(plan[:filtered].to_h).to include(File.join(File.realpath(gems), "ruby/3.4.0/cache/bundler/git/foo-1/config") => expected,
+          File.join(File.realpath(cache), "git/bar-1/config") => expected)
+      end
+
+      # Review of #36: RubyGems keeps credentials and source URLs where its
+      # own environment says, not only under home.
+      it "hides RubyGems' credentials and empties its config files wherever RubyGems would read them" do
+        data = make_repo(files: {"gem/credentials" => ":rubygems_api_key: XDGTOKEN\n"})
+        config = make_repo(files: {"gem/gemrc" => ":sources: [https://u:CFGTOKEN@gems.example/]\n", "custom" => "x"})  # trufflehog:ignore - fake credential fixture
+        File.write(File.join(home, ".gemrc"), ":sources: [https://u:HOMETOKEN@gems.example/]\n")  # trufflehog:ignore - fake credential fixture
+        plan = described_class.layout(workspace: workspace, host: env.merge("XDG_DATA_HOME" => data, "XDG_CONFIG_HOME" => config,
+          "GEMRC" => File.join(config, "custom")), secrets: Reanimator::Secrets.none, keep: [])
+
+        expect(plan[:hidden]).to include(File.join(File.realpath(data), "gem/credentials"))
+        expect(plan[:filtered].to_h).to include(File.join(File.realpath(config), "gem/gemrc") => described_class::EMPTY_GEMRC,
+          File.join(File.realpath(config), "custom") => described_class::EMPTY_GEMRC,
+          File.join(File.realpath(home), ".gemrc") => described_class::EMPTY_GEMRC)
+      end
+
+      # Review of #36: filtering the original checkout file by file missed
+      # hidden directories, links and caches. The check has its copy; the
+      # original is hidden whole.
+      it "hides the checkout the workspace was copied from, and refuses one that holds the workspace" do
+        origin = make_repo(files: {".tools/.bundle/config" => %(BUNDLE_A__COM: "x:T"\n)})
+        plan = described_class.layout(workspace: workspace, host: env, secrets: Reanimator::Secrets.none, keep: [], origin: origin)
+        held = described_class.layout(workspace: workspace, host: env, secrets: Reanimator::Secrets.none, keep: [],
+          origin: File.dirname(File.realpath(workspace)))
+
+        expect(plan[:hidden]).to include(File.realpath(origin))
+
+        # Review of #36, round 2: a committed config's `path` chose what was
+        # bound back (~/.ssh, ~/.config, the checkout's .git). Nothing a
+        # repository writes chooses a mount, and nothing of the checkout is
+        # bound back, even a toolchain directory Reanimator's environment
+        # names inside it.
+        ssh = File.join(home, ".ssh")
+        FileUtils.mkdir_p([ssh, File.join(origin, "vendor/bundle"), File.join(origin, ".git")])
+        [ssh, "/", File.join(origin, ".git"), File.join(origin, ".bundle"), File.join(origin, "vendor/bundle"),
+          File.join(origin, "..")].each do |path|
+          File.write(File.join(origin, ".bundle/config").tap { |file| FileUtils.mkdir_p(File.dirname(file)) }, %(BUNDLE_PATH: "#{path}"\n))
+          plan = described_class.layout(workspace: workspace, host: env, secrets: Reanimator::Secrets.none, origin: origin,
+            keep: [File.join(origin, "vendor/bundle"), File.join(home, "toolchain")])
+          expect(plan[:keep]).to eq([File.join(File.realpath(home), "toolchain")])
+          expect(plan[:hidden]).to include(File.realpath(origin))
+        end
+        expect(described_class.script(held, Reanimator::ResourceLimits.default).delete("\\"))
+          .to include("holds the check's workspace; checks run in a disposable copy")
+      end
+
+      # Review of #36: kept lines went into the one `sh -c` argument, and
+      # enough of them ran past MAX_ARG_STRLEN ("Argument list too long").
+      it "writes the filtered copies to a directory of their own, never into the setup's argument" do
+        configs = make_repo(files: (1..400).to_h { |n| ["c#{n}", %(BUNDLE_PATH: "/bundle/#{"x" * 300}"\n)] })
+        dir = make_repo
+        host = env.merge("GEMRC" => (1..400).map { |n| File.join(configs, "c#{n}") }.join(":"))
+        argv = described_class.prefix(workspace: workspace, host: host, secrets: Reanimator::Secrets.none,
+          limits: Reanimator::ResourceLimits.default, net: false, filtered_dir: dir)
+
+        expect(argv[-2].bytesize).to be < 64 * 1024
+        manifest = File.readlines(File.join(dir, "manifest"), chomp: true).to_h { |line| line.split("\t").reverse }
+        expect(manifest.size).to be >= 400
+        expect(File.read(File.join(dir, manifest.fetch(File.join(File.realpath(configs), "c1"))))).to eq(described_class::EMPTY_GEMRC)
+      end
+
+      it "stops the check, saying why, when its setup would not fit in one argument" do
+        secrets = Reanimator::Secrets.new(paths: (1..2000).map { |n| File.join(workspace, "secret-#{n}-#{"x" * 60}") }
+          .each { |path| File.write(path, "") })
+        argv = described_class.prefix(workspace: workspace, host: env, secrets: secrets, limits: Reanimator::ResourceLimits.default,
+          net: false, nonce: "n0nce")
+
+        expect(argv[-2].bytesize).to be < 16 * 1024
+        expect(argv[-2].delete("\\")).to include("more than the 122880 one argument can hold")
+      end
+
+      it "points a located config's path into the checkout at the workspace, as the copy's own" do
+        origin = make_repo
+        app_config = make_repo(files: {"config" => %(BUNDLE_PATH: "#{File.realpath(origin)}/vendor/bundle"\n)})
+        plan = described_class.layout(workspace: workspace, host: env.merge("BUNDLE_APP_CONFIG" => app_config),
+          secrets: Reanimator::Secrets.none, keep: [], origin: origin)
+
+        expect(plan[:filtered].to_h.fetch(File.join(File.realpath(app_config), "config")))
+          .to eq(%(BUNDLE_PATH: "#{File.realpath(workspace)}/vendor/bundle"\n))
+      end
+
+      it "hides whole a Bundler config file it cannot read, since it cannot tell what to keep" do
+        app_config = make_repo(files: {"config" => %(BUNDLE_GITHUB__COM: "x:APPTOKEN"\n)})
+        allow(File).to receive(:read).and_call_original
+        allow(File).to receive(:read).with(File.join(File.realpath(app_config), "config"), any_args).and_raise(Errno::EACCES)
+        plan = described_class.layout(workspace: workspace, host: env.merge("BUNDLE_APP_CONFIG" => app_config),
+          secrets: Reanimator::Secrets.none, keep: [])
+
+        expect(plan[:filtered].to_h).not_to include(File.join(File.realpath(app_config), "config"))
+        expect(plan[:hidden]).to include(File.join(File.realpath(app_config), "config"))
       end
 
       # Review of #33, round 2: the layout read $HOME from the check's
@@ -350,6 +492,37 @@ RSpec.describe Reanimator::Confinement do
 
       expect(failure_of(unmasked)).to match(/\Athe home directory \S+ was not masked\z/)
     end
+
+    it "refuses when a file Reanimator's environment names shows the check its credential" do
+      unfiltered = broken { |script| script.sub("filter_all() {", "filter_all() { return 0;") }
+
+      expect(failure_of(unfiltered)).to match(%r{\Athe credential in \./(user-config|user-cache/git/probe-0/config|gemrc) reached the check\z})
+    end
+
+    it "refuses when a Bundler config file loses the settings bundle exec needs" do
+      emptied = broken { |script| script.sub('mount --bind /dev/shm/filtered/"$n" "$f"', 'mount --bind /dev/null "$f"') }
+
+      expect(failure_of(emptied)).to eq("the Bundler config file user-config lost its settings, which bundle exec needs")
+    end
+
+    it "refuses when the checkout the workspace was copied from is visible" do
+      shown = broken { |script| script.gsub(%r{^if \[ -d \S+/workspace/origin \]; then .*$}, ":") }
+
+      expect(failure_of(shown)).to eq("the checkout the workspace was copied from was visible")
+    end
+
+    it "refuses when the copy's Bundler path still points into the checkout it came from" do
+      unmoved = broken { |script| script }
+      allow(Reanimator::BundlerConfig).to receive(:relocate) { |text, **| text }
+
+      expect(failure_of(unmoved)).to match(/\Athe Bundler config file \S+ still points into the checkout it was copied from\z/)
+    end
+
+    it "refuses when the copy kept a credential Bundler wrote there" do
+      allow(Reanimator::Isolation).to receive(:filter_bundler_files)
+
+      expect(failure_of(Reanimator::Confinement::Linux)).to match(/\Athe credential in \S+ reached the check\z/)
+    end
   end
 
   it "refuses confinement where the kernel cannot be asked to end a check with Reanimator" do
@@ -448,6 +621,73 @@ RSpec.describe Reanimator::Confinement do
       expect(result.output).not_to include("SECRET")
     ensure
       FileUtils.rm_rf(root) if root
+    end
+
+    # Inside the workspace, which is bound back, so the private /tmp the
+    # fixtures live under cannot be what hides them.
+    it "shows the check each Bundler config file with its settings and without its credentials" do
+      File.write(File.join(workspace, "config"), %(---\nBUNDLE_PATH: "/bundle"\nBUNDLE_GITHUB__COM: "x:APPTOKEN"\n))
+      FileUtils.mkdir_p(File.join(workspace, "origin/.tools/.bundle"))
+      File.write(File.join(workspace, "origin/.tools/.bundle/config"), %(BUNDLE_Y__COM: "x:ORIGINTOKEN"\n))
+      env = Reanimator::CheckEnvironment.base.merge("BUNDLE_APP_CONFIG" => workspace)
+      prefix = Reanimator::Confinement::Linux.prefix(workspace: workspace, host: env, secrets: Reanimator::Secrets.none,
+        limits: Reanimator::ResourceLimits.default, net: false, origin: File.join(workspace, "origin"), filtered_dir: make_repo)
+      result = Reanimator::BoundedCommand.run("cat config; ls -A origin; echo end", chdir: workspace, timeout: 20,
+        env: Reanimator::CheckEnvironment.for(env), prefix: prefix)
+
+      expect(result.output).to end_with(%(: started\n---\nBUNDLE_PATH: "/bundle"\nend\n))
+      expect(File.read(File.join(workspace, "config"))).to include("APPTOKEN") # the host's file is untouched
+    end
+
+    # Review of #36, round 2: binding a toolchain directory inside the
+    # checkout back in let a committed config choose ~/.ssh or .git, and left
+    # setup-ruby's vendor/bundle git cache unfiltered. Nothing of the
+    # checkout is bound back; the copy holds its own gems instead.
+    it "binds nothing of the hidden checkout back, whatever names a directory inside it" do
+      origin = File.join(workspace, "origin")
+      FileUtils.mkdir_p([File.join(origin, "vendor/bundle"), File.join(origin, ".git")])
+      File.write(File.join(origin, "vendor/bundle/gem.rb"), "kept")
+      File.write(File.join(origin, ".git/config"), "extraheader = AUTHORIZATION: basic CHECKOUT_TOKEN\n")
+      prefix = Reanimator::Confinement::Linux.prefix(workspace: workspace, host: Reanimator::CheckEnvironment.base,
+        secrets: Reanimator::Secrets.none, limits: Reanimator::ResourceLimits.default, net: false, origin: origin,
+        keep: [File.join(origin, "vendor/bundle"), File.join(origin, ".git")], filtered_dir: make_repo)
+      result = Reanimator::BoundedCommand.run("ls -A origin; cat origin/vendor/bundle/gem.rb origin/.git/config 2>&1; echo end",
+        chdir: workspace, timeout: 20, prefix: prefix)
+
+      expect(result.output).to include("end")
+      expect(result.output).not_to include("kept")
+      expect(result.output).not_to include("CHECKOUT_TOKEN")
+    end
+
+    # Review of #36: dropping `local.<gem>` broke `bundle exec` in a project
+    # that develops a git gem beside it ("is not yet checked out").
+    it "runs a project with a local git override of a gem, confined as unconfined" do
+      foo = File.join(workspace, "engines/foo")
+      FileUtils.mkdir_p(foo)
+      File.write(File.join(foo, "foo.rb"), "module Foo; V = :confined_ok; end\n")
+      File.write(File.join(foo, "foo.gemspec"), 'Gem::Specification.new { |s| s.name = "foo"; s.version = "0.1"; ' \
+        's.summary = "x"; s.authors = ["a"]; s.files = ["foo.rb"]; s.require_paths = ["."] }' + "\n")
+      git = ->(*args) { system("git", "-C", foo, "-c", "user.name=a", "-c", "user.email=a@b", *args, out: File::NULL, err: File::NULL) }
+      git.call("init", "-q", "-b", "main") && git.call("add", "-A") && git.call("commit", "-qm", "i")
+      File.write(File.join(workspace, "Gemfile"), %(gem "foo", git: "https://example.invalid/foo.git", branch: "main"\n))
+      FileUtils.mkdir_p(File.join(workspace, ".bundle"))
+      File.write(File.join(workspace, ".bundle/config"),
+        %(---\nBUNDLE_LOCAL__FOO: "#{foo}"\nBUNDLE_PATH: "vendor/bundle"\nBUNDLE_GITHUB__COM: "x:TOKEN"\n))
+      Reanimator::Isolation.filter_bundler_files(workspace, nil)
+      env = Reanimator::CheckEnvironment.base.merge("BUNDLE_APP_CONFIG" => File.join(workspace, ".bundle"))
+      env = env.reject { |name, _| name == "BUNDLE_GEMFILE" || name == "BUNDLE_PATH" }
+      installed = Bundler.with_unbundled_env do
+        system(env.merge("BUNDLE_GEMFILE" => nil, "BUNDLE_PATH" => nil), "bundle", "install", "--quiet", chdir: workspace,
+          out: File::NULL, err: File::NULL)
+      end
+      skip "bundle install could not run here" unless installed
+      prefix = Reanimator::Confinement::Linux.prefix(workspace: workspace, host: env, secrets: Reanimator::Secrets.none,
+        limits: Reanimator::ResourceLimits.default, net: true, filtered_dir: make_repo)
+      result = Reanimator::BoundedCommand.run(%(bundle exec ruby -e 'require "foo"; puts Foo::V'), chdir: workspace,
+        timeout: 60, env: Reanimator::CheckEnvironment.for(env), prefix: prefix)
+
+      expect(result.output).to include("confined_ok")
+      expect(File.read(File.join(workspace, ".bundle/config"))).not_to include("TOKEN")
     end
 
     it "stops a check whose declared secret holds its workspace, rather than running it with the secret visible" do
