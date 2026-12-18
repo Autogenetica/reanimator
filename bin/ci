@@ -135,7 +135,14 @@ cleanup() {
 trap cleanup EXIT
 # Docker's PID 1 ignores SIGINT, so without this Ctrl-C would end one
 # container and bash would start the next job.
-trap 'echo "bin/ci: interrupted" >&2; exit 130' INT TERM
+trap 'echo "bin/ci: interrupted$(exposure)" >&2; exit 130' INT TERM
+
+# The note every last line carries once --online-install has let a tree's
+# Gemfile run with the network: passed, failed or interrupted alike.
+exposure() {
+  [ "${ONLINE_USED:-0}" = 0 ] ||
+    printf ' (with --online-install: the tree'"'"'s Gemfile and gemspec ran with the network on and could reach this machine)'
+}
 
 # docker run in the background, so a signal interrupts the wait at once
 # and the trap above removes the container.
@@ -365,10 +372,9 @@ for job in "${jobs[@]}"; do
 done
 
 if [ ${#failed[@]} -gt 0 ]; then
-  echo "bin/ci: FAILED ($SUBJECT): $(printf '%s ' "${failed[@]}")" >&2
+  failures="$(printf '%s ' "${failed[@]}")"
+  echo "bin/ci: FAILED ($SUBJECT): ${failures% }$(exposure)" >&2
   exit 1
 fi
-exposed=""
-[ "$ONLINE_USED" = 0 ] || exposed=" (with --online-install: the tree's Gemfile and gemspec ran with the network on and could reach this machine)"
 passed="$(printf '%s ' "${jobs[@]}")"
-echo "bin/ci: all jobs passed ($SUBJECT): ${passed% }$exposed"
+echo "bin/ci: all jobs passed ($SUBJECT): ${passed% }$(exposure)"
