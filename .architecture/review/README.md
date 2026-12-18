@@ -10,9 +10,10 @@ is briefed, and the catalogues of attack classes earlier rounds found.
   confinement, egress and the safety floor.
 - [`catalogue-contract.md`](catalogue-contract.md): reading `.reanimator.yml`.
 - `script/review/linux`: a throwaway Linux container with an unprivileged
-  user and planted fake secrets.
+  user, planted fake secrets, no network and a gem cache of its own.
 - `script/review/mutate`: applies one-line mutations to a copy and reports
-  which ones the suite notices.
+  which ones the suite notices (killed, survived, timeout, error, or did
+  not apply).
 
 ## The process
 

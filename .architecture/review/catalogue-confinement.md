@@ -11,8 +11,9 @@ every mode the change affects (strict, balanced, unconfined; Linux and
 macOS; as a user and as root), and then look beyond this list. Sources
 name the pull request and round that first found an instance.
 `script/review/linux` gives a container with an unprivileged user and fake
-secrets planted in the home; sweep from inside a check, not from the shell
-that starts Reanimator.
+secrets planted in the home, off the network unless `--network` is given
+(egress probes need it); sweep from inside a check, not from the shell that
+starts Reanimator.
 
 ## Terminals and sessions
 

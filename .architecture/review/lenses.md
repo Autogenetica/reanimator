@@ -114,9 +114,10 @@ Verify by running. Every finding needs a reproduction against {COMMIT} on
 the platform it claims, with the exact commands and what they printed; a
 finding you could not reproduce is not a finding. A green suite is not
 evidence. Tools: script/review/linux (a container with an unprivileged
-user and fake secrets in the home; --root, --tty, --packages,
---default-seccomp) and script/review/mutate (shows whether a spec defends a
-guard; it refuses a mutation whose text does not match exactly).
+user and fake secrets in the home, off the network; --root, --tty,
+--network, --packages, --default-seccomp) and script/review/mutate (shows
+whether a spec defends a guard; it refuses a mutation whose text does not
+match exactly, and reports a crash as ERROR rather than killed).
 
 Do not edit the branch. Report in this format:
 
