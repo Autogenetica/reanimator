@@ -7,6 +7,8 @@
 #   bin/ci steward    self-stewardship only
 #   bin/ci secrets    secret scanning only
 #   bin/ci --self ... run this checkout's bin/ci, not origin/main's
+#   bin/ci --online-install ...
+#                     let a job's gem install use the network (see below)
 #
 # The script that decides whether a commit passes cannot be one that commit
 # wrote, or a pull request could make itself pass. So bin/ci runs
@@ -28,9 +30,16 @@
 # The tree under test never gets the network. Its gems install offline from
 # a seed built from origin/main, and its jobs run with --network none, so
 # its Gemfile, Rakefile and specs cannot reach this machine's services
-# (host.docker.internal) or anything else. Only when the seed lacks a gem
-# the tree needs does that install step run with the network on, and bin/ci
-# says so. Secret scanning keeps the network: TruffleHog verifies a
+# (host.docker.internal) or anything else. If the offline install fails,
+# for whatever reason (a gem the seed lacks, no seed, a Gemfile that
+# misbehaves offline), the job fails and says why; it is never retried with
+# the network. --online-install lets the install step use the network, so
+# the tree's Gemfile and gemspec can reach this machine while it runs; the
+# job itself stays offline, and the run's last line says the host was
+# exposed. Hosted CI differs in two ways: its runner has the network
+# throughout but no maintainer's services behind it, and it resolves gems
+# fresh on every run, where the seed here is rebuilt once a day (and on
+# every new main). Secret scanning keeps the network: TruffleHog verifies a
 # candidate secret by trying it against its provider, which is how it tells
 # a live secret from a dead one; it reads the tree as data and runs none of
 # it, but a verifier can be pointed at a host named in a committed string.
@@ -43,8 +52,14 @@ ROOT="${REANIMATOR_CI_ROOT:-$(git rev-parse --show-toplevel)}"
 
 self=0
 args=()
+online=0
+ONLINE_USED=0
 for arg in "$@"; do
-  if [ "$arg" = --self ]; then self=1; else args+=("$arg"); fi
+  case "$arg" in
+    --self) self=1 ;;
+    --online-install) online=1; args+=("$arg") ;;
+    *) args+=("$arg") ;;
+  esac
 done
 set -- "${args[@]+"${args[@]}"}"
 
@@ -149,6 +164,7 @@ build_tree() {
   HEAD_SHA="$(git -C "$TREE/repo" rev-parse --short HEAD)"
   MAIN_SHA="$(git -C "$TREE/repo" rev-parse --short refs/ci/main)"
   MAIN_KEY="$(git -C "$TREE/repo" rev-parse --short=12 refs/ci/main)"
+  SEED_DAY="$(date -u +%Y%m%d)"
   if ! git -C "$TREE/repo" merge-base --is-ancestor refs/ci/main HEAD; then
     # Pinned here so a personal git config (merge.ff=only, commit signing)
     # cannot refuse a merge that exists only in this throwaway clone.
@@ -177,15 +193,14 @@ bundle install --quiet --local'
 # a file there would run again in every later job, for every later commit.
 # So only seed_cache writes a seed, from `git archive` of origin/main, whose
 # Gemfile and gemspec were reviewed when they merged. A seed is keyed by
-# Ruby and origin/main's commit and built once, so a new main builds a new
-# seed and an old one is never reused; older seeds are then removed. Each
-# job mounts its seed read-only and copies it into a /bundle of its own
-# (under a second), where whatever the job installs or changes dies with
-# the container. If main cannot be seeded, the jobs run with no seed and
-# install everything themselves, which is slower but no less strict.
+# Ruby, origin/main's commit and the UTC day, and built once, so a new main
+# or a new day builds a new seed (picking up new gem releases, as hosted
+# CI's fresh resolution would) and an old one is never reused; older seeds
+# are then removed. If main cannot be seeded, each job's offline install
+# fails, unless --online-install lets it fetch the gems itself.
 SEED=""
 seed_cache() {
-  local ruby="$1" volume="reanimator-ci-seed-$1-$MAIN_KEY" old
+  local ruby="$1" volume="reanimator-ci-seed-$1-$MAIN_KEY-$SEED_DAY" old
   SEED=""
   if [ "$(docker volume inspect -f '{{index .Labels "reanimator.ci.seed"}}' "$volume" 2>/dev/null)" = "$ruby" ] &&
     container --quiet --network none -v "$volume:/seed:ro" "ruby:$ruby" test -f /seed/.complete; then
@@ -210,7 +225,7 @@ touch /bundle/.complete"' >&2; then
     SEED="$volume"
     remove_older_seeds "$ruby" "$volume"
   else
-    echo "bin/ci: warning: could not build the Ruby $ruby gem cache from origin/main ($MAIN_SHA); this job installs every gem itself." >&2
+    echo "bin/ci: could not build the Ruby $ruby gem seed from origin/main ($MAIN_SHA); its jobs cannot install offline." >&2
     docker volume rm -f "$volume" >/dev/null 2>&1 || true
   fi
 }
@@ -231,20 +246,39 @@ remove_older_seeds() {
 # Hosted runners are not root, and specs that expect a permission error only
 # get one from an unprivileged user, so the job runs as one.
 in_ruby() {
-  local ruby="$1" script="$2" seed=() cache
+  local ruby="$1" script="$2" seed=() cache missing
   seed_cache "$ruby"
   [ -z "$SEED" ] || seed=(-v "$SEED:/seed:ro")
-  # The job's own gem directory, shared by its install and run steps only.
-  cache="reanimator-ci-run-$$-${#VOLUMES[@]}"
+  # The job's own gem directory. The install step writes it, running the
+  # tree's Gemfile and gemspec, and the job reads it, running the same
+  # tree's code; neither can do anything to the other that the tree's own
+  # specs could not do directly. The job mounts it read-only, and it is
+  # removed with the run.
+  cache="reanimator-ci-run-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+  if docker volume inspect "$cache" >/dev/null 2>&1; then
+    echo "bin/ci: a volume named $cache already exists; refusing to reuse it." >&2
+    return 1
+  fi
   VOLUMES+=("$cache")
   docker volume create "$cache" >/dev/null
-  if ! install_gems "$ruby" "$cache" --local --network none "${seed[@]+"${seed[@]}"}"; then
-    echo "bin/ci: warning: Ruby $ruby: there is no complete gem seed from origin/main, or it lacks a gem this tree needs, so its install runs with the network on, where the tree's Gemfile and gemspec can reach this machine's services (host.docker.internal). The job itself still runs offline." >&2
-    install_gems "$ruby" "$cache" "" || return 1
+  if [ "$online" = 1 ]; then
+    ONLINE_USED=1
+    echo "bin/ci: Ruby $ruby: installing gems with the network on (--online-install): the tree's Gemfile and gemspec can reach this machine's services (host.docker.internal) while they install." >&2
+    install_gems "$ruby" "$cache" "" "${seed[@]+"${seed[@]}"}" || return 1
+  elif ! install_gems "$ruby" "$cache" --local --network none "${seed[@]+"${seed[@]}"}"; then
+    missing="$(grep -o "Could not find gem '[^']*'" "$TREE/install.log" | head -3 | tr '\n' ' ' || true)"
+    if [ -z "$SEED" ]; then
+      echo "bin/ci: Ruby $ruby: there is no gem seed from origin/main, so the gems cannot be installed offline; this job fails. Pass --online-install to fetch them with the network on." >&2
+    elif [ -n "$missing" ]; then
+      echo "bin/ci: Ruby $ruby: the gem seed from origin/main lacks what this tree needs (${missing% }); this job fails. Pass --online-install to fetch it with the network on." >&2
+    else
+      echo "bin/ci: Ruby $ruby: the offline gem install failed (see above); this job fails." >&2
+    fi
+    return 1
   fi
   # shellcheck disable=SC2016 # expanded inside the container
   container --init --quiet --network none "${NAMESPACES[@]}" \
-    -v "$TREE/repo:/src:ro" -v "$cache:/bundle" \
+    -v "$TREE/repo:/src:ro" -v "$cache:/bundle:ro" \
     -e PREPARE="$prepare" -e SCRIPT="$script" \
     "ruby:$ruby" bash -c 'set -e
 useradd --create-home runner
@@ -253,7 +287,8 @@ $SCRIPT"'
 }
 
 # Installs the tree's gems into the job's cache, copying the seed in first
-# when it is complete. $3 is --local (offline, from the seed) or empty.
+# when it is complete. $3 is --local (offline, from the seed) or empty; the
+# rest are docker run options. Its output is kept in $TREE/install.log.
 install_gems() {
   local ruby="$1" cache="$2" offline="$3"
   shift 3
@@ -269,7 +304,11 @@ git config --global --add safe.directory \"*\"
 git clone --quiet --no-local /src ~/work
 cd ~/work
 bundle config set --local path /bundle >/dev/null
-bundle install --quiet $OFFLINE"' >&2
+bundle install --quiet $OFFLINE"' >"$TREE/install.log" 2>&1 || {
+    cat "$TREE/install.log" >&2
+    return 1
+  }
+  cat "$TREE/install.log" >&2
 }
 
 # Callers run jobs as `job || ...`, where bash ignores set -e, so a job with
@@ -298,7 +337,10 @@ job_secrets() {
     git file:///repo --branch HEAD --results=verified,unknown --fail --no-update
 }
 
-jobs=("$@")
+jobs=()
+for arg in "$@"; do
+  [ "$arg" = --online-install ] || jobs+=("$arg")
+done
 [ ${#jobs[@]} -gt 0 ] || jobs=(test steward secrets)
 for job in "${jobs[@]}"; do
   case "$job" in
@@ -322,4 +364,6 @@ if [ ${#failed[@]} -gt 0 ]; then
   echo "bin/ci: FAILED ($SUBJECT): $(printf '%s ' "${failed[@]}")" >&2
   exit 1
 fi
-echo "bin/ci: all jobs passed ($SUBJECT): $(printf '%s ' "${jobs[@]}")"
+exposed=""
+[ "$ONLINE_USED" = 0 ] || exposed=" (with --online-install: the tree's Gemfile and gemspec ran with the network on and could reach this machine)"
+echo "bin/ci: all jobs passed ($SUBJECT): $(printf '%s ' "${jobs[@]}")$exposed"

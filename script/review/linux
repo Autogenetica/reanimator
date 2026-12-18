@@ -82,9 +82,9 @@
 #   GITHUB_TOKEN in COMMAND's environment.
 #
 # Gems: the container installs into its own /bundle, which dies with it,
-# copied first from the seed volume reanimator-ci-seed-VERSION-COMMIT that
-# bin/ci builds from `git archive origin/main` (run bin/ci once if it is
-# missing). COMMIT, and the copy of this script that is trusted, come from
+# copied first from the seed volume reanimator-ci-seed-VERSION-COMMIT-DAY
+# that bin/ci builds from `git archive origin/main` once per main commit
+# and UTC day (run bin/ci once if today's is missing). COMMIT, and the copy of this script that is trusted, come from
 # origin/main of the checkout this script was started from (or that mutate
 # names in REANIMATOR_REVIEW_ROOT), never from --src, whose origin the tree
 # under review chooses. Nothing a run does can write the seed: it is
@@ -209,7 +209,7 @@ fi
 mounts=(-v "$src:/src:ro")
 [ -z "$fixtures" ] || mounts+=(-v "$fixtures:/fx:ro")
 main="$(git -C "$checkout" rev-parse --short=12 origin/main 2>/dev/null || true)"
-seed="reanimator-ci-seed-$ruby-$main"
+seed="reanimator-ci-seed-$ruby-$main-$(date -u +%Y%m%d)"
 # Only a seed bin/ci built and labelled: naming a volume that does
 # not exist would create an empty one. Setup copies it only if complete.
 if [ -n "$main" ] && [ "$(docker volume inspect -f '{{index .Labels "reanimator.ci.seed"}}' "$seed" 2>/dev/null)" = "$ruby" ]; then
