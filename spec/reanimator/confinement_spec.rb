@@ -526,7 +526,7 @@ RSpec.describe Reanimator::Confinement do
       limits = Reanimator::ResourceLimits.new(cpu_seconds: 1)
       prefix = Reanimator::Confinement::Linux.prefix(workspace: workspace, host: Reanimator::CheckEnvironment.base,
         secrets: Reanimator::Secrets.none, limits: limits, net: false)
-      result = Reanimator::BoundedCommand.run(%(ruby -e 'loop {}'), chdir: workspace, timeout: 20,
+      result = Reanimator::BoundedCommand.run(%(exec ruby -e 'loop {}'), chdir: workspace, timeout: 20,
         env: Reanimator::CheckEnvironment.base, prefix: prefix, rlimits: limits.spawn_options)
 
       expect(limits.met_by(result)).to eq(:cpu_seconds)
