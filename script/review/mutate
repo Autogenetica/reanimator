@@ -25,12 +25,26 @@
 # name, or a mutation whose `to` equals its `from` is refused before
 # anything runs.
 #
-# Each mutation is applied, alone, to a copy of the source tree, the command
-# is run there, and the file is put back before the next one. The checkout
-# itself is never written, and the command runs with an environment cleared
-# of what points it back at the checkout: Bundler's variables (so
+# Which copy of this script runs: the one on origin/main. A pull request
+# under review can edit this file, so when this checkout's copy differs
+# from origin/main's, origin/main's copies of mutate and linux run instead,
+# and the script says which ran. --self runs this checkout's copies, for
+# developing the tools themselves, and says they are untrusted.
+#
+# Every run (the baseline and each mutation) gets a fresh copy of the
+# source tree: its tracked files, as they are in the working tree
+# (uncommitted edits to tracked files included; untracked and ignored files
+# such as .env, .claude/ or tmp/ never). Nothing one run leaves behind can
+# change the next verdict, and the checkout itself is never written. A
+# mutation whose file is a symbolic link, or resolves outside the copy, is
+# not applied. The command runs with an environment cleared of what points
+# it back at the checkout: Bundler's variables (so
 # `bundle exec script/review/mutate` tests the copy, not this tree),
 # RUBYOPT, RUBYLIB, and any GEM_* naming the checkout.
+#
+# Without --linux the command runs on this machine, as you, with your
+# environment, files and network: use that only for a tree you trust. A
+# tree under adversarial review goes through --linux.
 #
 # Outcomes:
 #   killed         the command failed with a failing example, or RSpec could
@@ -41,9 +55,11 @@
 #   ERROR          the command failed some other way (it crashed, or Docker,
 #                  apt or bundle failed), which says nothing about the guard;
 #                  pass --any-failure-kills for a command that is not RSpec
-#   DID NOT APPLY  `from` does not occur exactly once in the file; a silent
-#                  non-applying mutant reads as killed or survived for the
-#                  wrong reason, and has cost a review session real time
+#   DID NOT APPLY  `from` does not occur exactly once in the file, or the
+#                  file is missing, a symbolic link, or outside the copy; a
+#                  silent non-applying mutant reads as killed or survived
+#                  for the wrong reason, and has cost a review session real
+#                  time
 #
 # The command first runs on the unmutated copy; if that does not pass,
 # nothing is reported, since a failing suite would kill every mutant.
@@ -61,17 +77,22 @@
 #   --linux-args ARGS    extra script/review/linux options, e.g. "--root"
 #   --only NAME,...      run only these mutations
 #   --timeout SECONDS    per run (default 600)
-#   --src DIR            the source tree (default: this checkout)
+#   --src DIR            the source tree, a git work tree (default: this
+#                        checkout)
 #   --skip-baseline      do not run the unmutated copy first
 #   --any-failure-kills  count any failure as killed, for a command whose
 #                        output is not RSpec's
+#   --self               run this checkout's copies of mutate and linux
+#                        (untrusted)
 #
 # Exit status: 0 when every mutation applied and was killed, 1 otherwise,
-# 2 for a plan that is refused, 130 or 143 when interrupted.
+# 2 for a plan that is refused, 130 or 143 when interrupted, and 1 when
+# there is no trusted copy to run.
 # This is review tooling and is not shipped in the gem.
 
 require "fileutils"
 require "optparse"
+require "rbconfig"
 require "shellwords"
 require "tmpdir"
 require "yaml"
@@ -79,6 +100,50 @@ require "yaml"
 module Review
   # A plan, or an option, that cannot be run as written.
   class PlanError < StandardError; end
+
+  # Runs origin/main's copy of the review tools in place of this one.
+  module Trust
+    TOOLS = %w[mutate linux].freeze
+
+    module_function
+
+    # @return [String] the checkout this was started from
+    def ensure!(argv, untrusted:)
+      root = ENV["REANIMATOR_REVIEW_ROOT"] || File.expand_path("../..", __dir__)
+      system("git", "-C", root, "fetch", "--quiet", "origin", "main", err: File::NULL) or
+        warn "mutate: warning: could not fetch origin/main; trusting the last one fetched."
+      if untrusted
+        warn "mutate: running this checkout's copies of mutate and linux (--self). UNTRUSTED: the tree under review can change them."
+        return root
+      end
+      trusted = show(root, "mutate") or
+        abort "mutate: origin/main has no script/review/mutate to trust; pass --self to run this checkout's copy, untrusted."
+      if trusted == File.binread(__FILE__)
+        warn "mutate: running origin/main's copy."
+        return root
+      end
+      abort "mutate: origin/main's copy does not match itself; refusing to loop." if ENV["REANIMATOR_REVIEW_TRUSTED"]
+      exec_trusted(root, argv)
+    end
+
+    def exec_trusted(root, argv)
+      dir = Dir.mktmpdir("reanimator-review")
+      FileUtils.mkdir_p(File.join(dir, "script/review"))
+      TOOLS.each do |tool|
+        text = show(root, tool) or next
+        File.binwrite(File.join(dir, "script/review", tool), text)
+        File.chmod(0o755, File.join(dir, "script/review", tool))
+      end
+      warn "mutate: this checkout's copy differs from origin/main's; running origin/main's instead. Pass --self to run this one, untrusted."
+      env = {"REANIMATOR_REVIEW_TRUSTED" => "1", "REANIMATOR_REVIEW_ROOT" => root, "REANIMATOR_REVIEW_TMP" => dir}
+      exec(env, RbConfig.ruby, File.join(dir, "script/review/mutate"), *argv)
+    end
+
+    def show(root, tool)
+      text = IO.popen(["git", "-C", root, "show", "origin/main:script/review/#{tool}"], err: File::NULL, &:read)
+      $?.success? ? text.b : nil
+    end
+  end
 
   # One {file, from, to} substitution.
   Mutation = Struct.new(:name, :file, :from, :to)
@@ -129,21 +194,20 @@ module Review
     STOP_GRACE = 10 # seconds between TERM and KILL
     DRAIN_GRACE = 2 # seconds to finish reading output after the command exits
 
-    def initialize(copy:, src:, command:, timeout:, linux: false, linux_args: nil)
-      @copy = copy
+    def initialize(src:, command:, timeout:, linux: false, linux_args: nil, untrusted: false)
       @src = src
       @command = command
       @timeout = timeout
       @linux = linux
-      @linux_args = Shellwords.split(linux_args.to_s)
+      @linux_args = [*("--self" if untrusted), *Shellwords.split(linux_args.to_s)]
       @runs = 0
     end
 
     # @return [Run]
-    def call
+    def call(copy)
       container = "reanimator-mutate-#{Process.pid}-#{@runs += 1}" if @linux
       reader, writer = IO.pipe
-      pid = Process.spawn(environment, *argv(container), chdir: @copy, out: writer, err: writer,
+      pid = Process.spawn(environment, *argv(container, copy), chdir: copy, out: writer, err: writer,
         in: File::NULL, pgroup: true, unsetenv_others: true)
       writer.close
       output = +""
@@ -167,9 +231,9 @@ module Review
 
     private
 
-    def argv(container)
+    def argv(container, copy)
       return ["bash", "-c", @command] unless @linux
-      [LINUX, "--name", container, "--src", @copy, *@linux_args, "--", @command]
+      [LINUX, "--name", container, "--src", copy, *@linux_args, "--", @command]
     end
 
     # The caller's environment without what would point the command back at
@@ -177,6 +241,8 @@ module Review
     def environment
       env = defined?(Bundler) ? Bundler.unbundled_env : ENV.to_h
       roots = [@src, File.realpath(@src)].uniq
+      env = env.reject { |key, _| key.start_with?("REANIMATOR_REVIEW_") }
+      env["REANIMATOR_REVIEW_ROOT"] = @src if @linux # where linux finds origin/main
       env.reject do |key, value|
         key.start_with?("BUNDLE_", "BUNDLER_") && roots.any? { |r| value.include?(r) } ||
           %w[BUNDLE_GEMFILE BUNDLE_LOCKFILE BUNDLE_BIN_PATH BUNDLER_SETUP].include?(key) ||
@@ -230,15 +296,12 @@ module Review
       command, mutations = Plan.load(@options.fetch(:file))
       command = @options[:command] || command or raise PlanError, "no command; give --command or `command:`"
       mutations = select(mutations)
-      Dir.mktmpdir("reanimator-mutate") do |dir|
-        copy = File.join(dir, "src")
-        copy_tree(@options.fetch(:src), copy)
-        runner = Runner.new(copy: copy, src: @options.fetch(:src), command: command, timeout: @options.fetch(:timeout),
-          linux: @options[:linux], linux_args: @options[:linux_args])
-        return 1 unless baseline_passes?(runner)
-        results = mutations.map { |mutation| report(mutation, attempt(mutation, copy, runner)) }
-        summarise(results)
-      end
+      @files = tracked_files(@options.fetch(:src))
+      runner = Runner.new(src: @options.fetch(:src), command: command, timeout: @options.fetch(:timeout),
+        linux: @options[:linux], linux_args: @options[:linux_args], untrusted: @options[:self])
+      return 1 unless baseline_passes?(runner)
+      results = mutations.map { |mutation| report(mutation, attempt(mutation, runner)) }
+      summarise(results)
     end
 
     private
@@ -250,16 +313,29 @@ module Review
       mutations.select { |m| only.include?(m.name) }
     end
 
-    def copy_tree(from, to)
-      FileUtils.mkdir_p(to)
-      Dir.children(from).reject { |c| %w[.git tmp coverage pkg].include?(c) }.each do |child|
-        FileUtils.cp_r(File.join(from, child), to)
+    def tracked_files(src)
+      listed = IO.popen(["git", "-C", src, "ls-files", "-z"], err: File::NULL, &:read)
+      raise PlanError, "#{src} is not a git work tree; only its tracked files are copied" unless $?.success?
+      listed.split("\0").select { |f| File.exist?(File.join(src, f)) || File.symlink?(File.join(src, f)) }
+    end
+
+    # A fresh copy of the tracked files for one run, removed afterwards.
+    def with_copy
+      Dir.mktmpdir("reanimator-mutate") do |dir|
+        copy = File.join(File.realpath(dir), "src")
+        @files.each do |f|
+          from = File.join(@options.fetch(:src), f)
+          to = File.join(copy, f)
+          FileUtils.mkdir_p(File.dirname(to))
+          File.symlink?(from) ? File.symlink(File.readlink(from), to) : FileUtils.cp(from, to, preserve: true)
+        end
+        yield copy
       end
     end
 
     def baseline_passes?(runner)
       return true if @options[:skip_baseline]
-      run = runner.call
+      run = with_copy { |copy| runner.call(copy) }
       return true if run.status.success? && !run.timed_out
       why = run.timed_out ? "times out" : "fails"
       warn "mutate: the command #{why} on the unmutated tree, so no mutant can be judged:"
@@ -268,19 +344,28 @@ module Review
     end
 
     # @return [Array(Symbol, String)] the outcome and a line of detail
-    def attempt(mutation, copy, runner)
-      path = File.join(copy, mutation.file)
-      return [:not_applied, "no such file #{mutation.file}"] unless File.file?(path)
-      original = File.binread(path)
-      count = original.scan(mutation.from).size
-      return [:not_applied, "`from` not found in #{mutation.file}"] if count.zero?
-      return [:not_applied, "`from` occurs #{count} times in #{mutation.file}; add context so it is unique"] if count > 1
-      begin
-        File.binwrite(path, original.sub(mutation.from) { mutation.to })
-        judge(runner.call)
-      ensure
-        File.binwrite(path, original)
+    def attempt(mutation, runner)
+      with_copy do |copy|
+        path = File.join(copy, mutation.file)
+        refusal = unusable(path, copy, mutation.file)
+        next [:not_applied, refusal] if refusal
+        original = File.binread(path)
+        from, to = mutation.from.b, mutation.to.b
+        count = original.scan(from).size
+        next [:not_applied, "`from` not found in #{mutation.file}"] if count.zero?
+        next [:not_applied, "`from` occurs #{count} times in #{mutation.file}; add context so it is unique"] if count > 1
+        File.binwrite(path, original.sub(from) { to })
+        judge(runner.call(copy))
       end
+    end
+
+    # Why a mutation's file cannot be written in the copy, if it cannot: a
+    # write through a link could land outside the copy, even in the checkout.
+    def unusable(path, copy, file)
+      return "#{file} is a symbolic link; mutate the file it points to" if File.symlink?(path)
+      return "no such file #{file}" unless File.file?(path)
+      real = File.realpath(path)
+      "#{file} resolves outside the copy (#{real})" unless real.start_with?(copy + File::SEPARATOR)
     end
 
     def judge(run)
@@ -318,7 +403,10 @@ module Review
 end
 
 if $PROGRAM_NAME == __FILE__
-  options = {src: File.expand_path("../..", __dir__), timeout: 600}
+  untrusted = ARGV.include?("--self")
+  root = Review::Trust.ensure!(ARGV.reject { |a| a == "--self" }, untrusted: untrusted)
+  at_exit { FileUtils.rm_rf(ENV["REANIMATOR_REVIEW_TMP"]) if ENV["REANIMATOR_REVIEW_TMP"] }
+  options = {src: root, timeout: 600, self: untrusted}
   parser = OptionParser.new do |o|
     o.banner = "Usage: script/review/mutate PLAN [options] (see the header of this file)"
     o.on("--command CMD") { |v| options[:command] = v }
@@ -329,6 +417,7 @@ if $PROGRAM_NAME == __FILE__
     o.on("--src DIR") { |v| options[:src] = File.expand_path(v) }
     o.on("--skip-baseline") { options[:skip_baseline] = true }
     o.on("--any-failure-kills") { options[:any_failure_kills] = true }
+    o.on("--self") { options[:self] = true }
   end
   begin
     parser.parse!
