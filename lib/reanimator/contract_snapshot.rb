@@ -17,11 +17,17 @@ module Reanimator
     # exists to be written down and read back, so the moment it records reads
     # the same whether it was just taken or loaded from a file.
     attr_reader :repository, :origin, :intent, :profile, :security_posture, :autonomy,
-      :protected_paths, :criteria, :waivers, :support_matrix, :security_controls, :taken_at
+      :protected_paths, :criteria, :waivers, :support_matrix, :security_controls, :taken_at,
+      :secret_paths, :secret_env, :limits
 
+    # secret_paths, secret_env and limits are what the contract declares
+    # (ADR-010): paths and names it hides from executed checks, and the
+    # resource limits it changes from the defaults. A snapshot recorded
+    # before they existed has none, which reads as hiding nothing extra and
+    # the default limits - what such a contract resolves to.
     def initialize(repository:, intent:, profile:, security_posture:, autonomy: {},
       protected_paths: [], criteria: [], waivers: [], support_matrix: [],
-      security_controls: [], origin: nil, taken_at: nil)
+      security_controls: [], origin: nil, taken_at: nil, secret_paths: [], secret_env: [], limits: {})
       @repository = immutable(repository)
       @origin = immutable(origin)
       @intent = intent
@@ -33,6 +39,9 @@ module Reanimator
       @waivers = immutable(waivers)
       @support_matrix = immutable(support_matrix)
       @security_controls = immutable(security_controls)
+      @secret_paths = immutable(secret_paths)
+      @secret_env = immutable(secret_env)
+      @limits = immutable(limits)
       @taken_at = taken_at.is_a?(Time) ? taken_at.iso8601 : taken_at
       freeze
     end
@@ -72,6 +81,9 @@ module Reanimator
         waivers: contract.waivers.map { |waiver| record_waiver(waiver) },
         support_matrix: discovered_matrix(discovery),
         security_controls: discovered_controls(discovery),
+        secret_paths: contract.secrets.paths,
+        secret_env: contract.secrets.env,
+        limits: contract.limits.declared,
         taken_at: taken_at
       )
     end
@@ -125,9 +137,35 @@ module Reanimator
         waivers: Array(data[:waivers]).map { |waiver| restore_waiver(waiver) },
         support_matrix: Array(data[:support_matrix]).map(&:to_s),
         security_controls: Array(data[:security_controls]).map(&:to_sym),
+        secret_paths: names(data, :secret_paths),
+        secret_env: names(data, :secret_env),
+        limits: recorded_limits(data[:limits]),
         taken_at: data[:taken_at]
       )
     end
+
+    # A recorded list of names; anything else is a damaged snapshot, refused
+    # as one rather than read as "nothing hidden".
+    def self.names(data, field)
+      list = data[field]
+      return [] if list.nil?
+      return list if list.is_a?(Array) && list.all?(String)
+
+      raise ContractError, "That is not a valid contract snapshot: #{field} must be a list of names, got #{list.inspect}."
+    end
+    private_class_method :names
+
+    # Recorded limits: known names with whole positive numbers.
+    def self.recorded_limits(limits)
+      return {} if limits.nil?
+      unless limits.is_a?(Hash) && limits.all? { |key, value| ResourceLimits::KEYS.include?(key.to_sym) && value.is_a?(Integer) && value.positive? }
+        raise ContractError, "That is not a valid contract snapshot: limits must map #{ResourceLimits::KEYS.join(", ")} " \
+          "to whole numbers, got #{limits.inspect}."
+      end
+
+      limits.to_h { |key, value| [key.to_sym, value] }
+    end
+    private_class_method :recorded_limits
 
     def self.restore_criterion(criterion)
       {
@@ -185,14 +223,20 @@ module Reanimator
     # origin.
     def origin_identity = Git.remote_identity(origin)
 
+    # Every resource limit as it applies: declared, or the default.
+    def effective_limits = ResourceLimits::DEFAULTS.merge(limits)
+
+    # The confinement declarations appear only when made, so the snapshot of
+    # a contract that makes none keeps the form it had before they existed.
     def to_h
       {
         repository: repository, origin: origin,
         taken_at: taken_at,
         intent: intent, profile: profile, security_posture: security_posture,
         autonomy: autonomy, protected_paths: protected_paths, criteria: criteria,
-        waivers: waivers, support_matrix: support_matrix, security_controls: security_controls
-      }
+        waivers: waivers, support_matrix: support_matrix, security_controls: security_controls,
+        secret_paths: secret_paths, secret_env: secret_env, limits: limits
+      }.reject { |key, value| %i[secret_paths secret_env limits].include?(key) && value.empty? }
     end
 
     def to_json(*args) = JSON.pretty_generate(to_h, *args)

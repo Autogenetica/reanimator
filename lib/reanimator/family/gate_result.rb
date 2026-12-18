@@ -7,7 +7,7 @@ module Reanimator
     # repository that ran CI", so a result carries the relationship it was
     # proving, not just a repository name.
     class GateResult
-      STATUSES = %i[verified failed missing_evidence planned skipped].freeze
+      STATUSES = %i[verified failed error missing_evidence planned skipped].freeze
 
       attr_reader :gate, :relationship, :status, :detail, :duration
 
@@ -27,8 +27,9 @@ module Reanimator
 
       def failed? = status == :failed
 
-      # Not proven yet: nothing ran, or no downstream proof exists.
-      def unresolved? = %i[missing_evidence planned skipped].include?(status)
+      # Not proven yet: nothing ran, no downstream proof exists, or the check
+      # could not tell (it met a resource limit, or could not be confined).
+      def unresolved? = %i[error missing_evidence planned skipped].include?(status)
 
       # The exact edge this result speaks for.
       def edge

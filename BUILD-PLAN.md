@@ -63,8 +63,8 @@ patch:
 | 08 | Agent connections, commissioning, routing | done |
 | 09 | Acceptance criteria, verifier isolation, waivers | done |
 | 10 | Repository families & compatibility graphs | done |
-| 11 | Autonomy ladder & permission model | ladder done; **`submit` rung paused** (needs §12 isolation; PR #14) |
-| 12 | Security controls | done — denied egress enforced on Linux, refused elsewhere (Slice 1) |
+| 11 | Autonomy ladder & permission model | ladder done; **`submit` rung paused** (paused until Linux confinement, PR #33, is merged and has passed review; then per ADR-010 decision 5; PR #14) |
+| 12 | Security controls | done on Linux — denied egress (Slice 1) and confinement, environment allowlist and resource limits (ADR-010) enforced; refused or stated elsewhere; macOS confinement not yet |
 | 13/17 | Bounded repair & run ledger | done (no writes) |
 | 14–15 | Baseline & proof-of-life | done |
 | 16 | Escalation | done — exit status 2 + Actions annotations/summary (Slice 3) |
@@ -72,8 +72,10 @@ patch:
 | 19 | Portability | satisfied by ADR-004 (agents as replaceable adapters) |
 | 20 | v1 defaults | done (autonomy defaults, posture defaults, Ruby/Rails first) |
 
-Slices 1, 3 and 4 are done. Slice 2 is paused until §12 user and filesystem
-isolation exists, and Slice 5 remains. They are ordered by how much the rest
+Slices 1, 3 and 4 are done. Slice 2 was paused until §12 user and filesystem
+isolation existed; it stays paused until the Linux confinement in ADR-010
+(PR #33) is merged and has passed review.
+Slice 5 remains. They are ordered by how much the rest
 depends on them.
 
 ---
@@ -97,9 +99,10 @@ a decision consumed by every execution path (`BaselineRunner` → `Evaluators::C
 - `RepairRun` now stops safely when its baseline did not execute, instead of
   reading zero failures as "all required criteria pass".
 
-Not done, and still listed in `SECURITY.md`: user, filesystem and resource
-isolation. An executed check runs as the invoking user and can write outside
-its disposable copy.
+User, filesystem and resource isolation followed in ADR-010: on Linux each
+check is confined to its workspace, given an environment allowlist and held to
+resource limits, all proven by probe; `strict` and `local` refuse where that
+cannot be proven, and macOS confinement (Apple `container`) is not built yet.
 
 The original brief follows.
 
@@ -311,7 +314,7 @@ have to display.
 ## Verifying you have not broken anything
 
 ```bash
-bundle exec rake                                  # 447 examples (1 pending off Linux), StandardRB
+bundle exec rake                                  # 548 examples (25 pending off Linux, 2 on it as an ordinary user), StandardRB
 bundle exec exe/reanimator baseline . --execute    # ALIVE — 100% (3/3 required; 9 criteria verified)
 bundle exec exe/reanimator contract .              # posture, criteria, protected paths
 bundle exec exe/reanimator drift .                 # obligations, or drift if recorded

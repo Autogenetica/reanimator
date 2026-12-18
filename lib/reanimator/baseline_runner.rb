@@ -15,9 +15,9 @@ module Reanimator
   # disposable workspace" and "the baseline is read-only with respect to
   # repository source"). Inspection-only evaluators still read the original.
   #
-  # Execution has a third gate: the security posture's network rule
-  # ({EgressControl}). A posture that denies egress either runs every command
-  # in an empty network namespace or refuses to execute - never unprotected.
+  # Execution has a third gate: the {ExecutionBoundary}. A posture that denies
+  # egress or requires confinement either runs every command inside what it
+  # promises or refuses to execute - never unprotected.
   class BaselineRunner
     # The criterion a run reports when a detector crashed - see
     # #incomplete_discovery.
@@ -51,7 +51,7 @@ module Reanimator
       results = contract.criteria.map do |criterion|
         Evaluators.for(
           criterion, contract: contract, execute: execution_allowed?,
-          timeout: timeout, execution_root: execution_root, egress: egress
+          timeout: timeout, execution_root: execution_root, boundary: boundary
         ).call
       end
       results = apply_waivers(results) + incomplete_discovery
@@ -62,7 +62,7 @@ module Reanimator
         state: ProofOfLife.assess(contract, results),
         generated_at: now,
         executed: executing?,
-        egress: egress,
+        boundary: boundary,
         execution_requested: execute
       )
     end
@@ -98,18 +98,18 @@ module Reanimator
       Reanimator.configuration.execution_permitted?(execute)
     end
 
-    # Whether commands actually run: execution is allowed and the posture's
-    # network rule can be honored on this host.
+    # Whether commands actually run: execution is allowed and what the
+    # posture requires can be honored on this host.
     def executing?
-      execution_allowed? && !egress.refused?
+      execution_allowed? && !boundary.refused?
     end
 
     # Only decided when execution is requested, so a read-only baseline never
     # probes the host for namespace support.
-    def egress
+    def boundary
       return unless execution_allowed?
 
-      @egress ||= EgressControl.for(contract.security_posture)
+      @boundary ||= ExecutionBoundary.for_contract(contract)
     end
 
     def now

@@ -67,14 +67,15 @@ module Reanimator
         "#{rate}% (#{rated.count(&:verified?)}/#{rated.size} required#{upkeep}"
       end
 
-      # States what actually happened, including the network rule: an executed
-      # run says whether egress was denied, and a refused run says why nothing ran.
+      # States what actually happened: an executed run says whether egress was
+      # denied, whether checks were confined and under which limits, and a
+      # refused run says why nothing ran.
       def mode
-        egress = @baseline.egress
+        boundary = @baseline.boundary
         if @baseline.execution_refused?
-          "not executed — #{egress.reason}"
+          "not executed — #{boundary.refusal}"
         elsif @baseline.executed?
-          "executed (bounded, read-only; #{egress.reason})"
+          "executed (bounded, read-only; #{boundary.summary})"
         else
           "read-only (planned)"
         end

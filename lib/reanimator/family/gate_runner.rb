@@ -9,9 +9,8 @@ module Reanimator
     #
     # Execution is opt-in exactly as it is for a baseline: by default the runner
     # reports what it *would* prove, so the graph is useful before anyone grants
-    # the right to run anything. When it does run, the check is held to the
-    # downstream member's network rule ({EgressControl}), as its own baseline
-    # would be.
+    # the right to run anything. When it does run, the check is held inside
+    # the downstream member's {ExecutionBoundary}, as its own baseline would be.
     class GateRunner
       # A downstream member proves itself with its smoke script when it has one
       # (the section 10 example uses bin/smoke), else its discovered tests.
@@ -46,15 +45,17 @@ module Reanimator
       end
 
       def run_check(gate, member, check)
-        egress = EgressControl.for(posture_of(member))
-        return result(gate, :skipped, detail: "Not run in #{member.full_name}: #{egress.reason}.") if egress.refused?
+        boundary = boundary_of(member)
+        return result(gate, :skipped, detail: "Not run in #{member.full_name}: #{boundary.refusal}.") if boundary.refused?
 
         outcome = Isolation.copy(member.path) do |workspace|
-          BoundedCommand.run(check, chdir: workspace, timeout: timeout, prefix: egress.prefix)
+          boundary.run(check, workspace: workspace, timeout: timeout)
         end
 
         if outcome.success?
           result(gate, :verified, detail: "#{check} passed in #{member.full_name}.", duration: outcome.duration)
+        elsif (unproven = boundary.unproven(outcome))
+          result(gate, :error, detail: "#{check} in #{member.full_name}: #{unproven}", duration: outcome.duration)
         else
           reason = outcome.timed_out? ? "timed out after #{timeout}s" : "failed"
           result(gate, :failed, detail: "#{check} #{reason} in #{member.full_name}.", duration: outcome.duration)
@@ -73,12 +74,16 @@ module Reanimator
         nil
       end
 
-      # The member's own effective posture. A member whose contract cannot be
-      # resolved is held to strict - unknown means deny, not allow.
-      def posture_of(member)
-        EffectivePolicyResolver.new(Repository.at(member.path)).resolve.security_posture
-      rescue Error
-        SecurityPosture[:strict]
+      # The member's own boundary, from its effective contract. A member whose
+      # contract cannot be resolved is held to strict - unknown means deny,
+      # not allow.
+      def boundary_of(member)
+        contract = begin
+          EffectivePolicyResolver.new(Repository.at(member.path)).resolve
+        rescue Error
+          nil
+        end
+        contract ? ExecutionBoundary.for_contract(contract) : ExecutionBoundary.for(SecurityPosture[:strict])
       end
 
       def execution_allowed?
@@ -95,7 +100,7 @@ module Reanimator
 
       def result(gate, status, detail: nil, duration: nil)
         GateResult.new(
-          gate: gate, status: status, detail: detail, duration: duration,
+          gate: gate, status: status, detail: Printable.text(detail), duration: duration,
           relationship: family.relationship_between(gate.on, gate.requires_repository)
         )
       end

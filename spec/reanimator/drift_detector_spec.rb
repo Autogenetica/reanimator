@@ -123,6 +123,31 @@ RSpec.describe Reanimator::DriftDetector do
     end
   end
 
+  # Review of #33: hiding less from executed checks, or letting them use
+  # more, is less protection than before.
+  describe "what executed checks may see and use" do
+    it "flags a secret path or environment name no longer hidden, and a raised limit" do
+      before = snapshot(secret_paths: ["~/.aws"], secret_env: ["AWS_PROFILE"], limits: {memory_mb: 2048})
+      report = described_class.between(before, snapshot(limits: {memory_mb: 8192}))
+
+      expect(report.policy_changes.map(&:summary)).to contain_exactly(
+        "secret path removed: ~/.aws", "secret environment name removed: AWS_PROFILE", "limit memory_mb: 2048 → 8192"
+      )
+    end
+
+    it "reads a limit no snapshot records as the default, so older snapshots compare cleanly" do
+      expect(drift(limits: {processes: Reanimator::ResourceLimits::DEFAULTS[:processes]}).changes).to be_empty
+      expect(subjects(drift(limits: {processes: 4096}).policy_changes)).to eq(["limit processes"])
+    end
+
+    it "treats hiding more and lowering a limit as benign" do
+      report = drift(secret_paths: ["/etc/keys"], secret_env: ["TOKEN"], limits: {cpu_seconds: 60})
+
+      expect(report.requires_review?).to be(false)
+      expect(subjects(report.benign_changes)).to contain_exactly("secret path", "secret environment name", "limit cpu_seconds")
+    end
+  end
+
   describe "benign changes - reported, but nobody is interrupted" do
     # The specification's example of drift that is not alarming.
     it "treats a renamed test command as benign" do

@@ -6,6 +6,64 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Executed checks are confined to their workspace on Linux** (ADR-010).
+  With unprivileged user namespaces, each check runs in its own namespaces:
+  the system read-only and its disposable copy the only place a write lands;
+  a private `/tmp`, `/var/tmp` and `/dev/shm`; `$HOME` hidden, with the Ruby,
+  gem and Bundler directories under it kept read-only; a fresh `/proc` showing
+  only its own processes; and nothing it started still running once it ends.
+  The command runs as your own uid in a second namespace with no
+  capabilities, so it cannot unmount what hides your files. Known credential
+  files (`~/.gem/credentials`, `~/.bundle/config`, `~/.netrc`, ...) stay
+  masked even inside kept toolchain directories, and so do the common system
+  sockets (Docker, containerd, D-Bus). The account's home is masked even
+  when `HOME` is unset or wrong. Only the Ruby toolchain is bound back under
+  home. The check gets a `/dev` of its own with only basic devices, and it
+  is never PID 1, so the CPU limit's SIGXCPU reaches it. A probe proves every property on the
+  host before any check is trusted to it, including the process limit, which
+  it runs into rather than reads. As root, confinement is never proven: the
+  kernel holds root to no process limit. `strict` and
+  `local` now *require* confinement and refuse to execute where it cannot be
+  proven (macOS, or Linux without unprivileged user namespaces), as they
+  already did for denied egress; `balanced` and `custom` confine where they
+  can and otherwise say on the `Mode:` line that checks ran unconfined.
+- **No check gets your terminal, descriptors or keyring.** Every executed
+  check starts in a session of its own with `/dev/null` as input and no
+  other descriptor, and on Linux in a new session keyring. So it cannot open
+  or write to the terminal you ran Reanimator from, type commands into your
+  shell (TIOCSTI), write through a descriptor Reanimator inherited, or read
+  your session's keys. What an unconfined check leaves running in its
+  process group is ended when it exits, and control characters a check
+  prints never reach the report.
+- **Stopping Reanimator stops its check.** Ctrl-C and SIGTERM end the check
+  before Reanimator exits. On Linux, SIGKILL of Reanimator ends a confined
+  check too, through the kernel's parent-death signal.
+- **Checks get an environment allowlist, not your environment.** `PATH`,
+  `HOME`, locale, `CI` and the Ruby, gem and Bundler settings that choose a
+  toolchain pass; tokens, `BUNDLE_<HOST>` credentials, proxies and
+  `SSH_AUTH_SOCK` do not. Everywhere, confined or not.
+- **Resource limits:** per process, 30 minutes of CPU, 4 GiB of address
+  space and 1024 open files, and, when confined, 512 processes and one
+  shared tmpfs of 4 GiB per check; set under `security.limits` and capped
+  by the safety floor. Memory across a check's processes and disk in its
+  workspace are not limited, and the `Mode:` line says so. A check that runs into one is an `error`
+  naming the limit and the key that raises it - unproven, not a failure.
+- **`security.secrets`** in `.reanimator.yml` adds paths to hide (`paths:`)
+  and environment names to drop (`env:`); it cannot unhide a default.
+  Declaring either makes confinement required under every posture, since an
+  unconfined check could read a dropped variable from Reanimator's own
+  environment. Drift reports a secret no longer hidden, or a raised limit, as
+  a policy change.
+
+### Changed
+
+- `bin/ci` runs its containers with `--security-opt systempaths=unconfined`
+  as well, so a check's PID namespace can have its own `/proc`, and the
+  stewardship job lifts the runner's user-namespace restriction as the test
+  job does, so this repository proves itself confined.
+
 ### Fixed
 
 - **A malformed `.reanimator.yml` is a contract error, not a crash.** A

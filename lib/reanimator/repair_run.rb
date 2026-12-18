@@ -121,7 +121,7 @@ module Reanimator
     end
 
     def unexecuted_reason(pre)
-      why = pre.execution_refused? ? pre.egress.reason : "execution is disabled (allow_execution is false)"
+      why = pre.execution_refused? ? pre.boundary.refusal : "execution is disabled (allow_execution is false)"
       "Repair needs an executed baseline, and none ran: #{why}."
     end
 
