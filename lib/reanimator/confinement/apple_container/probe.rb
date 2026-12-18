@@ -207,7 +207,7 @@ module Reanimator
             next "a check that timed out kept its container" unless ended
 
             # Past when it would have written, VM boot included.
-            Kernel.sleep([TIMED_OUT_AFTER + 1 + BOOT - (BoundedCommand.clock - started), 0].max)
+            sleep_until(started + TIMED_OUT_AFTER + 1 + BOOT)
             "a check that timed out kept running" if File.exist?(File.join(workspace, "late"))
           end
         end
@@ -234,7 +234,7 @@ module Reanimator
 
         def outlived(orphan)
           Process.wait(orphan[:pid])
-          Kernel.sleep([ORPHAN_AFTER + BOOT - (BoundedCommand.clock - orphan[:started]), 0].max)
+          sleep_until(orphan[:started] + ORPHAN_AFTER + BOOT)
           gone = !backend.query(backend.cli, "inspect", orphan[:name]).success?
           return "a check outlived a Reanimator killed outright" if File.exist?(File.join(orphan[:workspace], "late"))
 
@@ -242,6 +242,9 @@ module Reanimator
         ensure
           backend.teardown(orphan[:name]) if orphan
         end
+
+        # Waits until a moment on BoundedCommand's monotonic clock.
+        def sleep_until(moment) = Kernel.sleep([moment - BoundedCommand.clock, 0].max)
 
         def reason(outcome)
           return "the probe timed out" if outcome.timed_out?
