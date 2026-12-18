@@ -116,9 +116,17 @@ module Reanimator
           FileUtils.mkdir_p(File.join(workspace, "secret-dir"))
           File.write(File.join(workspace, "secret-file"), "token")
           File.write(File.join(workspace, "secret-dir", "credentials"), "token")
-          FileUtils.mkdir_p(File.join(workspace, "origin", ".bundle"))
-          File.write(File.join(workspace, "origin", ".bundle", "config"), "---\n#{KEPT_SETTING}\nBUNDLE_PROBE__EXAMPLE: \"x:token\"\n")
-          {workspace: workspace, home_entry: home_entry, origin: File.join(File.realpath(workspace), "origin")}
+          {workspace: workspace, home_entry: home_entry, origin: plant_origin(workspace)}
+        end
+
+        # A checkout the workspace stands copied from, inside the workspace
+        # (which is bound back, so the private /tmp cannot be what hides it),
+        # whose Bundler config holds a credential beside a setting.
+        def plant_origin(workspace)
+          origin = File.join(File.realpath(workspace), "origin")
+          FileUtils.mkdir_p(File.join(origin, ".bundle"))
+          File.write(File.join(origin, ".bundle", "config"), "---\n#{KEPT_SETTING}\nBUNDLE_PROBE__EXAMPLE: \"x:token\"\n")
+          origin
         end
 
         def environment

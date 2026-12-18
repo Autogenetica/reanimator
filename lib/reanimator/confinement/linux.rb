@@ -152,8 +152,7 @@ module Reanimator
         keep = keep.filter_map { |path| real(path) }
           .select { |path| homes.any? { |home| inside?(path, home) && path != home } }
           .reject { |path| hidden.any? { |secret| inside?(path, secret) } }
-        filtered, unreadable = bundler_configs(host, homes, origin).map { |path| [path, settings_of(path)] }
-          .partition { |_, text| text }
+        filtered, unreadable = bundler_masks(host, homes, origin)
         {
           workspace: workspace,
           covering: covering,
@@ -163,8 +162,7 @@ module Reanimator
           keep: outermost(keep),
           sealed: [runtime_dir].compact,
           filtered: filtered,
-          hidden: (hidden + credential_files(host, homes).filter_map { |path| real(path) } + unreadable.map(&:first) +
-            sockets).uniq
+          hidden: (hidden + credential_files(host, homes).filter_map { |path| real(path) } + unreadable + sockets).uniq
         }
       end
 
@@ -375,6 +373,15 @@ module Reanimator
         listed.concat(homes.map { |home| File.join(home, ".bundle/config") })
         listed.concat(BundlerConfig.under(origin)) if origin && File.directory?(origin)
         listed.filter_map { |path| real(path) }.uniq
+      end
+
+      # Each Bundler config file paired with the settings it keeps, and the
+      # paths of those that cannot be read, which are hidden whole.
+      # @return [Array(Array<Array(String, String)>, Array<String>)]
+      def bundler_masks(env, homes, origin)
+        filtered, unreadable = bundler_configs(env, homes, origin).map { |path| [path, settings_of(path)] }
+          .partition { |_, text| text }
+        [filtered, unreadable.map(&:first)]
       end
 
       # A Bundler config file's settings without its credentials, or nil when
