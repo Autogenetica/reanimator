@@ -26,8 +26,9 @@
 # directory that is not a git work tree (mutate's copies) is copied whole.
 #
 # How it runs, in one container:
-#   1. With --packages, apt-get installs them as root, with the network on
-#      and before any of the tree is in the container.
+#   1. With --packages, apt-get installs them as root, with the network on.
+#      The tree is already mounted read-only at /src (and fixtures at /fx),
+#      but nothing in it has run and nothing has been copied from it yet.
 #   2. The container leaves every network. The tree is copied in and
 #      `bundle install --local` runs as the chosen user, offline, from the
 #      gem seed (below). This evaluates the tree's Gemfile and gemspec: they
@@ -81,9 +82,13 @@
 #   GITHUB_TOKEN in COMMAND's environment.
 #
 # Gems: the container installs into its own /bundle, which dies with it,
-# copied first from a seed volume, reanimator-ci-seed-VERSION-COMMIT, built
-# from `git archive origin/main` the way bin/ci builds it (and shared with
-# it). Nothing a run does can write the seed: it is mounted read-only.
+# copied first from the seed volume reanimator-ci-seed-VERSION-COMMIT that
+# bin/ci builds from `git archive origin/main` (run bin/ci once if it is
+# missing). COMMIT, and the copy of this script that is trusted, come from
+# origin/main of the checkout this script was started from (or that mutate
+# names in REANIMATOR_REVIEW_ROOT), never from --src, whose origin the tree
+# under review chooses. Nothing a run does can write the seed: it is
+# mounted read-only, and copied only if bin/ci marked it complete.
 #
 # Each flag loosens only the throwaway container, never the host. This is
 # review tooling and is not shipped in the gem.
@@ -205,7 +210,9 @@ mounts=(-v "$src:/src:ro")
 [ -z "$fixtures" ] || mounts+=(-v "$fixtures:/fx:ro")
 main="$(git -C "$checkout" rev-parse --short=12 origin/main 2>/dev/null || true)"
 seed="reanimator-ci-seed-$ruby-$main"
-if [ -n "$main" ] && docker volume inspect "$seed" >/dev/null 2>&1; then
+# Only a seed bin/ci built and labelled: naming a volume that does
+# not exist would create an empty one. Setup copies it only if complete.
+if [ -n "$main" ] && [ "$(docker volume inspect -f '{{index .Labels "reanimator.ci.seed"}}' "$seed" 2>/dev/null)" = "$ruby" ]; then
   mounts+=(-v "$seed:/seed:ro")
 elif [ "$online" = 0 ] && [ "$network" = 0 ]; then
   echo "script/review/linux: warning: no gem seed for origin/main ($seed); run bin/ci once to build it, or pass --online-setup." >&2
@@ -227,7 +234,7 @@ setup='set -e
 fail() { echo "script/review/linux: $*" >&2; exit 1; }
 useradd --create-home runner
 mkdir -p /bundle
-[ ! -d /seed ] || cp -a /seed/. /bundle/
+[ ! -f /seed/.complete ] || cp -a /seed/. /bundle/
 chown runner /bundle
 mkdir -p "$WORKHOME/work"
 tar -C /src --exclude=.git --exclude=Gemfile.lock -cf - . | tar -xf - -C "$WORKHOME/work"
