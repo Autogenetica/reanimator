@@ -105,18 +105,21 @@ module Reanimator
     # @return [String]
     def relocate(text, from:, to:)
       roots = [from, (File.realpath(from) rescue from)].uniq # standard:disable Style/RescueModifier
-      text.lines.map do |line|
-        key, value = line.chomp.match(SETTING)&.captures
-        next line unless path_setting?(key)
+      text.lines.map { |line| relocate_line(line, roots, to) }.join
+    end
 
-        quoted = value.start_with?('"') && value.end_with?('"')
-        path = quoted ? value[1..-2] : value
-        root = path.start_with?("/") && roots.find { |dir| File.expand_path(path).then { |p| p == dir || p.start_with?("#{dir}/") } }
-        next line unless root
+    # One line, moved when it is a path setting naming a place in a root.
+    def relocate_line(line, roots, to)
+      key, value = line.chomp.match(SETTING)&.captures
+      return line unless path_setting?(key)
 
-        moved = "#{to}#{File.expand_path(path).delete_prefix(root)}"
-        "#{key}: #{quoted ? %("#{moved}") : moved}\n"
-      end.join
+      quoted = value.start_with?('"') && value.end_with?('"')
+      path = quoted ? value[1..-2] : value
+      root = path.start_with?("/") && roots.find { |dir| File.expand_path(path).then { |p| p == dir || p.start_with?("#{dir}/") } }
+      return line unless root
+
+      moved = "#{to}#{File.expand_path(path).delete_prefix(root)}"
+      "#{key}: #{quoted ? %("#{moved}") : moved}\n"
     end
 
     def path_setting?(key) = !key.nil? && (PATHS.include?(key) || key.match?(LOCAL))
