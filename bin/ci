@@ -75,17 +75,46 @@ cd ~/work
 bundle config set --local path /bundle >/dev/null
 bundle install --quiet'
 
+# Gems are cached between runs in a seed volume per Ruby, and the code under
+# test must never be able to write it: a spec that edited a cached gem or
+# dropped a file there would run again in every later job, for every later
+# commit. So only seed_cache writes the seed, and only with origin/main's
+# Gemfile and gemspec, which were reviewed when they merged. Each job mounts
+# the seed read-only and copies it into a /bundle of its own (under a second
+# for this bundle), where whatever the job installs or changes dies with
+# the container.
+seed_cache() {
+  local ruby="$1"
+  docker run --rm --init --pull always --quiet \
+    -v "$TREE/repo:/src:ro" \
+    -v "reanimator-ci-seed-$ruby:/bundle" \
+    ruby:"$ruby" bash -c 'set -e
+useradd --create-home runner
+chown runner /bundle
+exec runuser -u runner -- bash -c "set -e
+git config --global --add safe.directory \"*\"
+git clone --quiet --no-local /src ~/main
+cd ~/main
+git fetch --quiet origin refs/ci/main
+git checkout --quiet --detach FETCH_HEAD
+bundle config set --local path /bundle >/dev/null
+bundle install --quiet"' >&2
+}
+
 # Hosted runners are not root, and specs that expect a permission error only
 # get one from an unprivileged user, so the job runs as one.
 in_ruby() {
   local ruby="$1" script="$2"
-  docker run --rm --init --pull always --quiet "${NAMESPACES[@]}" \
+  seed_cache "$ruby" || { echo "bin/ci: could not fill the Ruby $ruby gem cache from origin/main" >&2; return 1; }
+  docker run --rm --init --quiet "${NAMESPACES[@]}" \
     -v "$TREE/repo:/src:ro" \
-    -v "reanimator-ci-bundle-$ruby:/bundle" \
+    -v "reanimator-ci-seed-$ruby:/seed:ro" \
     -e PREPARE="$prepare" -e SCRIPT="$script" \
     "ruby:$ruby" bash -c 'set -e
 useradd --create-home runner
-chown -R runner /bundle
+mkdir /bundle
+cp -a /seed/. /bundle/
+chown runner /bundle
 exec runuser -u runner -- bash -c "$PREPARE
 $SCRIPT"'
 }
