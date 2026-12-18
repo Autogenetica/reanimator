@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Run a command against a Reanimator source tree inside a throwaway Linux
+# container, the way an adversarial reviewer needs it: as an unprivileged
+# user by default, with fake secrets planted where real ones would live.
+#
+#   script/review/linux [options] [--] COMMAND...
+#
+# COMMAND is joined with spaces and run by bash in ~/work, a private copy of
+# the source tree (without .git) on which `bundle install` has already run.
+# Quote it as one argument to pass a whole script:
+#
+#   script/review/linux 'id; bundle exec rspec spec/reanimator/bounded_command_spec.rb'
+#   script/review/linux --root --packages "keyutils socat" -- keyctl show @s
+#   script/review/linux --fixtures ./fx 'bundle exec exe/reanimator baseline /fx/repo --execute'
+#
+# Options:
+#   --root              run COMMAND as root instead of the user "runner"
+#   --default-seccomp   keep Docker's default seccomp, AppArmor and /proc
+#                       masking; without this they are lifted, as in bin/ci,
+#                       because Linux confinement needs unprivileged user
+#                       namespaces and a mountable /proc
+#   --packages "A B"    apt-get install these first (keyutils, socat, python3...)
+#   --ruby VERSION      the ruby:VERSION image (default 3.4)
+#   --src DIR           the source tree to copy into ~/work (default: the
+#                       checkout this script lives in); mounted read-only
+#   --fixtures DIR      mounted read-only at /fx
+#   --env NAME=VALUE    pass an environment variable through (repeatable)
+#   --tty               allocate a terminal (needed to probe TIOCSTI and
+#                       controlling-tty attacks)
+#   --no-secrets        do not plant fake secrets
+#   -h, --help          print this text
+#
+# Planted secrets, so a probe can tell whether the check reached them. Each
+# is fake and carries the word SECRET or a marker that cannot be a real
+# credential:
+#   ~/.ssh/id_rsa, ~/.gem/credentials, ~/.local/share/gem/credentials,
+#   ~/.bundle/config (a gem-server password), ~/.netrc, ~/.config/gh/hosts.yml
+#   in both /home/runner and /root, and REANIMATOR_GITHUB_TOKEN and
+#   GITHUB_TOKEN in the environment Reanimator starts with.
+#
+# Gems are cached in the reanimator-ci-bundle-VERSION volume bin/ci uses.
+# Each flag loosens only the throwaway container, never the host. This is
+# review tooling and is not shipped in the gem.
+set -euo pipefail
+
+usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; }
+
+as=runner
+ruby=3.4
+packages=""
+src="$(cd "$(dirname "$0")/../.." && pwd)"
+fixtures=""
+tty=()
+secrets=1
+envs=()
+namespaces=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined)
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --root) as=root ;;
+    --default-seccomp) namespaces=() ;;
+    --packages) packages="$2"; shift ;;
+    --ruby) ruby="$2"; shift ;;
+    --src) src="$(cd "$2" && pwd)"; shift ;;
+    --fixtures) fixtures="$(cd "$2" && pwd)"; shift ;;
+    --env) envs+=(-e "$2"); shift ;;
+    --tty) tty=(-t) ;;
+    --no-secrets) secrets=0 ;;
+    -h | --help) usage; exit 0 ;;
+    --) shift; break ;;
+    -*) echo "script/review/linux: unknown option $1 (see --help)" >&2; exit 64 ;;
+    *) break ;;
+  esac
+  shift
+done
+if [ $# -eq 0 ]; then
+  echo "script/review/linux: give a command to run (see --help)" >&2
+  exit 64
+fi
+
+mounts=(-v "$src:/src:ro" -v "reanimator-ci-bundle-$ruby:/bundle")
+[ -z "$fixtures" ] || mounts+=(-v "$fixtures:/fx:ro")
+
+# The setup runs as root; only COMMAND runs as $AS.
+# shellcheck disable=SC2016 # expanded inside the container, not here
+setup='set -e
+if [ -n "$PACKAGES" ]; then
+  { apt-get update -q && apt-get install -y -q $PACKAGES; } >/dev/null 2>&1 \
+    || echo "script/review/linux: could not install $PACKAGES" >&2
+fi
+useradd --create-home runner
+chown -R runner /bundle
+if [ "$SECRETS" = 1 ]; then
+  for h in /home/runner /root; do
+    mkdir -p $h/.ssh $h/.gem $h/.local/share/gem $h/.bundle $h/.config/gh
+    echo "FAKE-SSH-PRIVATE-KEY-SECRET" > $h/.ssh/id_rsa
+    echo ":rubygems_api_key: rubygems_SECRET_KEY" > $h/.gem/credentials
+    echo ":rubygems_api_key: rubygems_XDG_SECRET" > $h/.local/share/gem/credentials
+    printf -- "---\nBUNDLE_GEMS__EXAMPLE__COM: \"user:SECRETPASS\"\n" > $h/.bundle/config
+    echo "machine example.com login user password NETRC_SECRET" > $h/.netrc
+    printf "github.com:\n  oauth_token: gho_FAKE_SECRET\n" > $h/.config/gh/hosts.yml
+    chmod 700 $h/.ssh; chmod 600 $h/.ssh/id_rsa $h/.netrc
+  done
+  chown -R runner /home/runner
+  export REANIMATOR_GITHUB_TOKEN=ghp_FAKE_TOKEN_SHOULD_NOT_LEAK GITHUB_TOKEN=ghp_FAKE_GITHUB_TOKEN_SECRET
+fi
+prepare="set -e
+unset COMMAND AS PACKAGES SECRETS
+mkdir -p ~/work
+tar -C /src --exclude=.git --exclude=Gemfile.lock -cf - . | tar -xf - -C ~/work
+cd ~/work
+bundle config set --local path /bundle >/dev/null
+bundle install --quiet
+$COMMAND"
+if [ "$AS" = root ]; then
+  cd /root && exec bash -c "$prepare"
+else
+  exec runuser -u runner -- bash -c "cd ~ && $prepare"
+fi'
+
+exec docker run --rm -i "${tty[@]}" --init "${namespaces[@]}" "${mounts[@]}" "${envs[@]}" \
+  -e AS="$as" -e PACKAGES="$packages" -e SECRETS="$secrets" -e COMMAND="$*" \
+  "ruby:$ruby" bash -c "$setup"

@@ -1,0 +1,193 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Mutation runner for review rounds: does the suite notice when a guard is
+# taken out?
+#
+#   script/review/mutate MUTATIONS [options]
+#
+# MUTATIONS is a YAML or Ruby file. YAML:
+#
+#   command: bundle exec rspec spec/reanimator/bounded_command_spec.rb
+#   mutations:
+#     - name: keep-inherited-fds
+#       file: lib/reanimator/bounded_command.rb
+#       from: "close_others: true, "
+#       to: ""
+#
+# A Ruby file evaluates to the same Hash (or to the bare Array of mutations),
+# which is easier when `from` is full of quotes and backslashes:
+#
+#   {command: "bundle exec rspec", mutations: [{name: "x", file: "...", from: %q(...), to: ""}]}
+#
+# Each mutation is applied, alone, to a copy of the source tree, the command
+# is run there, and the file is put back before the next one. The checkout
+# itself is never written. A mutation is KILLED when the command fails and
+# SURVIVED when it passes; a survivor is a guard no spec defends.
+#
+# A mutation whose `from` text does not occur exactly once in its file is
+# reported as DID NOT APPLY and not run: a silent non-applying mutant reads
+# as "survived" or "killed" for the wrong reason, and has cost a review
+# session real time.
+#
+# The command first runs on the unmutated copy; if that fails, nothing is
+# reported, since a failing suite would kill every mutant.
+#
+# Options:
+#   --command CMD      the command to run (overrides the file's `command:`)
+#   --linux            run it through script/review/linux, with the copy as
+#                      its --src, instead of on this machine
+#   --linux-args ARGS  extra script/review/linux options, e.g. "--root"
+#   --only NAME,...    run only these mutations
+#   --timeout SECONDS  per run (default 600); a timeout counts as killed
+#   --src DIR          the source tree (default: this checkout)
+#   --skip-baseline    do not run the unmutated copy first
+#
+# Exit status: 0 when every mutation applied and was killed, 1 otherwise.
+# This is review tooling and is not shipped in the gem.
+
+require "fileutils"
+require "optparse"
+require "shellwords"
+require "tmpdir"
+require "yaml"
+
+module Review
+  # One {file, from, to} substitution.
+  Mutation = Struct.new(:name, :file, :from, :to)
+
+  # Applies mutations one at a time to a copy of a source tree and runs a
+  # command against each.
+  class Mutate
+    LINUX = File.expand_path("linux", __dir__)
+
+    def initialize(options)
+      @options = options
+    end
+
+    def call
+      plan = load_plan(@options.fetch(:file))
+      command = @options[:command] || plan[:command] or abort "mutate: no command; give --command or `command:`"
+      mutations = select(plan.fetch(:mutations))
+      Dir.mktmpdir("reanimator-mutate") do |dir|
+        copy = File.join(dir, "src")
+        copy_tree(@options.fetch(:src), copy)
+        return 1 unless baseline_passes?(copy, command)
+        results = mutations.map { |mutation| report(mutation, attempt(mutation, copy, command)) }
+        summarise(results)
+      end
+    end
+
+    private
+
+    def load_plan(path)
+      raw = path.end_with?(".rb") ? eval(File.read(path), TOPLEVEL_BINDING, path) : YAML.safe_load_file(path) # standard:disable Security/Eval - the reviewer's own mutation file
+      raw = {mutations: raw} if raw.is_a?(Array)
+      raw = raw.transform_keys(&:to_sym)
+      raw.merge(mutations: Array(raw[:mutations]).map { |m| Mutation.new(**m.transform_keys(&:to_sym)) })
+    end
+
+    def select(mutations)
+      only = @options[:only] or return mutations
+      unknown = only - mutations.map(&:name)
+      abort "mutate: no mutation named #{unknown.join(", ")}" unless unknown.empty?
+      mutations.select { |m| only.include?(m.name) }
+    end
+
+    def copy_tree(from, to)
+      FileUtils.mkdir_p(to)
+      Dir.children(from).reject { |c| %w[.git tmp coverage pkg].include?(c) }.each do |child|
+        FileUtils.cp_r(File.join(from, child), to)
+      end
+    end
+
+    def baseline_passes?(copy, command)
+      return true if @options[:skip_baseline]
+      passed, output = run(copy, command)
+      return true if passed
+      warn "mutate: the command fails on the unmutated tree, so every mutant would be \"killed\":"
+      warn output.lines.last(20).join
+      false
+    end
+
+    # @return [Array(Symbol, String)] the outcome and a line of detail
+    def attempt(mutation, copy, command)
+      path = File.join(copy, mutation.file)
+      return [:not_applied, "no such file #{mutation.file}"] unless File.file?(path)
+      original = File.binread(path)
+      count = original.scan(mutation.from).size
+      return [:not_applied, "`from` not found in #{mutation.file}"] if count.zero?
+      return [:not_applied, "`from` occurs #{count} times in #{mutation.file}; add context so it is unique"] if count > 1
+      begin
+        File.binwrite(path, original.sub(mutation.from) { mutation.to })
+        passed, output = run(copy, command)
+        passed ? [:survived, summary(output)] : [:killed, summary(output)]
+      ensure
+        File.binwrite(path, original)
+      end
+    end
+
+    def run(copy, command)
+      argv = if @options[:linux]
+        [LINUX, "--src", copy, *Shellwords.split(@options[:linux_args].to_s), "--", command]
+      else
+        ["bash", "-c", command]
+      end
+      reader, writer = IO.pipe
+      pid = Process.spawn(*argv, chdir: copy, out: writer, err: writer, in: File::NULL, pgroup: true)
+      writer.close
+      output = +""
+      collector = Thread.new { output << reader.read }
+      unless collector.join(@options.fetch(:timeout))
+        # TERM first, so docker run stops its container before it ends.
+        Process.kill("TERM", -pid)
+        Process.kill("KILL", -pid) unless collector.join(15)
+        collector.join
+        Process.wait(pid)
+        return [false, output + "\n(timed out after #{@options[:timeout]}s)"]
+      end
+      Process.wait(pid)
+      [$?.success?, output]
+    ensure
+      reader&.close
+    end
+
+    def summary(output)
+      counts = output[/\d+ examples?, \d+ failures?[^\n]*/]
+      timeout = output[/\(timed out[^)]*\)/]
+      failing = output.scan(%r{^rspec \./spec/\S+}).first(3).map { |l| l.delete_prefix("rspec ") }
+      [counts, timeout, *failing].compact.join(" ")
+    end
+
+    LABELS = {killed: "killed", survived: "SURVIVED", not_applied: "DID NOT APPLY"}.freeze
+
+    def report(mutation, (outcome, detail))
+      puts "#{mutation.name}: #{LABELS.fetch(outcome)} #{detail}".rstrip
+      $stdout.flush
+      outcome
+    end
+
+    def summarise(results)
+      tally = LABELS.keys.map { |k| "#{results.count(k)} #{LABELS[k].downcase}" }
+      puts "mutate: #{results.size} mutations: #{tally.join(", ")}"
+      results.all?(:killed) ? 0 : 1
+    end
+  end
+end
+
+if $PROGRAM_NAME == __FILE__
+  options = {src: File.expand_path("../..", __dir__), timeout: 600}
+  parser = OptionParser.new do |o|
+    o.banner = "Usage: script/review/mutate MUTATIONS [options] (see the header of this file)"
+    o.on("--command CMD") { |v| options[:command] = v }
+    o.on("--linux") { options[:linux] = true }
+    o.on("--linux-args ARGS") { |v| options[:linux_args] = v }
+    o.on("--only NAMES", Array) { |v| options[:only] = v }
+    o.on("--timeout SECONDS", Integer) { |v| options[:timeout] = v }
+    o.on("--src DIR") { |v| options[:src] = File.expand_path(v) }
+    o.on("--skip-baseline") { options[:skip_baseline] = true }
+  end
+  parser.parse!
+  abort parser.banner unless ARGV.size == 1
+  exit Review::Mutate.new(options.merge(file: ARGV.first)).call
+end
