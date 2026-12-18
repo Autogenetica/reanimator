@@ -56,14 +56,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unconfined check could read a dropped variable from Reanimator's own
   environment. Drift reports a secret no longer hidden, or a raised limit, as
   a policy change.
-- **No Bundler config file a confined check can reach holds credentials.**
-  In the official `ruby` image `bundle config set --local` writes to
-  `/usr/local/bundle/config`, outside `$HOME`, and a source token stored
-  there was readable under `strict`. Every Bundler config file Reanimator
-  can locate, the original checkout's included, is now covered by a
-  read-only copy with only its settings, so `bundle exec` still finds
-  `path`; the disposable copy's own `.bundle/config` is rewritten the same
-  way. The probe proves it.
+- **Confined checks no longer see the Bundler and RubyGems credentials
+  Reanimator can locate.** In the official `ruby` image `bundle config set
+  --local` writes to `/usr/local/bundle/config`, outside `$HOME`, and a
+  source token stored there was readable under `strict`. Now:
+  - the original checkout is hidden whole;
+  - Bundler's config files, its cached git sources (whose URL holds the
+    token) and RubyGems' gemrc files, wherever Reanimator's environment
+    locates them, are covered by read-only copies without credentials;
+  - the disposable copy's own (hidden directories, a relative
+    `BUNDLE_APP_CONFIG`, links, a `vendor/bundle` git cache included) are
+    rewritten the same way.
+
+  Every setting Bundler names, and a local git override, is kept, so
+  `bundle exec` still works. Files too large or not text are hidden whole
+  rather than read, and nothing is passed through the setup's argument
+  list. The probe proves it, and the `Mode:` line now says exactly what is
+  covered.
 - **The `Mode:` line says what denied egress and the scratch budget do not
   cover.** An empty network namespace does not stop a connection to a Unix
   socket on the filesystem (`/run/*.sock`) other than the masked system

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "securerandom"
+require "tmpdir"
 
 module Reanimator
   # Everything that holds an executed check in (specification section 12):
@@ -56,8 +57,10 @@ module Reanimator
     # @return [BoundedCommand::Result]
     def run(command, workspace:, origin:, timeout:)
       nonce = SecureRandom.hex(16)
-      outcome = BoundedCommand.run(command, chdir: workspace, timeout: timeout, env: CheckEnvironment.for(drop: secrets.env),
-        prefix: prefix(workspace, origin, nonce), rlimits: limits.spawn_options)
+      outcome = Dir.mktmpdir("reanimator-filtered") do |filtered|
+        BoundedCommand.run(command, chdir: workspace, timeout: timeout, env: CheckEnvironment.for(drop: secrets.env),
+          prefix: prefix(workspace, origin, nonce, filtered), rlimits: limits.spawn_options)
+      end
       confinement.confined? ? started(outcome, nonce) : outcome
     end
 
@@ -79,11 +82,13 @@ module Reanimator
     # the network namespace itself when egress is denied.
     # The confinement is planned from Reanimator's own environment
     # (`host:`), never the check's, which the contract may thin out.
-    def prefix(workspace, origin, nonce)
+    # Filtered copies of credential files are written to `filtered`, which
+    # outlives the check and no longer.
+    def prefix(workspace, origin, nonce, filtered)
       return egress.prefix unless confinement.confined?
 
       confinement.backend.prefix(workspace: workspace, host: CheckEnvironment.base, secrets: secrets, limits: limits,
-        net: egress.denied?, nonce: nonce, origin: origin)
+        net: egress.denied?, nonce: nonce, origin: origin, filtered_dir: filtered)
     end
 
     # Whether the confinement said the check started - a line carrying a

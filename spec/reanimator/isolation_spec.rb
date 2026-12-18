@@ -83,6 +83,31 @@ RSpec.describe Reanimator::Isolation do
     expect(Reanimator.logger).to have_received(:warn).with(%r{\A(?!.*APPTOKEN).*engines/admin/\.bundle/config}m)
   end
 
+  # Review of #36: hidden directories, a relative BUNDLE_APP_CONFIG, a
+  # cached git source under vendor/bundle and a linked config all kept the
+  # token, and a NUL byte or a huge file was read whole or crashed.
+  it "leaves the credential out of every file Bundler keeps one in, however the copy holds it" do
+    allow(Reanimator.logger).to receive(:warn)
+    config = %(---\nBUNDLE_PATH: "vendor/bundle"\nBUNDLE_GITHUB__COM: "x:APPTOKEN"\n)
+    root = make_repo(files: {
+      ".tools/lint/.bundle/config" => config, "ci-bundle/config" => config, "shared/bundle.yml" => config,
+      "vendor/bundle/ruby/3.4.0/cache/bundler/git/foo-1/config" => "[remote \"o\"]\n\turl = https://x:APPTOKEN@h/foo.git\n",  # trufflehog:ignore - fake credential fixture
+      "nul/.bundle/config" => "BUNDLE_PATH: \"a\0b\"\nBUNDLE_X__COM: \"x:APPTOKEN\"\n"
+    })
+    FileUtils.mkdir_p(File.join(root, "linked/.bundle"))
+    File.symlink("../../shared/bundle.yml", File.join(root, "linked/.bundle/config"))
+
+    described_class.copy(root, app_config: "ci-bundle") do |copy|
+      tokens = Dir.glob("**/*", File::FNM_DOTMATCH, base: copy).select { |path| File.file?(File.join(copy, path)) }
+        .select { |path| File.read(File.join(copy, path)).include?("APPTOKEN") }
+      expect(tokens).to eq(["shared/bundle.yml"]) # what the link pointed at, which Bundler no longer reads
+      expect(File.symlink?(File.join(copy, "linked/.bundle/config"))).to be(false)
+      expect(File.read(File.join(copy, "linked/.bundle/config"))).to eq(%(---\nBUNDLE_PATH: "vendor/bundle"\n))
+      expect(File.read(File.join(copy, "ci-bundle/config"))).to eq(%(---\nBUNDLE_PATH: "vendor/bundle"\n))
+      expect(File.read(File.join(copy, "nul/.bundle/config"))).to eq("")
+    end
+  end
+
   it "leaves no copy behind when interrupted" do
     allow(FileUtils).to receive(:cp_r).and_raise(Interrupt)
     before = Dir.glob(File.join(Dir.tmpdir, "reanimator-iso*"))

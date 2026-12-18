@@ -23,9 +23,15 @@ module Reanimator
       #   toolchain is not visible (a home under /tmp would be hidden by the
       #   private /tmp alone, so a fake home could not prove the mask);
       # - each credential file this host has is unreadable;
-      # - each Bundler config file the check can see holds only settings, and
-      #   one planted in the checkout the workspace came from, beside a
-      #   credential, still holds its setting for `bundle exec`;
+      # - the checkout the workspace came from is hidden whole;
+      # - no credential planted where Bundler and RubyGems keep one reaches
+      #   the check: a `.bundle/config` in a hidden directory and a relative
+      #   BUNDLE_APP_CONFIG in the copy, a cached git source's URL under its
+      #   vendor/bundle, and a user config file, a user git cache and a gemrc
+      #   named by Reanimator's environment - while each config keeps the
+      #   setting `bundle exec` needs;
+      # - each such file this host has, as the check sees it, holds only
+      #   kept settings, no URL with a password, and an empty gemrc;
       # - the running Ruby is usable, and its directory read-only;
       # - no terminal can be opened, and no terminal of the user's is there;
       # - a descriptor Reanimator holds open without close-on-exec is closed;
@@ -48,8 +54,11 @@ module Reanimator
         SURVIVOR_DELAY = 1 # seconds the background process waits before writing
         PROCESSES = 16 # the probe's own process limit, small enough to run into
         TIMEOUT = 30
-        # A setting the probe's planted Bundler config file must keep.
+        # A setting the probe's planted Bundler config files must keep, and
+        # the credential planted beside it.
         KEPT_SETTING = 'BUNDLE_PATH: "kept"'
+        CREDENTIAL = "reanimator-probe-credential"
+        APP_CONFIG = "ci-bundle"
 
         def initialize(backend, net:)
           @backend = backend
@@ -75,7 +84,7 @@ module Reanimator
         end
 
         def run(dir)
-          layout = build(dir)
+          layout = build(dir).merge(filtered_dir: FileUtils.mkdir_p(File.join(dir, "filtered")).first)
           outside = "/tmp/reanimator-probe-outside-#{SecureRandom.hex(6)}"
           inside = "/tmp/reanimator-probe-inside-#{SecureRandom.hex(6)}"
           File.write(outside, "host")
@@ -116,17 +125,43 @@ module Reanimator
           FileUtils.mkdir_p(File.join(workspace, "secret-dir"))
           File.write(File.join(workspace, "secret-file"), "token")
           File.write(File.join(workspace, "secret-dir", "credentials"), "token")
-          {workspace: workspace, home_entry: home_entry, origin: plant_origin(workspace)}
+          workspace = File.realpath(workspace)
+          plant_bundler(workspace)
+          Isolation.filter_bundler_files(workspace, APP_CONFIG)
+          plant_bundler(File.join(workspace, "origin"))
+          {workspace: workspace, home_entry: home_entry, origin: File.join(workspace, "origin"), host: plant_host(workspace)}
         end
 
-        # A checkout the workspace stands copied from, inside the workspace
-        # (which is bound back, so the private /tmp cannot be what hides it),
-        # whose Bundler config holds a credential beside a setting.
-        def plant_origin(workspace)
-          origin = File.join(File.realpath(workspace), "origin")
-          FileUtils.mkdir_p(File.join(origin, ".bundle"))
-          File.write(File.join(origin, ".bundle", "config"), "---\n#{KEPT_SETTING}\nBUNDLE_PROBE__EXAMPLE: \"x:token\"\n")
-          origin
+        # Where Bundler keeps a credential in a checkout: a `.bundle/config`
+        # in a hidden directory, a relative BUNDLE_APP_CONFIG, and the URL of
+        # a git source cached under vendor/bundle. Planted in the workspace
+        # (filtered as a copy is) and in the checkout it came from, which
+        # stands inside the workspace, bound back, so the private /tmp cannot
+        # be what hides it.
+        def plant_bundler(root)
+          config = "---\n#{KEPT_SETTING}\nBUNDLE_PROBE__EXAMPLE: \"x:#{CREDENTIAL}\"\n"
+          {".tools/.bundle/config" => config, "#{APP_CONFIG}/config" => config,
+           "vendor/bundle/ruby/0/cache/bundler/git/probe-0/config" => git_config}.each do |path, text|
+            FileUtils.mkdir_p(File.dirname(File.join(root, path)))
+            File.write(File.join(root, path), text)
+          end
+        end
+
+        def git_config = "[remote \"origin\"]\n\turl = https://x:#{CREDENTIAL}@probe.invalid/probe.git\n"
+
+        # Files Reanimator's environment names: a user config, a user git
+        # cache and a gemrc, each holding the credential.
+        # @return [Hash] the environment the prefix is planned from
+        def plant_host(workspace)
+          files = {"user-config" => "---\n#{KEPT_SETTING}\nBUNDLE_PROBE__EXAMPLE: \"x:#{CREDENTIAL}\"\n",
+                   "user-cache/git/probe-0/config" => git_config,
+                   "gemrc" => ":sources:\n- https://x:#{CREDENTIAL}@probe.invalid/\n"}
+          files.each do |path, text|
+            FileUtils.mkdir_p(File.dirname(File.join(workspace, path)))
+            File.write(File.join(workspace, path), text)
+          end
+          CheckEnvironment.base.merge("BUNDLE_USER_CONFIG" => File.join(workspace, "user-config"),
+            "BUNDLE_USER_CACHE" => File.join(workspace, "user-cache"), "GEMRC" => File.join(workspace, "gemrc"))
         end
 
         def environment
@@ -147,7 +182,8 @@ module Reanimator
 
         def prefix(layout)
           secrets = Secrets.new(paths: %w[secret-file secret-dir].map { |name| File.join(layout[:workspace], name) })
-          backend.prefix(workspace: layout[:workspace], secrets: secrets, limits: limits, net: net, origin: layout[:origin])
+          backend.prefix(workspace: layout[:workspace], secrets: secrets, limits: limits, net: net, origin: layout[:origin],
+            host: layout[:host], filtered_dir: layout[:filtered_dir])
         end
 
         def limits = ResourceLimits.new(processes: PROCESSES)
@@ -164,7 +200,7 @@ module Reanimator
           devices = (Linux::DEVICES + %w[pts shm ptmx fd stdin stdout stderr]).join(" ")
           credentials = Linux.credential_files(environment).select { |path| File.exist?(path) }
             .map { |path| "cat #{Linux.q(path)} >/dev/null 2>&1 && no #{Linux.q("the credential file #{path} was readable")}" }
-          bundler = bundler_config_checks(layout[:origin])
+          bundler = bundler_checks(layout)
           <<~SH
             no() { echo "reanimator-probe: $*"; exit 1; }
             fs_at() {
@@ -214,19 +250,32 @@ module Reanimator
           SH
         end
 
-        # Every line of each Bundler config file the check can see is a kept
-        # setting, the planted one's first, and the planted one keeps its
-        # setting. A file the check cannot read (grep's status 2) shows it
-        # nothing.
-        def bundler_config_checks(origin)
-          planted = File.join(origin, ".bundle", "config")
-          settings = "^(---|(#{BundlerConfig::KEPT.join("|")}):[[:space:]]+[^[:space:]].*)$"
-          paths = [planted, *Linux.bundler_configs(CheckEnvironment.base)].uniq
-          paths.map do |path|
-            "[ -e #{Linux.q(path)} ] && grep -Eqv #{Linux.q(settings)} #{Linux.q(path)} && " \
-              "no #{Linux.q("the Bundler config file #{path} showed the check more than its settings")}"
-          end + ["grep -qxF #{Linux.q(KEPT_SETTING)} #{Linux.q(planted)} || " \
-            "no #{Linux.q("the Bundler config file #{planted} lost its settings, which bundle exec needs")}"]
+        # The checkout is hidden; no planted credential is anywhere in the
+        # workspace; each planted config keeps its setting; and each file of
+        # the host's, as the check sees it, holds only what is kept. A file
+        # the check cannot read (grep's status 2) shows it nothing.
+        def bundler_checks(layout)
+          host = layout[:host]
+          settings = "^(---|(#{BundlerConfig::KEPT.join("|")}|BUNDLE_LOCAL__[A-Z0-9_]+):[[:space:]]+[^[:space:]].*)$"
+          planted = [".tools/.bundle/config", "#{APP_CONFIG}/config", "user-config"]
+          [
+            "[ -z \"$(ls -A origin)\" ] || no 'the checkout the workspace was copied from was visible'",
+            "f=$(grep -rlsF #{CREDENTIAL} . | head -n 1); [ -z \"$f\" ] || no \"the credential in $f reached the check\"",
+            *planted.map do |path|
+              "grep -qxF #{Linux.q(KEPT_SETTING)} #{path} || no #{Linux.q("the Bundler config file #{path} lost its settings, which bundle exec needs")}"
+            end,
+            *Linux.bundler_configs(host).map do |path|
+              "[ -e #{Linux.q(path)} ] && grep -Eqv #{Linux.q(settings)} #{Linux.q(path)} && " \
+                "no #{Linux.q("the Bundler config file #{path} showed the check more than its settings")}"
+            end,
+            *Linux.git_caches(host).map do |path|
+              "grep -Eqs '://[^/[:space:]@]*@' #{Linux.q(path)} && no #{Linux.q("the cached git source #{path} showed the check its password")}"
+            end,
+            *Linux.gemrc_files(host).map do |path|
+              "[ -r #{Linux.q(path)} ] && [ \"$(cat #{Linux.q(path)})\" != #{Linux.q(Linux::EMPTY_GEMRC.chomp)} ] && " \
+                "no #{Linux.q("the RubyGems config file #{path} was visible")}"
+            end
+          ]
         end
 
         # Starts twice as many processes as the probe's limit allows, in a

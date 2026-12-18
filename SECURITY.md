@@ -64,18 +64,47 @@ disclosure timeline.
     tmpfs. Only the Ruby, gem and Bundler directories under `$HOME` are
     bound back, read-only, and known credential files in them are masked
     again (`~/.gem/credentials`, `~/.local/share/gem/credentials`,
-    `~/.config/gem/credentials`, `~/.netrc`, `$GEM_HOME/credentials`).
-  - Bundler config files keep their settings and lose their credentials.
-    Each one Reanimator can locate from its own environment
-    (`$BUNDLE_APP_CONFIG/config`, `~/.bundle/config` or wherever
-    `BUNDLE_USER_CONFIG`, `BUNDLE_CONFIG` or `BUNDLE_USER_HOME` put it, and
-    each `.bundle/config` in the original checkout) is covered by a
-    read-only copy holding only named settings such as `path`, `without`
-    and `frozen`. Source credentials (`BUNDLE_GITHUB__COM` and the like),
-    mirrors and every unlisted key are left out. One Reanimator cannot read
-    is hidden whole. The disposable copy's own `.bundle/config` files are
-    rewritten the same way when it is made, for every check, confined or
-    not.
+    `~/.config/gem/credentials`, `~/.netrc`, `$GEM_HOME/credentials`, and
+    `$XDG_DATA_HOME/gem/credentials`).
+  - The original checkout the disposable copy was made from is hidden
+    whole, so its untracked `.bundle/config` files and caches are out of
+    reach. Toolchain directories inside it (the gem directories, and the
+    `path` its own `.bundle/config` names, such as setup-ruby's
+    `$PWD/vendor/bundle`) are bound back read-only. A checkout that holds
+    the workspace stops the check.
+  - Bundler and RubyGems credentials are left out wherever Reanimator can
+    locate them from its own environment and the repository. Only these are
+    covered:
+    - Bundler config files: `$BUNDLE_APP_CONFIG/config`, `$GEM_HOME/config`
+      (where the official image's `BUNDLE_APP_CONFIG` points), and the user's
+      file (`~/.bundle/config`, or where `BUNDLE_CONFIG`,
+      `BUNDLE_USER_CONFIG` or `BUNDLE_USER_HOME` put it). Relative values
+      are read against the directory Reanimator runs in. Each is covered by
+      a read-only copy that keeps the settings Bundler itself names (`path`,
+      `without`, `gemfile`, ...) and a `local.<gem>` override that names a
+      directory. Source credentials (`BUNDLE_GITHUB__COM` and the like),
+      mirrors and every unlisted key are left out.
+    - Bundler's cached git sources under `GEM_HOME`, the gem path,
+      `BUNDLE_PATH` (from the environment or those config files) and its
+      user cache: the bare clone's `url` loses its `user:password@`.
+    - RubyGems' gemrc files (`/etc/gemrc` and this Ruby's own, such as `/usr/local/etc/gemrc`, `GEMRC`,
+      `~/.gemrc`, `$XDG_CONFIG_HOME/gem/gemrc`), shown as empty. Its
+      credentials (`~/.gem/credentials`, `$XDG_DATA_HOME/gem/credentials`)
+      are hidden.
+    - In the disposable copy, for every check, confined or not: every
+      `.bundle/config`, in hidden directories too, and
+      `<dir>/<BUNDLE_APP_CONFIG>/config` for a relative one, and any file
+      named `config` that starts as Bundler writes one, filtered the same
+      way; a link to one is replaced by the filtered file; and each
+      git source cached under the copy (a `vendor/bundle`) loses its
+      password.
+    - A file too large (over 64 KiB or 1000 lines), holding a NUL byte, or
+      unreadable is hidden whole, or emptied in the copy.
+
+    Files outside these places stay readable where the check can read
+    anything else. That includes another checkout's `.bundle/config` beside
+    this one (`/work/other-repo`) outside `$HOME`. Declare such paths in
+    `security.secrets.paths`.
   - The home and credential masks follow the environment Reanimator runs
     with, so a contract that drops `HOME` from the check's environment does
     not switch them off. The account's home from the password database is

@@ -22,11 +22,18 @@ module Reanimator
     # the repository, not whatever a link points at, and an absolute link
     # would lead back into the original working tree.
     #
-    # Each `.bundle/config` is copied with its credentials left out
-    # ({BundlerConfig}). Without BUNDLE_APP_CONFIG, `bundle config set --local`
-    # writes a source's token there, untracked, beside the `path` a check
-    # needs.
-    def copy(root)
+    # Bundler's files are copied with their credentials left out
+    # ({BundlerConfig}): each `.bundle/config`, in hidden directories too, and
+    # `<dir>/<BUNDLE_APP_CONFIG>/config` for a relative BUNDLE_APP_CONFIG,
+    # since `bundle config set --local` writes a source's token there,
+    # untracked, beside the `path` a check needs; and the config of each git
+    # source Bundler cached under the copy (a `vendor/bundle`), whose URL
+    # holds the token. A link to one is replaced by the filtered file, since
+    # Bundler would follow it. One that cannot be read safely - too large,
+    # or holding a NUL byte - is emptied.
+    # @param app_config [String, nil] BUNDLE_APP_CONFIG, from Reanimator's own
+    #   environment
+    def copy(root, app_config: CheckEnvironment.base["BUNDLE_APP_CONFIG"])
       destination = Dir.mktmpdir("reanimator-iso")
       begin
         Dir.children(root).each do |child|
@@ -35,7 +42,7 @@ module Reanimator
           FileUtils.cp_r(File.join(root, child), File.join(destination, child), dereference_root: false)
         end
         report_dropped(drop_links_out(destination) + drop_git_files(destination))
-        report_filtered(filter_bundler_configs(destination))
+        report_filtered(filter_bundler_files(destination, app_config))
       rescue Exception # standard:disable Lint/RescueException - nothing may leave the copy behind
         FileUtils.remove_entry(destination, true)
         raise
@@ -107,17 +114,31 @@ module Reanimator
       false
     end
 
-    # Rewrites each Bundler config file in the copy without what
+    # Rewrites each of Bundler's files in the copy without what
     # {BundlerConfig} leaves out.
     # @return [Array<String>] the copy-relative paths rewritten
-    def filter_bundler_configs(destination)
-      BundlerConfig.under(destination).filter_map do |path|
-        filtered = BundlerConfig.filter(File.read(path))
-        next if filtered.dropped.zero?
+    def filter_bundler_files(destination, app_config)
+      configs = BundlerConfig.under(destination, app_config: app_config).map { |path| [path, :config] }
+      caches = BundlerConfig.git_caches_under(destination).map { |path| [path, :git] }
+      (configs + caches).uniq(&:first).filter_map do |path, kind|
+        next unless filter_in_place(path, kind)
 
-        File.write(path, filtered.text)
         path.delete_prefix("#{destination}/")
       end
+    end
+
+    # Whether the file was rewritten. Its real path lies inside the copy:
+    # every link that led out is gone by now.
+    def filter_in_place(path, kind)
+      link = File.symlink?(path)
+      return false if link && !File.file?(path)
+
+      filtered = (kind == :git) ? BundlerConfig.read_git(path) : BundlerConfig.read(path, root: File.dirname(path, 2))
+      return false if filtered&.dropped&.zero? && !link
+
+      File.delete(path) if link
+      File.write(path, filtered ? filtered.text : "")
+      true
     end
 
     # Names the files, never what was left out of them.
@@ -125,7 +146,7 @@ module Reanimator
       return if paths.empty?
 
       Reanimator.logger.warn("Left Bundler credentials and unknown settings out of the disposable copy's " \
-        "#{paths.join(", ")}")
+        "#{paths.join(", ")} (a file too large or not text Bundler wrote is emptied)")
     end
 
     # A link left out changes what a check sees, so the run says so.
