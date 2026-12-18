@@ -194,7 +194,8 @@ module Review
     STOP_GRACE = 10 # seconds between TERM and KILL
     DRAIN_GRACE = 2 # seconds to finish reading output after the command exits
 
-    def initialize(src:, command:, timeout:, linux: false, linux_args: nil, untrusted: false)
+    def initialize(root:, src:, command:, timeout:, linux: false, linux_args: nil, untrusted: false)
+      @root = root
       @src = src
       @command = command
       @timeout = timeout
@@ -242,7 +243,10 @@ module Review
       env = defined?(Bundler) ? Bundler.unbundled_env : ENV.to_h
       roots = [@src, File.realpath(@src)].uniq
       env = env.reject { |key, _| key.start_with?("REANIMATOR_REVIEW_") }
-      env["REANIMATOR_REVIEW_ROOT"] = @src if @linux # where linux finds origin/main
+      # linux decides which copy of itself to trust, and which seed to use,
+      # from this checkout's origin/main: never from --src, whose origin the
+      # tree under review (or the fork it came from) chooses.
+      env["REANIMATOR_REVIEW_ROOT"] = @root if @linux
       env.reject do |key, value|
         key.start_with?("BUNDLE_", "BUNDLER_") && roots.any? { |r| value.include?(r) } ||
           %w[BUNDLE_GEMFILE BUNDLE_LOCKFILE BUNDLE_BIN_PATH BUNDLER_SETUP].include?(key) ||
@@ -297,7 +301,7 @@ module Review
       command = @options[:command] || command or raise PlanError, "no command; give --command or `command:`"
       mutations = select(mutations)
       @files = tracked_files(@options.fetch(:src))
-      runner = Runner.new(src: @options.fetch(:src), command: command, timeout: @options.fetch(:timeout),
+      runner = Runner.new(root: @options.fetch(:root), src: @options.fetch(:src), command: command, timeout: @options.fetch(:timeout),
         linux: @options[:linux], linux_args: @options[:linux_args], untrusted: @options[:self])
       return 1 unless baseline_passes?(runner)
       results = mutations.map { |mutation| report(mutation, attempt(mutation, runner)) }
@@ -406,7 +410,7 @@ if $PROGRAM_NAME == __FILE__
   untrusted = ARGV.include?("--self")
   root = Review::Trust.ensure!(ARGV.reject { |a| a == "--self" }, untrusted: untrusted)
   at_exit { FileUtils.rm_rf(ENV["REANIMATOR_REVIEW_TMP"]) if ENV["REANIMATOR_REVIEW_TMP"] }
-  options = {src: root, timeout: 600, self: untrusted}
+  options = {root: root, src: root, timeout: 600, self: untrusted}
   parser = OptionParser.new do |o|
     o.banner = "Usage: script/review/mutate PLAN [options] (see the header of this file)"
     o.on("--command CMD") { |v| options[:command] = v }
