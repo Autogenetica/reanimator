@@ -327,15 +327,10 @@ module Reanimator
         %w[Gemfile gems.rb].any? { |file| File.exist?(File.join(workspace, file)) } && command.match?(BUNDLED)
       end
 
-      def real(path)
-        return unless path.start_with?("/")
+      # Paths are compared as the Linux backend compares them.
+      def real(path) = Linux.real(path)
 
-        File.realpath(path)
-      rescue SystemCallError
-        nil
-      end
-
-      def inside?(path, dir) = path == dir || path.start_with?(dir.end_with?("/") ? dir : "#{dir}/")
+      def inside?(path, dir) = Linux.inside?(path, dir)
     end
   end
 end

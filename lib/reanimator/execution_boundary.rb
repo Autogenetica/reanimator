@@ -13,6 +13,11 @@ module Reanimator
   # Decided only when execution is requested: deciding probes the host, and
   # a read-only baseline promises never to spawn a process.
   class ExecutionBoundary
+    # What runs a check: the argv in front of `sh -c`, the environment and
+    # rlimits that start with, and what must run once it ends (nil for
+    # nothing); rlimits nil means the limits' own ({ResourceLimits#spawn_options}).
+    Launch = Struct.new(:prefix, :env, :teardown, :rlimits)
+
     attr_reader :egress, :confinement, :secrets, :limits, :unconfined
 
     # @param contract [EffectiveContract]
@@ -32,15 +37,22 @@ module Reanimator
     # @param ruby [String, nil] the contract's Ruby floor, major.minor
     def self.for(posture, secrets: Secrets.none, limits: ResourceLimits.default, ruby: nil)
       egress = EgressControl.for(posture)
-      if egress.refused?
-        denying = Confinement.for(posture, secrets: secrets, net: true, ruby: ruby)
-        if denying.confined? && denying.backend.respond_to?(:network_denial)
-          return new(egress: EgressControl.denied_by(denying.backend), confinement: denying, secrets: secrets, limits: limits)
-        end
+      denying = egress.refused? && denying_confinement(posture, secrets, ruby)
+      if denying
+        return new(egress: EgressControl.denied_by(denying.backend), confinement: denying, secrets: secrets, limits: limits)
       end
+
       confinement = Confinement.for(posture, secrets: secrets, net: egress.denied?, ruby: ruby)
       new(egress: egress, confinement: confinement, secrets: secrets, limits: limits)
     end
+
+    # Confinement proven with the network denied by a backend that denies it
+    # itself, or nil.
+    def self.denying_confinement(posture, secrets, ruby)
+      denying = Confinement.for(posture, secrets: secrets, net: true, ruby: ruby)
+      denying if denying.confined? && denying.backend.respond_to?(:network_denial)
+    end
+    private_class_method :denying_confinement
 
     def initialize(egress:, confinement:, secrets: Secrets.none, limits: ResourceLimits.default)
       @egress = egress
@@ -66,14 +78,14 @@ module Reanimator
     # @return [BoundedCommand::Result]
     def run(command, workspace:, timeout:)
       env = CheckEnvironment.for(drop: secrets.env)
-      return within(command, workspace, timeout, env) unless confinement.confined? && (why = unsupported(command, workspace))
+      why = unsupported(command, workspace)
+      return within(command, workspace, timeout, env, held: confinement.confined?) unless why
       return not_run(why) if confinement.required || egress.denied?
 
       # Best effort: this check cannot be held here, so it runs as an
       # unconfined check would, and the Mode line says so.
       unconfined << command
-      BoundedCommand.run(command, chdir: workspace, timeout: timeout, env: env, prefix: egress.prefix || [],
-        rlimits: limits.spawn_options)
+      within(command, workspace, timeout, env, held: false)
     end
 
     # Why a check that did not succeed proves nothing either way - it was
@@ -89,15 +101,16 @@ module Reanimator
       limit = limits.met_by(outcome)
       return limits.explain(limit, scope: scope) if limit
 
-      backend = confinement.backend
-      backend.unmet(outcome) if outcome.started && backend.respond_to?(:unmet)
+      confinement.backend.unmet(outcome) if outcome.started && hook?(:unmet)
     end
 
     private
 
-    def within(command, workspace, timeout, env)
+    # Runs the command held by the confinement, or, when not `held`, behind
+    # the egress prefix alone.
+    def within(command, workspace, timeout, env, held:)
       nonce = SecureRandom.hex(16)
-      plan = launch(workspace, nonce, env)
+      plan = held ? launch(workspace, nonce, env) : Launch.new(prefix: egress.prefix, env: env)
       ended = true
       outcome = begin
         BoundedCommand.run(command, chdir: workspace, timeout: timeout, env: plan.env, prefix: plan.prefix,
@@ -105,7 +118,7 @@ module Reanimator
       ensure
         ended = plan.teardown.call if plan.teardown
       end
-      outcome = confinement.confined? ? started(outcome, nonce) : outcome
+      outcome = held ? started(outcome, nonce) : outcome
       ended ? outcome : survived(outcome)
     end
 
@@ -115,26 +128,23 @@ module Reanimator
     # environment (`host:`), never the check's, which the contract may thin
     # out.
     def launch(workspace, nonce, env)
-      return Launch.new(prefix: egress.prefix, env: env) unless confinement.confined?
-
       backend = confinement.backend
       plan = {workspace: workspace, host: CheckEnvironment.base, secrets: secrets, limits: limits,
               net: egress.denied?, nonce: nonce}
-      return backend.launch(env: env, **plan) if backend.respond_to?(:launch)
+      return backend.launch(env: env, **plan) if hook?(:launch)
 
       Launch.new(prefix: backend.prefix(**plan), env: env)
     end
 
-    # What runs a check: the argv in front of `sh -c`, the environment and
-    # rlimits that start with, and what must run once it ends (nil for
-    # nothing); rlimits nil means the limits' own ({ResourceLimits#spawn_options}).
-    Launch = Struct.new(:prefix, :env, :teardown, :rlimits)
+    # Whether the proven backend offers one of the optional hooks a backend
+    # may have beyond `prefix` and `description`: `launch`, `unsupported`,
+    # `unmet`, `describe_limits`, `limit_scope`.
+    def hook?(name) = confinement.confined? && confinement.backend.respond_to?(name)
 
     def unsupported(command, workspace)
-      backend = confinement.backend
-      return unless backend.respond_to?(:unsupported)
+      return unless hook?(:unsupported)
 
-      backend.unsupported(command, workspace: workspace, secrets: secrets, host: CheckEnvironment.base)
+      confinement.backend.unsupported(command, workspace: workspace, secrets: secrets, host: CheckEnvironment.base)
     end
 
     def not_run(why)
@@ -154,16 +164,12 @@ module Reanimator
     end
 
     def limits_held
-      backend = confinement.backend
-      return backend.describe_limits(limits) if confinement.confined? && backend.respond_to?(:describe_limits)
+      return confinement.backend.describe_limits(limits) if hook?(:describe_limits)
 
       limits.describe(confined: confinement.confined?)
     end
 
-    def scope
-      backend = confinement.backend
-      (confinement.confined? && backend.respond_to?(:limit_scope)) ? backend.limit_scope : {}
-    end
+    def scope = hook?(:limit_scope) ? confinement.backend.limit_scope : {}
 
     def unconfined_note
       return [] if unconfined.empty?
