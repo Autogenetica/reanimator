@@ -252,8 +252,9 @@ in_ruby() {
   # The job's own gem directory. The install step writes it, running the
   # tree's Gemfile and gemspec, and the job reads it, running the same
   # tree's code; neither can do anything to the other that the tree's own
-  # specs could not do directly. The job mounts it read-only, and it is
-  # removed with the run.
+  # specs could not do directly. The job mounts it read-only and copies it
+  # into a /bundle of its own (bundle exec writes binstubs there), and the
+  # volume is removed with the run.
   cache="reanimator-ci-run-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
   if docker volume inspect "$cache" >/dev/null 2>&1; then
     echo "bin/ci: a volume named $cache already exists; refusing to reuse it." >&2
@@ -278,10 +279,13 @@ in_ruby() {
   fi
   # shellcheck disable=SC2016 # expanded inside the container
   container --init --quiet --network none "${NAMESPACES[@]}" \
-    -v "$TREE/repo:/src:ro" -v "$cache:/bundle:ro" \
+    -v "$TREE/repo:/src:ro" -v "$cache:/installed:ro" \
     -e PREPARE="$prepare" -e SCRIPT="$script" \
     "ruby:$ruby" bash -c 'set -e
 useradd --create-home runner
+mkdir /bundle
+cp -a /installed/. /bundle/
+chown runner /bundle
 exec runuser -u runner -- bash -c "$PREPARE
 $SCRIPT"'
 }
