@@ -6,6 +6,13 @@
 #   bin/ci test       the Ruby matrix only
 #   bin/ci steward    self-stewardship only
 #   bin/ci secrets    secret scanning only
+#   bin/ci --self ... run this checkout's bin/ci, not origin/main's
+#
+# The script that decides whether a commit passes cannot be one that commit
+# wrote, or a pull request could make itself pass. So bin/ci runs
+# origin/main's copy of itself whenever this checkout's differs, and says
+# which copy ran. --self runs this checkout's copy instead, for developing
+# bin/ci itself, and labels the run untrusted.
 #
 # Like a pull_request run, it tests HEAD merged into origin/main (fetched
 # first), on a throwaway clone made outside the checkout: uncommitted edits
@@ -15,10 +22,54 @@
 # Containers match the host's architecture (aarch64 on Apple silicon) where
 # hosted runners are x86_64. No gem in the bundle builds a native extension
 # today; if one does, add --platform linux/amd64 to docker run.
+#
+# Jobs keep the network, as hosted CI does: bundle install needs it.
 set -euo pipefail
 IFS=$'\n\t'
 
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+
+self=0
+args=()
+for arg in "$@"; do
+  if [ "$arg" = --self ]; then self=1; else args+=("$arg"); fi
+done
+set -- "${args[@]+"${args[@]}"}"
+
+# Runs origin/main's bin/ci in place of this one when the two differ. The
+# copy lives in the checkout's ignored tmp/, so it finds the repository the
+# way this script does.
+trusted_copy() {
+  if ! git -C "$ROOT" fetch --quiet origin main; then
+    echo "bin/ci: could not fetch origin/main, so there is no trusted bin/ci to run." >&2
+    exit 1
+  fi
+  local main trusted copy
+  main="$(git -C "$ROOT" rev-parse --short=12 origin/main)"
+  if [ "$self" = 1 ]; then
+    echo "bin/ci: running this checkout's bin/ci (--self). UNTRUSTED: the commit under test can change this script, so a pass proves nothing about bin/ci itself." >&2
+    return
+  fi
+  if ! trusted="$(git -C "$ROOT" show origin/main:bin/ci)"; then
+    echo "bin/ci: origin/main has no bin/ci to trust; pass --self to run this one, untrusted." >&2
+    exit 1
+  fi
+  if [ "$trusted" = "$(cat "$0")" ]; then
+    echo "bin/ci: running origin/main's bin/ci ($main)." >&2
+    return
+  fi
+  if [ -n "${REANIMATOR_CI_TRUSTED:-}" ]; then
+    echo "bin/ci: origin/main's copy of bin/ci does not match itself; refusing to loop." >&2
+    exit 1
+  fi
+  mkdir -p "$ROOT/tmp"
+  copy="$ROOT/tmp/bin-ci-origin-main-$main"
+  printf '%s\n' "$trusted" >"$copy"
+  echo "bin/ci: this checkout's bin/ci differs from origin/main's; running origin/main's ($main) instead. Pass --self to run this one, untrusted." >&2
+  REANIMATOR_CI_TRUSTED=1 exec bash "$copy" "$@"
+}
+trusted_copy "$@"
+
 RUBIES=("3.3" "3.4")
 STEWARD_RUBY="3.4"
 TRUFFLEHOG="ghcr.io/trufflesecurity/trufflehog:3.99.2"
@@ -32,15 +83,36 @@ TRUFFLEHOG="ghcr.io/trufflesecurity/trufflehog:3.99.2"
 # flag loosens only the throwaway CI container, never the host.
 NAMESPACES=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined)
 
+# Every container is named, so Ctrl-C can remove it: a killed docker client
+# leaves its container running, network and all.
+TREE=""
+CONTAINERS=()
+cleanup() {
+  local name
+  for name in "${CONTAINERS[@]+"${CONTAINERS[@]}"}"; do
+    docker rm -f "$name" >/dev/null 2>&1 || true
+  done
+  [ -z "$TREE" ] || rm -rf "$TREE"
+}
+trap cleanup EXIT
+# Docker's PID 1 ignores SIGINT, so without this Ctrl-C would end one
+# container and bash would start the next job.
+trap 'echo "bin/ci: interrupted" >&2; exit 130' INT TERM
+
+# docker run in the background, so a signal interrupts the wait at once
+# and the trap above removes the container.
+container() {
+  local name="reanimator-ci-$$-${#CONTAINERS[@]}"
+  CONTAINERS+=("$name")
+  docker run --rm --name "$name" "$@" &
+  wait "$!"
+}
+
 # Build the tree under test: a clone of HEAD with origin/main merged in, as
 # GitHub builds refs/pull/N/merge. Its origin keeps the real URL, so drift
 # still recognises the repository.
 build_tree() {
   TREE="$(mktemp -d "${TMPDIR:-/tmp}/reanimator-ci.XXXXXX")"
-  trap 'rm -rf "$TREE"' EXIT
-  # Docker's PID 1 ignores SIGINT, so without this Ctrl-C would end one
-  # container and bash would start the next job.
-  trap 'echo "bin/ci: interrupted" >&2; exit 130' INT TERM
 
   if ! git -C "$ROOT" fetch --quiet origin main; then
     echo "bin/ci: could not fetch origin/main, so there is nothing to test the merge against." >&2
@@ -53,6 +125,7 @@ build_tree() {
 
   HEAD_SHA="$(git -C "$TREE/repo" rev-parse --short HEAD)"
   MAIN_SHA="$(git -C "$TREE/repo" rev-parse --short refs/ci/main)"
+  MAIN_KEY="$(git -C "$TREE/repo" rev-parse --short=12 refs/ci/main)"
   if ! git -C "$TREE/repo" merge-base --is-ancestor refs/ci/main HEAD; then
     # Pinned here so a personal git config (merge.ff=only, commit signing)
     # cannot refuse a merge that exists only in this throwaway clone.
@@ -67,6 +140,7 @@ build_tree() {
 
 # Clone the tree under test inside the container, so the job owns its copy,
 # and keep the real origin, without which drift refuses the snapshot.
+# shellcheck disable=SC2016 # expanded inside the container
 prepare='set -e
 git config --global --add safe.directory "*"
 git clone --quiet --no-local /src ~/work
@@ -75,45 +149,66 @@ cd ~/work
 bundle config set --local path /bundle >/dev/null
 bundle install --quiet'
 
-# Gems are cached between runs in a seed volume per Ruby, and the code under
-# test must never be able to write it: a spec that edited a cached gem or
-# dropped a file there would run again in every later job, for every later
-# commit. So only seed_cache writes the seed, and only with origin/main's
-# Gemfile and gemspec, which were reviewed when they merged. Each job mounts
-# the seed read-only and copies it into a /bundle of its own (under a second
-# for this bundle), where whatever the job installs or changes dies with
-# the container.
+# Gems are cached between runs in a seed volume, and the code under test
+# must never be able to write it: a spec that edited a cached gem or dropped
+# a file there would run again in every later job, for every later commit.
+# So only seed_cache writes a seed, from `git archive` of origin/main, whose
+# Gemfile and gemspec were reviewed when they merged. A seed is keyed by
+# Ruby and origin/main's commit and built once, so a new main builds a new
+# seed and an old one is never reused; older seeds are then removed. Each
+# job mounts its seed read-only and copies it into a /bundle of its own
+# (under a second), where whatever the job installs or changes dies with
+# the container. If main cannot be seeded, the jobs run with no seed and
+# install everything themselves, which is slower but no less strict.
+SEED=""
 seed_cache() {
-  local ruby="$1"
-  docker run --rm --init --pull always --quiet \
-    -v "$TREE/repo:/src:ro" \
-    -v "reanimator-ci-seed-$ruby:/bundle" \
-    ruby:"$ruby" bash -c 'set -e
+  local ruby="$1" volume="reanimator-ci-seed-$1-$MAIN_KEY" old
+  SEED=""
+  if docker volume inspect "$volume" >/dev/null 2>&1 &&
+    container --quiet -v "$volume:/seed:ro" "ruby:$ruby" test -f /seed/.complete; then
+    SEED="$volume"
+    return
+  fi
+  docker volume rm -f "$volume" >/dev/null 2>&1 || true
+  docker volume create --label "reanimator.ci.seed=$ruby" "$volume" >/dev/null
+  git -C "$TREE/repo" archive -o "$TREE/main.tar" refs/ci/main
+  if container --init --pull always --quiet \
+    -v "$TREE/main.tar:/main.tar:ro" -v "$volume:/bundle" "ruby:$ruby" bash -c 'set -e
 useradd --create-home runner
 chown runner /bundle
+mkdir /home/runner/main
+tar -x -f /main.tar -C /home/runner/main
+chown -R runner /home/runner/main
 exec runuser -u runner -- bash -c "set -e
-git config --global --add safe.directory \"*\"
-git clone --quiet --no-local /src ~/main
 cd ~/main
-git fetch --quiet origin refs/ci/main
-git checkout --quiet --detach FETCH_HEAD
 bundle config set --local path /bundle >/dev/null
-bundle install --quiet"' >&2
+bundle install --quiet
+touch /bundle/.complete"' >&2; then
+    SEED="$volume"
+    for old in $(docker volume ls -q --filter "label=reanimator.ci.seed=$ruby"); do
+      [ "$old" = "$volume" ] || docker volume rm "$old" >/dev/null 2>&1 || true
+    done
+  else
+    echo "bin/ci: warning: could not build the Ruby $ruby gem cache from origin/main ($MAIN_SHA); this job installs every gem itself." >&2
+    docker volume rm -f "$volume" >/dev/null 2>&1 || true
+  fi
 }
 
 # Hosted runners are not root, and specs that expect a permission error only
 # get one from an unprivileged user, so the job runs as one.
 in_ruby() {
   local ruby="$1" script="$2"
-  seed_cache "$ruby" || { echo "bin/ci: could not fill the Ruby $ruby gem cache from origin/main" >&2; return 1; }
-  docker run --rm --init --quiet "${NAMESPACES[@]}" \
-    -v "$TREE/repo:/src:ro" \
-    -v "reanimator-ci-seed-$ruby:/seed:ro" \
+  local seed=()
+  seed_cache "$ruby"
+  [ -z "$SEED" ] || seed=(-v "$SEED:/seed:ro")
+  # shellcheck disable=SC2016 # expanded inside the container
+  container --init --pull always --quiet "${NAMESPACES[@]}" \
+    -v "$TREE/repo:/src:ro" "${seed[@]+"${seed[@]}"}" \
     -e PREPARE="$prepare" -e SCRIPT="$script" \
     "ruby:$ruby" bash -c 'set -e
 useradd --create-home runner
 mkdir /bundle
-cp -a /seed/. /bundle/
+[ ! -d /seed ] || cp -a /seed/. /bundle/
 chown runner /bundle
 exec runuser -u runner -- bash -c "$PREPARE
 $SCRIPT"'
@@ -141,7 +236,7 @@ bundle exec exe/reanimator drift ."
 # finding into a failed job, which the action does on its own.
 job_secrets() {
   echo "== Secret scanning"
-  docker run --rm --init -v "$TREE/repo:/repo:ro" "$TRUFFLEHOG" \
+  container --init -v "$TREE/repo:/repo:ro" "$TRUFFLEHOG" \
     git file:///repo --branch HEAD --results=verified,unknown --fail --no-update
 }
 
