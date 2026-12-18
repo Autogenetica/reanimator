@@ -60,7 +60,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Reanimator can locate.** In the official `ruby` image `bundle config set
   --local` writes to `/usr/local/bundle/config`, outside `$HOME`, and a
   source token stored there was readable under `strict`. Now:
-  - the original checkout is hidden whole;
+  - the original checkout is hidden whole, and nothing of it is bound back:
+    a copied config's path into it (setup-ruby's `path $PWD/vendor/bundle`)
+    names the copy instead;
   - Bundler's config files, its cached git sources (whose URL holds the
     token) and RubyGems' gemrc files, wherever Reanimator's environment
     locates them, are covered by read-only copies without credentials;

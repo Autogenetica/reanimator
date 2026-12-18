@@ -46,6 +46,9 @@ module Reanimator
 
     SETTING = /\A(BUNDLE_[A-Z0-9_]+):[ \t]+(\S.*)\z/
 
+    # The settings whose value names a file or directory.
+    PATHS = %w[BUNDLE_PATH BUNDLE_BIN BUNDLE_CACHE_PATH BUNDLE_GEMFILE BUNDLE_SYSTEM_BINDIR].freeze
+
     # Larger than any file Bundler or git writes for one project.
     MAX_BYTES = 64 * 1024
     MAX_LINES = 1000
@@ -92,6 +95,31 @@ module Reanimator
       kept = stripped.reject { |line| line.match?(/extraheader/i) }
       Filtered.new(kept.join, (stripped.size - kept.size) + lines.zip(stripped).count { |line, after| line != after })
     end
+
+    # The config with each path setting that names a place inside `from`
+    # naming the same place inside `to`: a copy's config pointed back into
+    # the checkout it was copied from (setup-ruby's `path $PWD/vendor/bundle`)
+    # names its own copy of that directory instead. A path outside `from`,
+    # after `..` is resolved, is left as written.
+    # @param text [String] a filtered config ({filter})
+    # @return [String]
+    def relocate(text, from:, to:)
+      roots = [from, (File.realpath(from) rescue from)].uniq # standard:disable Style/RescueModifier
+      text.lines.map do |line|
+        key, value = line.chomp.match(SETTING)&.captures
+        next line unless path_setting?(key)
+
+        quoted = value.start_with?('"') && value.end_with?('"')
+        path = quoted ? value[1..-2] : value
+        root = path.start_with?("/") && roots.find { |dir| File.expand_path(path).then { |p| p == dir || p.start_with?("#{dir}/") } }
+        next line unless root
+
+        moved = "#{to}#{File.expand_path(path).delete_prefix(root)}"
+        "#{key}: #{quoted ? %("#{moved}") : moved}\n"
+      end.join
+    end
+
+    def path_setting?(key) = !key.nil? && (PATHS.include?(key) || key.match?(LOCAL))
 
     # A file's lines as text, whatever bytes it held.
     def lines_of(text) = text.dup.force_encoding(Encoding::UTF_8).scrub("").lines

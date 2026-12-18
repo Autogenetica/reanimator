@@ -398,11 +398,28 @@ failure.
       runs in its copy. `ExecutionBoundary#run` is told the checkout
       (`origin:`), and the setup covers it with an empty tmpfs. A checkout
       that holds the workspace stops the check, since checks run in a copy.
-      Toolchain directories inside it are bound back read-only, as under
-      home: the gem path, and the `path` its own `.bundle/config` names.
-      setup-ruby runs `bundle config set --local path $PWD/vendor/bundle`,
-      and hiding that failed the hosted stewardship job's `bundle check`
-      until they were.
+      **Nothing of it is bound back.** setup-ruby runs `bundle config set
+      --local path $PWD/vendor/bundle`, so the copy's config pointed back
+      into the hidden checkout, and the hosted stewardship job failed
+      `bundle check`. Round 2 of the #36 review rejected the first answer,
+      which bound the toolchain directories inside the checkout back
+      read-only, including any `path` its committed `.bundle/config` named.
+      That let a repository choose what was mounted: `path: ~/.ssh` showed
+      the SSH key, `~/.config` showed gh's token, the checkout's `.git`
+      showed actions/checkout's `extraheader`, and `.bundle` showed the
+      unfiltered config. The bound-back `vendor/bundle` also kept its git
+      cache's token, and a Gemfile in a subdirectory still failed. Now the
+      copy is self-contained instead: each path setting in a copied config
+      (`path`, `bin`, `cache_path`, `gemfile`, `system_bindir`,
+      `local.<gem>`) that names a place inside the checkout is rewritten to
+      the same place in the copy, at every level (`BundlerConfig.relocate`,
+      in `Isolation.copy`). The copy holds those directories, because it
+      copies ignored files too, and their git caches are filtered there. A
+      located config of the host's gets the same rewrite in its filtered
+      copy. A path outside the checkout, after `..` is resolved, is left as
+      written and binds nothing: what is visible comes only from
+      Reanimator's own environment and the masks above. A `path` into the
+      checkout's `.git`, which is never copied, names nothing in the copy.
     - **The copy is filtered as it is made** (`Isolation.copy`), for every
       check, confined or not. That covers every `.bundle/config`, in hidden
       directories too (never inside `.git`), and
@@ -459,7 +476,9 @@ failure.
       precedence (a variable beats every file), and the environment
       allowlist would have to take values from files. The filtered copy
       keeps Bundler's own reading of its files unchanged.
-    - **The probe** plants a token in each place: a `.bundle/config` in a
+    - **The probe** plants setup-ruby's layout, at the root and in a
+      subdirectory, and proves each copied config names the copy. It also
+      plants a token in each place: a `.bundle/config` in a
       hidden directory, a relative `BUNDLE_APP_CONFIG` and a git cache in
       the copy, the same in a checkout inside its workspace, and a user
       config, a user git cache and a gemrc that its planning environment

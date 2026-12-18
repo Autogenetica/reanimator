@@ -232,13 +232,23 @@ RSpec.describe Reanimator::Confinement do
         held = described_class.layout(workspace: workspace, host: env, secrets: Reanimator::Secrets.none, keep: [],
           origin: File.dirname(File.realpath(workspace)))
 
-        expect(plan[:origin]).to eq(File.realpath(origin))
+        expect(plan[:hidden]).to include(File.realpath(origin))
 
-        FileUtils.mkdir_p(File.join(origin, "vendor/bundle"))
-        File.write(File.join(origin, ".bundle/config").tap { |path| FileUtils.mkdir_p(File.dirname(path)) },
-          %(BUNDLE_PATH: "#{File.join(origin, "vendor/bundle")}"\n))
-        expect(described_class.layout(workspace: workspace, host: env, secrets: Reanimator::Secrets.none, keep: [], origin: origin)[:keep])
-          .to eq([File.join(File.realpath(origin), "vendor/bundle")])
+        # Review of #36, round 2: a committed config's `path` chose what was
+        # bound back (~/.ssh, ~/.config, the checkout's .git). Nothing a
+        # repository writes chooses a mount, and nothing of the checkout is
+        # bound back, even a toolchain directory Reanimator's environment
+        # names inside it.
+        ssh = File.join(home, ".ssh")
+        FileUtils.mkdir_p([ssh, File.join(origin, "vendor/bundle"), File.join(origin, ".git")])
+        [ssh, "/", File.join(origin, ".git"), File.join(origin, ".bundle"), File.join(origin, "vendor/bundle"),
+          File.join(origin, "..")].each do |path|
+          File.write(File.join(origin, ".bundle/config").tap { |file| FileUtils.mkdir_p(File.dirname(file)) }, %(BUNDLE_PATH: "#{path}"\n))
+          plan = described_class.layout(workspace: workspace, host: env, secrets: Reanimator::Secrets.none, origin: origin,
+            keep: [File.join(origin, "vendor/bundle"), File.join(home, "toolchain")])
+          expect(plan[:keep]).to eq([File.join(File.realpath(home), "toolchain")])
+          expect(plan[:hidden]).to include(File.realpath(origin))
+        end
         expect(described_class.script(held, Reanimator::ResourceLimits.default).delete("\\"))
           .to include("holds the check's workspace; checks run in a disposable copy")
       end
@@ -266,6 +276,16 @@ RSpec.describe Reanimator::Confinement do
 
         expect(argv[-2].bytesize).to be < 16 * 1024
         expect(argv[-2].delete("\\")).to include("more than the 122880 one argument can hold")
+      end
+
+      it "points a located config's path into the checkout at the workspace, as the copy's own" do
+        origin = make_repo
+        app_config = make_repo(files: {"config" => %(BUNDLE_PATH: "#{File.realpath(origin)}/vendor/bundle"\n)})
+        plan = described_class.layout(workspace: workspace, host: env.merge("BUNDLE_APP_CONFIG" => app_config),
+          secrets: Reanimator::Secrets.none, keep: [], origin: origin)
+
+        expect(plan[:filtered].to_h.fetch(File.join(File.realpath(app_config), "config")))
+          .to eq(%(BUNDLE_PATH: "#{File.realpath(workspace)}/vendor/bundle"\n))
       end
 
       it "hides whole a Bundler config file it cannot read, since it cannot tell what to keep" do
@@ -486,9 +506,16 @@ RSpec.describe Reanimator::Confinement do
     end
 
     it "refuses when the checkout the workspace was copied from is visible" do
-      shown = broken { |script| script.gsub(%r{^(mkdir -p|mount --options-source disable -o remount,ro\S*) \S+/workspace/origin .*$}, ":") }
+      shown = broken { |script| script.gsub(%r{^if \[ -d \S+/workspace/origin \]; then .*$}, ":") }
 
       expect(failure_of(shown)).to eq("the checkout the workspace was copied from was visible")
+    end
+
+    it "refuses when the copy's Bundler path still points into the checkout it came from" do
+      unmoved = broken { |script| script }
+      allow(Reanimator::BundlerConfig).to receive(:relocate) { |text, **| text }
+
+      expect(failure_of(unmoved)).to match(/\Athe Bundler config file \S+ still points into the checkout it was copied from\z/)
     end
 
     it "refuses when the copy kept a credential Bundler wrote there" do
@@ -612,24 +639,24 @@ RSpec.describe Reanimator::Confinement do
       expect(File.read(File.join(workspace, "config"))).to include("APPTOKEN") # the host's file is untouched
     end
 
-    # setup-ruby runs `bundle config set --local path $PWD/vendor/bundle`, so
-    # the gems a check runs with lie inside the checkout it was copied from.
-    # Hiding that checkout whole hid them, and the hosted stewardship job
-    # failed `bundle check`.
-    it "keeps a toolchain directory inside the hidden checkout, and nothing else of it" do
+    # Review of #36, round 2: binding a toolchain directory inside the
+    # checkout back in let a committed config choose ~/.ssh or .git, and left
+    # setup-ruby's vendor/bundle git cache unfiltered. Nothing of the
+    # checkout is bound back; the copy holds its own gems instead.
+    it "binds nothing of the hidden checkout back, whatever names a directory inside it" do
       origin = File.join(workspace, "origin")
-      FileUtils.mkdir_p(File.join(origin, "vendor/bundle"))
+      FileUtils.mkdir_p([File.join(origin, "vendor/bundle"), File.join(origin, ".git")])
       File.write(File.join(origin, "vendor/bundle/gem.rb"), "kept")
-      File.write(File.join(origin, "README"), "hidden")
+      File.write(File.join(origin, ".git/config"), "extraheader = AUTHORIZATION: basic CHECKOUT_TOKEN\n")
       prefix = Reanimator::Confinement::Linux.prefix(workspace: workspace, host: Reanimator::CheckEnvironment.base,
         secrets: Reanimator::Secrets.none, limits: Reanimator::ResourceLimits.default, net: false, origin: origin,
-        keep: [File.join(origin, "vendor/bundle")], filtered_dir: make_repo)
-      result = Reanimator::BoundedCommand.run("ls -A origin; cat origin/vendor/bundle/gem.rb; touch origin/vendor/bundle/x origin/y 2>&1",
+        keep: [File.join(origin, "vendor/bundle"), File.join(origin, ".git")], filtered_dir: make_repo)
+      result = Reanimator::BoundedCommand.run("ls -A origin; cat origin/vendor/bundle/gem.rb origin/.git/config 2>&1; echo end",
         chdir: workspace, timeout: 20, prefix: prefix)
 
-      expect(result.output).to include("vendor\nkept").and include("Read-only file system")
-      expect(result.output).not_to include("README")
-      expect(File.exist?(File.join(origin, "y"))).to be(false)
+      expect(result.output).to include("end")
+      expect(result.output).not_to include("kept")
+      expect(result.output).not_to include("CHECKOUT_TOKEN")
     end
 
     # Review of #36: dropping `local.<gem>` broke `bundle exec` in a project

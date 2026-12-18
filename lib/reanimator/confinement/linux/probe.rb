@@ -59,6 +59,7 @@ module Reanimator
         KEPT_SETTING = 'BUNDLE_PATH: "kept"'
         CREDENTIAL = "reanimator-probe-credential"
         APP_CONFIG = "ci-bundle"
+        SETUP_RUBY = [".", "sub"].freeze
 
         def initialize(backend, net:)
           @backend = backend
@@ -126,9 +127,11 @@ module Reanimator
           File.write(File.join(workspace, "secret-file"), "token")
           File.write(File.join(workspace, "secret-dir", "credentials"), "token")
           workspace = File.realpath(workspace)
+          origin = File.join(workspace, "origin")
           plant_bundler(workspace)
-          Isolation.filter_bundler_files(workspace, APP_CONFIG)
-          plant_bundler(File.join(workspace, "origin"))
+          plant_setup_ruby(workspace, origin)
+          Isolation.filter_bundler_files(workspace, APP_CONFIG, origin: origin)
+          plant_bundler(origin)
           {workspace: workspace, home_entry: home_entry, origin: File.join(workspace, "origin"), host: plant_host(workspace)}
         end
 
@@ -144,6 +147,16 @@ module Reanimator
            "vendor/bundle/ruby/0/cache/bundler/git/probe-0/config" => git_config}.each do |path, text|
             FileUtils.mkdir_p(File.dirname(File.join(root, path)))
             File.write(File.join(root, path), text)
+          end
+        end
+
+        # setup-ruby's layout, at the root and in a subdirectory: `bundle
+        # config set --local path $PWD/vendor/bundle` in the checkout, copied
+        # with the gems it names.
+        def plant_setup_ruby(workspace, origin)
+          SETUP_RUBY.each do |dir|
+            FileUtils.mkdir_p([File.join(workspace, dir, ".bundle"), File.join(workspace, dir, "vendor/bundle")])
+            File.write(File.join(workspace, dir, ".bundle/config"), %(---\nBUNDLE_PATH: "#{File.expand_path(File.join(origin, dir, "vendor/bundle"))}"\n))
           end
         end
 
@@ -261,6 +274,11 @@ module Reanimator
           [
             "[ -z \"$(ls -A origin)\" ] || no 'the checkout the workspace was copied from was visible'",
             "f=$(grep -rlsF #{CREDENTIAL} . | head -n 1); [ -z \"$f\" ] || no \"the credential in $f reached the check\"",
+            *SETUP_RUBY.map do |dir|
+              config = File.join(dir, ".bundle/config")
+              "grep -qxF #{Linux.q(%(BUNDLE_PATH: "#{File.expand_path(File.join(layout[:workspace], dir, "vendor/bundle"))}"))} #{Linux.q(config)} || " \
+                "no #{Linux.q("the Bundler config file #{config} still points into the checkout it was copied from")}"
+            end,
             *planted.map do |path|
               "grep -qxF #{Linux.q(KEPT_SETTING)} #{path} || no #{Linux.q("the Bundler config file #{path} lost its settings, which bundle exec needs")}"
             end,

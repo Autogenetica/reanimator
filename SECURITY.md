@@ -68,10 +68,12 @@ disclosure timeline.
     `$XDG_DATA_HOME/gem/credentials`).
   - The original checkout the disposable copy was made from is hidden
     whole, so its untracked `.bundle/config` files and caches are out of
-    reach. Toolchain directories inside it (the gem directories, and the
-    `path` its own `.bundle/config` names, such as setup-ruby's
-    `$PWD/vendor/bundle`) are bound back read-only. A checkout that holds
-    the workspace stops the check.
+    reach. Nothing of it is bound back. Instead, each path setting in the
+    copy's Bundler configs that names a place in the checkout (setup-ruby's
+    `path $PWD/vendor/bundle`, at any level) is rewritten to name the same
+    place in the copy, which holds those gems. A repository's config cannot
+    choose what a confined check sees. A checkout that holds the workspace
+    stops the check.
   - Bundler and RubyGems credentials are left out wherever Reanimator can
     locate them from its own environment and the repository. Only these are
     covered:

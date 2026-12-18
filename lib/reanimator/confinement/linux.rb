@@ -26,9 +26,9 @@ module Reanimator
     #   them masked again;
     # - the checkout the workspace was copied from hidden whole: the check
     #   has its copy, and the original holds the untracked .bundle/config
-    #   files and caches the copy was filtered of. Toolchain directories
-    #   inside it (setup-ruby's `path $PWD/vendor/bundle`) are bound back
-    #   read-only, as under home;
+    #   files and caches the copy was filtered of. Nothing of it is bound
+    #   back, even a toolchain directory inside it: the copy's config names
+    #   the copy's own gems ({Isolation.copy});
     # - every Bundler and RubyGems file Reanimator can locate from its own
     #   environment that may hold a credential - Bundler's config files, its
     #   cached git sources, gemrc - replaced by a read-only copy without it
@@ -201,10 +201,10 @@ fail #{q("the confinement setup is #{script.bytesize} bytes, more than the " \
         needed, declared = declared.partition { |path| needs(path) }
         covering, hidden = declared.partition { |path| inside?(workspace, path) }
         origin = real(origin.to_s)
-        keep = (keep + bundle_paths_in(origin)).filter_map { |path| real(path) }
-          .select { |path| [*homes, *origin].any? { |dir| inside?(path, dir) && path != dir } }
+        keep = keep.filter_map { |path| real(path) }
+          .select { |path| homes.any? { |home| inside?(path, home) && path != home } }
           .reject { |path| hidden.any? { |secret| inside?(path, secret) } }
-        filtered, unreadable = credential_masks(host, homes)
+        filtered, unreadable = credential_masks(host, homes, origin && [origin, workspace])
         holding = (origin && inside?(workspace, origin)) ? origin : nil
         {
           workspace: workspace,
@@ -216,16 +216,13 @@ fail #{q("the confinement setup is #{script.bytesize} bytes, more than the " \
           sealed: [runtime_dir].compact,
           filtered: filtered,
           holding: holding,
-          origin: (origin unless holding),
-          hidden: (hidden + credential_files(host, homes).filter_map { |path| real(path) } + unreadable + sockets).uniq
+          hidden: (hidden + [(origin unless holding)].compact + credential_files(host, homes).filter_map { |path| real(path) } + unreadable + sockets).uniq
         }
       end
 
       # The setup script, run as root in the outer namespace.
       def script(layout, limits, nonce: SecureRandom.hex(16))
         held = [layout[:workspace], *layout[:keep]]
-        inside_origin, outside_origin = held.each_with_index.drop(1)
-          .partition { |path, _| layout[:origin] && inside?(path, layout[:origin]) }
         [
           "nonce=#{q nonce}",
           FUNCTIONS,
@@ -255,15 +252,10 @@ fail #{q("the confinement setup is #{script.bytesize} bytes, more than the " \
           *layout[:scratch].map { |dir| scratch(dir, (dir == "/tmp") ? "tmp" : "var-tmp") },
           *layout[:sealed].map { |dir| tmpfs(dir, "ro,mode=0700,size=4k") },
           *layout[:homes].map { |home| scratch(home, "home") },
-          *outside_origin.map { |path, index| move(index, path) },
+          *held.each_with_index.drop(1).map { |path, index| move(index, path) },
           move(0, layout[:workspace]),
-          # After the workspace, which may hold the checkout (the probe's
-          # does), and before the toolchain directories inside it.
-          *(layout[:origin] ? [tmpfs(layout[:origin], "mode=0755,nosuid,nodev,size=64k")] : []),
-          *inside_origin.map { |path, index| move(index, path) },
           *(layout[:staged] ? ["filter_all"] : []),
           *(layout[:hidden] + (layout[:staged] ? layout[:staged][:hidden] : [])).map { |path| hide(path) },
-          *(layout[:origin] ? [seal(layout[:origin])] : []),
           "command -v prlimit >/dev/null || fail 'prlimit is not installed'",
           *own_devices,
           "cd #{q layout[:workspace]} || fail 'could not enter the workspace'",
@@ -370,22 +362,6 @@ fail #{q("the confinement setup is #{script.bytesize} bytes, more than the " \
         "if [ -d #{q path} ]; then mount -t tmpfs -o ro,mode=0555,size=4k tmpfs #{q path} || fail #{q("could not hide #{path}")}; " \
           "elif [ -e #{q path} ]; then { mount --bind /dev/null #{q path} && " \
           "mount --options-source disable -o remount,bind,ro,nosuid,nodev,noexec #{q path}; } || fail #{q("could not hide #{path}")}; fi"
-      end
-
-      # Where the checkout's own config puts its gems, when that is inside
-      # it: the copy's config names the same directory, so hiding the
-      # checkout must leave it.
-      def bundle_paths_in(origin)
-        return [] unless origin
-
-        BundlerConfig.read(File.join(origin, ".bundle/config"))&.text.to_s
-          .scan(/^BUNDLE_PATH: "(\/[^"]*)"$/).flatten
-      end
-
-      # The checkout's cover, made before the toolchain directories inside it
-      # are moved back, is made read-only once they are.
-      def seal(dir)
-        "mount --options-source disable -o remount,ro,nosuid,nodev #{q dir} || fail #{q("could not hide #{dir}")}"
       end
 
       # Checks run in a copy, so a checkout that holds the workspace means
@@ -496,12 +472,20 @@ fail #{q("the confinement setup is #{script.bytesize} bytes, more than the " \
       # needs no gem source of the user's, and RubyGems reads an empty hash
       # without a warning.
       # @return [Array(Array<Array(String, String)>, Array<String>)]
-      def credential_masks(env, homes)
-        planned = bundler_configs(env, homes).map { |path| [path, BundlerConfig.read(path)&.text] } +
+      # A located config's path into the checkout names the workspace instead,
+      # as the copy's own do.
+      def credential_masks(env, homes, moved = nil)
+        planned = bundler_configs(env, homes).map { |path| [path, relocated(BundlerConfig.read(path)&.text, moved)] } +
           git_caches(env, homes).map { |path| [path, BundlerConfig.read_git(path)&.text] } +
           gemrc_files(env, homes).map { |path| [path, File.file?(path) ? EMPTY_GEMRC : nil] }
         filtered, unreadable = planned.uniq(&:first).partition { |_, text| text }
         [filtered, unreadable.map(&:first)]
+      end
+
+      def relocated(text, moved)
+        return text unless text && moved
+
+        BundlerConfig.relocate(text, from: moved[0], to: moved[1])
       end
 
       def expanded(path) = path.to_s.empty? ? nil : File.expand_path(path)

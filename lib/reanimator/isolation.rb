@@ -33,6 +33,12 @@ module Reanimator
     # or holding a NUL byte - is emptied.
     # @param app_config [String, nil] BUNDLE_APP_CONFIG, from Reanimator's own
     #   environment
+    #
+    # A path setting in a copied config that names a place in the checkout
+    # (setup-ruby's `bundle config set --local path $PWD/vendor/bundle`)
+    # names the same place in the copy, which holds the gems too: the
+    # checkout is hidden from a confined check, and nothing of it is bound
+    # back ({BundlerConfig.relocate}).
     def copy(root, app_config: CheckEnvironment.base["BUNDLE_APP_CONFIG"])
       destination = Dir.mktmpdir("reanimator-iso")
       begin
@@ -42,7 +48,7 @@ module Reanimator
           FileUtils.cp_r(File.join(root, child), File.join(destination, child), dereference_root: false)
         end
         report_dropped(drop_links_out(destination) + drop_git_files(destination))
-        report_filtered(filter_bundler_files(destination, app_config))
+        report_filtered(filter_bundler_files(destination, app_config, origin: File.realpath(root)))
       rescue Exception # standard:disable Lint/RescueException - nothing may leave the copy behind
         FileUtils.remove_entry(destination, true)
         raise
@@ -117,11 +123,11 @@ module Reanimator
     # Rewrites each of Bundler's files in the copy without what
     # {BundlerConfig} leaves out.
     # @return [Array<String>] the copy-relative paths rewritten
-    def filter_bundler_files(destination, app_config)
+    def filter_bundler_files(destination, app_config, origin: nil)
       configs = BundlerConfig.under(destination, app_config: app_config).map { |path| [path, :config] }
       caches = BundlerConfig.git_caches_under(destination).map { |path| [path, :git] }
       (configs + caches).uniq(&:first).filter_map do |path, kind|
-        next unless filter_in_place(path, kind)
+        next unless filter_in_place(path, kind, origin && [origin, destination])
 
         path.delete_prefix("#{destination}/")
       end
@@ -129,15 +135,17 @@ module Reanimator
 
     # Whether the file was rewritten. Its real path lies inside the copy:
     # every link that led out is gone by now.
-    def filter_in_place(path, kind)
+    def filter_in_place(path, kind, moved)
       link = File.symlink?(path)
       return false if link && !File.file?(path)
 
       filtered = filtered_copy(path, kind)
-      return false if filtered&.dropped&.zero? && !link
+      text = filtered ? filtered.text : ""
+      text = BundlerConfig.relocate(text, from: moved[0], to: moved[1]) if moved && kind == :config
+      return false if filtered&.dropped&.zero? && !link && text == filtered.text
 
       File.delete(path) if link
-      File.write(path, filtered ? filtered.text : "")
+      File.write(path, text)
       true
     end
 
@@ -153,8 +161,9 @@ module Reanimator
     def report_filtered(paths)
       return if paths.empty?
 
-      Reanimator.logger.warn("Left Bundler credentials and unknown settings out of the disposable copy's " \
-        "#{paths.join(", ")} (a file too large or not text Bundler wrote is emptied)")
+      Reanimator.logger.warn("Rewrote the disposable copy's #{paths.join(", ")} without Bundler credentials or " \
+        "unknown settings, and with paths into the checkout naming the copy (a file too large or not text Bundler " \
+        "wrote is emptied)")
     end
 
     # A link left out changes what a check sees, so the run says so.

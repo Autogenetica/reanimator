@@ -108,6 +108,29 @@ RSpec.describe Reanimator::Isolation do
     end
   end
 
+  # Review of #36, round 2: setup-ruby runs `bundle config set --local path
+  # $PWD/vendor/bundle`, at the root or in a subdirectory, so the copy's
+  # config pointed into the original checkout. It is rewritten to the same
+  # directory in the copy, which holds the gems, so nothing of the original
+  # need be bound back.
+  it "points the copy's Bundler paths at the copy, never the checkout it came from" do
+    allow(Reanimator.logger).to receive(:warn)
+    root = File.realpath(make_repo(files: {"vendor/bundle/gem.rb" => "", "sub/vendor/bundle/gem.rb" => "", "engines/foo/foo.rb" => ""}))
+    {".bundle/config" => %(BUNDLE_PATH: "#{root}/vendor/bundle"\nBUNDLE_GEMFILE: "#{root}/Gemfile"\nBUNDLE_LOCAL__FOO: "#{root}/engines/foo"\n),
+     "sub/.bundle/config" => %(BUNDLE_PATH: "#{root}/sub/vendor/bundle"\nBUNDLE_BIN: "#{root}-other/bin"\n),
+     "x/.bundle/config" => %(BUNDLE_PATH: "#{root}/../elsewhere"\nBUNDLE_CACHE_PATH: "#{root}"\n)}.each do |path, text|
+      FileUtils.mkdir_p(File.dirname(File.join(root, path)))
+      File.write(File.join(root, path), text)
+    end
+
+    described_class.copy(root) do |copy|
+      expect(File.read(File.join(copy, ".bundle/config")))
+        .to eq(%(BUNDLE_PATH: "#{copy}/vendor/bundle"\nBUNDLE_GEMFILE: "#{copy}/Gemfile"\nBUNDLE_LOCAL__FOO: "#{copy}/engines/foo"\n))
+      expect(File.read(File.join(copy, "sub/.bundle/config"))).to eq(%(BUNDLE_PATH: "#{copy}/sub/vendor/bundle"\nBUNDLE_BIN: "#{root}-other/bin"\n))
+      expect(File.read(File.join(copy, "x/.bundle/config"))).to eq(%(BUNDLE_PATH: "#{root}/../elsewhere"\nBUNDLE_CACHE_PATH: "#{copy}"\n))
+    end
+  end
+
   it "leaves no copy behind when interrupted" do
     allow(FileUtils).to receive(:cp_r).and_raise(Interrupt)
     before = Dir.glob(File.join(Dir.tmpdir, "reanimator-iso*"))
