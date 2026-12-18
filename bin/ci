@@ -370,4 +370,5 @@ if [ ${#failed[@]} -gt 0 ]; then
 fi
 exposed=""
 [ "$ONLINE_USED" = 0 ] || exposed=" (with --online-install: the tree's Gemfile and gemspec ran with the network on and could reach this machine)"
-echo "bin/ci: all jobs passed ($SUBJECT): $(printf '%s ' "${jobs[@]}")$exposed"
+passed="$(printf '%s ' "${jobs[@]}")"
+echo "bin/ci: all jobs passed ($SUBJECT): ${passed% }$exposed"
