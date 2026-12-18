@@ -58,15 +58,26 @@ but not a pull request that removes the check itself, so for a change you
 do not trust, start main's copy rather than the checkout's:
 
 ```bash
-mkdir -p tmp && git fetch -q origin main && git show origin/main:bin/ci > tmp/bin-ci-main && bash tmp/bin-ci-main
+# from the checkout under test; the copy goes outside it, never into tmp/,
+# where the change under test controls every path
+d="$(mktemp -d)" && git fetch -q origin main && git show origin/main:bin/ci >"$d/ci" && bash "$d/ci"; rm -rf "$d"
 ```
 
 and run `script/review/linux` and `script/review/mutate` from a checkout of
-main, with `--src` pointing at the tree under review. The gem caches both
-use are built only from origin/main, keyed by its commit, and mounted
-read-only. `bin/ci`'s jobs keep the network, as hosted CI's do;
-`script/review/linux` takes it away from the tree under review (see its
-header for what setup can still do).
+main, with `--src` pointing at the tree under review: both take the
+trusted copy and the gem seed from that checkout's origin/main, never from
+`--src`'s, which a fork chooses. The gem seeds are built only from
+origin/main, keyed by its commit, and mounted read-only.
+
+Neither tool gives the tree under review the network. `bin/ci` installs a
+job's gems offline from the seed and runs the job with `--network none`;
+only when the seed lacks a gem the tree adds does that install take the
+network, with a warning, and then the tree's Gemfile and gemspec can reach
+this machine's services. `bin/ci`'s secret scan keeps the network, since
+TruffleHog verifies a candidate secret by trying it; it runs none of the
+tree. `script/review/linux` is offline the same way (see its header for
+`--online-setup` and `--network`). Hosted CI is not the same: its runner
+has the network throughout, but no maintainer's services behind it.
 
 ## Why this shape
 

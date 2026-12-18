@@ -43,7 +43,8 @@ class. `script/review/linux` and `script/review/mutate` are the harnesses.
 These tools and `bin/ci` are trusted only as origin/main's copies, since a
 pull request can edit its own: they run main's copy when theirs differs,
 `--self` is for developing them, and for an untrusted change start main's
-copy yourself (the README's "Trust the tools only from main").
+copy yourself, from a directory outside the checkout (the README's "Trust
+the tools only from main").
 
 ## Commands
 
