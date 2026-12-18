@@ -530,7 +530,9 @@ RSpec.describe Reanimator::Confinement do
         env: Reanimator::CheckEnvironment.base, prefix: prefix, rlimits: limits.spawn_options)
 
       expect(limits.met_by(result)).to eq(:cpu_seconds)
-      expect(result.duration).to be < 4
+      # SIGXCPU at the soft limit (128 + 24), not SIGKILL at the hard one;
+      # wall-clock time is no measure of that on a busy runner.
+      expect(result.exit_code).to eq(152)
     end
 
     it "lets a check that signals itself end as it would anywhere" do
