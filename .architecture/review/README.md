@@ -58,7 +58,7 @@ blocking:
 | A: the original round-1 brief | 3/8 | 5/21 | 1 | 0 | 8.4 min | - |
 | B: one structured reviewer, three passes and a checklist | 8/8 | 13/21 | 1 | 0 | 7.7 min | ~133k |
 | C: three parallel lenses (union) | 7/8 | 16/21 | 1 | 0 | 7.2 min | ~339k |
-| B and C together | 8/8 | 17/21 | 3 | 0 | - | - |
+| B and C together | 8/8 | 17/21 | 2 | 0 | - | - |
 
 Read it with its limits in view:
 
