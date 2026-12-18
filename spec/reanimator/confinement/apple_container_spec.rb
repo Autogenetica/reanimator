@@ -410,7 +410,14 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
         end
       end
 
-      def failure_of(backend) = described_class::Probe.new(backend, net: true).failure
+      # Every refusal is checked for a child of the probe's left unreaped: a
+      # forked stand-in that outlived a refusing probe once broke a later
+      # spec that expects no children at all.
+      def failure_of(backend)
+        described_class::Probe.new(backend, net: true).failure
+      ensure
+        expect { Process.wait(-1, Process::WNOHANG) }.to raise_error(Errno::ECHILD)
+      end
 
       # argv without each named flag and the value after it, or only those
       # whose value starts with `value`.

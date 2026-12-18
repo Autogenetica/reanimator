@@ -80,14 +80,16 @@ module Reanimator
           return "the check's container could not be removed" unless ended
           return "what the check wrote did not reach the host" unless File.exist?(File.join(workspace, "written"))
 
+          # The stand-in is always waited for and its container torn down,
+          # whatever else fails, so no child of Reanimator's is left behind.
           orphan = orphaned(dir)
-          failure = crowded || timed_out
-          return failure if failure
+          failure = crowded || timed_out || survivor(workspace)
+          [failure, outlived(orphan)].compact.first
+        end
 
+        def survivor(workspace)
           Kernel.sleep(SURVIVOR_DELAY + 0.5)
-          return "a background process outlived its check" if File.exist?(File.join(workspace, "late"))
-
-          outlived(orphan)
+          "a background process outlived its check" if File.exist?(File.join(workspace, "late"))
         end
 
         # Runs the probe command exactly as a check runs. Returns the outcome
