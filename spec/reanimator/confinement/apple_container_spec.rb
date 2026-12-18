@@ -1,0 +1,484 @@
+# frozen_string_literal: true
+
+require "shellwords"
+
+# ADR-010 decision 2: on an Apple-silicon Mac with macOS 26 or later, each
+# check runs in a Linux VM of its own through Apple's `container`, sharing
+# only its disposable copy. Reanimator never installs, starts or pulls; it
+# probes, proves and otherwise refuses.
+RSpec.describe Reanimator::Confinement::AppleContainer do
+  let(:cli) { "/usr/local/bin/container" }
+  let(:backend) { described_class.new("3.3", cli: cli) }
+  let(:workspace) { make_repo(files: {"Gemfile" => "", "config/master.key" => "secret", "cache/token" => "secret"}) }
+  let(:limits) { Reanimator::ResourceLimits.new(cpu_seconds: 60, memory_mb: 2048, processes: 64, open_files: 256) }
+
+  def result(output, success: true) = Reanimator::BoundedCommand::Result.new(success: success, output: output)
+
+  def launch(net: true, secrets: Reanimator::Secrets.none, env: {"PATH" => "/opt/homebrew/bin", "HOME" => "/Users/u", "LANG" => "C"})
+    backend.launch(workspace: workspace, env: env, secrets: secrets, limits: limits, net: net, nonce: "n0nce",
+      host: {"HOME" => "/Users/u"}, name: "reanimator-spec")
+  end
+
+  # The argv of `container run` within the prefix.
+  def run_argv(**plan) = launch(**plan).prefix.drop_while { |arg| arg != cli }.drop(1).drop_while { |arg| arg != cli }
+
+  def pairs(argv, flag) = argv.each_cons(2).select { |name, _| name == flag }.map(&:last)
+
+  describe "#launch" do
+    it "runs the pinned image, removed once it stops, by digest" do
+      argv = run_argv
+
+      expect(argv.first(3)).to eq([cli, "run", "--rm"])
+      expect(argv).to include("docker.io/library/ruby@#{described_class::IMAGES.fetch("3.3")}")
+      expect(described_class::IMAGES.values).to all(match(/\Asha256:\h{64}\z/))
+    end
+
+    it "shares only the disposable copy, with a read-only root and private scratch space" do
+      argv = run_argv
+
+      expect(argv).to include("--read-only")
+      expect(pairs(argv, "--mount")).to eq([
+        "type=bind,source=#{File.realpath(workspace)},target=#{workspace}",
+        "type=tmpfs,target=/tmp,size=2048m", "type=tmpfs,target=/var/tmp,size=2048m",
+        "type=tmpfs,target=/home/reanimator,size=2048m"
+      ])
+      expect(argv).not_to include("-v", "--volume", "--ssh", "--publish-socket", "--rosetta", "--virtualization")
+    end
+
+    it "runs the check as the invoking user with no capabilities, no terminal and its own init" do
+      argv = run_argv
+
+      expect(pairs(argv, "--cap-drop")).to eq(["ALL"])
+      expect(pairs(argv, "--uid")).to eq([Process.uid.to_s])
+      expect(pairs(argv, "--gid")).to eq([Process.gid.to_s])
+      expect(argv).not_to include("-t", "--tty", "--cap-add")
+      expect(pairs(argv, "--entrypoint")).to eq(["/bin/sh"])
+    end
+
+    it "gives the VM no network when egress is denied, and the container network otherwise" do
+      expect(run_argv(net: true).each_cons(3).to_a).to include(%w[--network none --no-dns])
+      expect(run_argv(net: false)).not_to include("--network")
+    end
+
+    it "sizes the VM and each process from the limits" do
+      argv = run_argv
+
+      expect(pairs(argv, "--memory")).to eq(["2048M"])
+      expect(pairs(argv, "--cpus")).to eq(["4"])
+      expect(pairs(argv, "--ulimit")).to eq(["cpu=60:65", "nofile=256:256", "nproc=64:64"])
+    end
+
+    it "passes only allowlisted variables that hold no host path, and a home of the VM's own" do
+      env = pairs(run_argv, "--env")
+
+      expect(env).to contain_exactly("LANG=C", "HOME=/home/reanimator")
+    end
+
+    # Contract as attacker: dropping HOME takes it from the check, and never
+    # gives the check the host's.
+    it "gives no home at all when the contract drops HOME" do
+      env = pairs(run_argv(env: {"LANG" => "C"}), "--env")
+
+      expect(env).to eq(["LANG=C"])
+    end
+
+    it "masks declared secrets inside the copy; everything else of the host is never shared" do
+      secrets = Reanimator::Secrets.new(paths: [File.join(workspace, "config/master.key"), File.join(workspace, "cache"),
+        "~/.aws", "/etc/hosts"])
+
+      expect(pairs(run_argv(secrets: secrets), "--masked-path"))
+        .to contain_exactly(File.join(workspace, "config/master.key"), File.join(workspace, "cache"))
+    end
+
+    it "starts `container` with nothing of Reanimator's environment" do
+      expect(launch.env).to eq("PATH" => "/usr/bin:/bin:/usr/sbin:/sbin")
+    end
+
+    it "hands the started line to the VM on the CLI's input, never in the VM's argv" do
+      prefix = launch.prefix
+      vm = prefix.drop_while { |arg| arg != "--entrypoint" }
+
+      expect(prefix).to include(Reanimator::Confinement.started_line("n0nce"))
+      expect(vm.join(" ")).not_to include("n0nce")
+      expect(run_argv).to include("--interactive")
+    end
+
+    it "names the container without the nonce, and tears down that container" do
+      plan = launch
+      allow(backend).to receive(:query).and_return(result("", success: false))
+      allow(backend).to receive(:query).with(cli, "inspect", "reanimator-spec").and_return(result("", success: false))
+
+      expect(plan.teardown.call).to be(true)
+      expect(backend).to have_received(:query).with(cli, "kill", "reanimator-spec")
+      expect(backend).to have_received(:query).with(cli, "delete", "--force", "reanimator-spec")
+    end
+
+    it "says a container that is still there after teardown was not removed" do
+      allow(backend).to receive(:query).and_return(result("[]"))
+
+      expect(launch.teardown.call).to be(false)
+    end
+  end
+
+  describe "#unsupported" do
+    it "will not run a check that runs through the bundle, since it cannot install gems yet" do
+      expect(backend.unsupported("bundle exec rake spec", workspace: workspace, secrets: Reanimator::Secrets.none))
+        .to include("cannot install gems yet (ADR-010 decision 7)")
+      expect(backend.unsupported("bin/rspec", workspace: workspace, secrets: Reanimator::Secrets.none)).not_to be_nil
+    end
+
+    it "runs a check that needs no gems" do
+      %w[gem\ build\ *.gemspec ruby\ -c\ lib/x.rb].each do |command|
+        expect(backend.unsupported(command, workspace: workspace, secrets: Reanimator::Secrets.none)).to be_nil
+      end
+      expect(backend.unsupported("bundle exec rake", workspace: make_repo, secrets: Reanimator::Secrets.none)).to be_nil
+    end
+
+    it "refuses a declared secret that holds the workspace, rather than sharing it" do
+      secrets = Reanimator::Secrets.new(paths: [File.dirname(File.realpath(workspace))])
+
+      expect(backend.unsupported("true", workspace: workspace, secrets: secrets)).to include("holds the check's workspace")
+    end
+  end
+
+  describe "#unmet" do
+    it "reads a check that could not load its gems as unproven, naming why" do
+      expect(backend.unmet(result("Bundler::GemNotFound: Could not find rake-13.0", success: false)))
+        .to include("no gems installed")
+      expect(backend.unmet(result("1 example, 1 failure", success: false))).to be_nil
+    end
+  end
+
+  it "says the check ran on Linux arm64 in a VM of its own, not on macOS" do
+    expect(backend.description).to include("ran on Linux arm64 in a virtual machine of its own").and include("not on macOS")
+      .and include("ruby:3.3, docker.io/library/ruby@sha256:")
+  end
+
+  it "states the limits per check and per process as they hold in the VM" do
+    expect(backend.describe_limits(limits)).to eq("limits per check (its VM) 4 CPUs, 2048 MiB of memory for its " \
+      "processes and its /tmp, /var/tmp and home together, 64 processes; per process 60s CPU, 256 open files; " \
+      "not limited: disk in the workspace")
+  end
+
+  describe "#precondition" do
+    def answers(map)
+      allow(backend).to receive(:query) do |*argv|
+        key = map.keys.find { |k| argv.last(k.size) == k }
+        value = map.fetch(key) { raise "unexpected #{argv.inspect}" }
+        value.is_a?(Reanimator::BoundedCommand::Result) ? value : result(value)
+      end
+    end
+
+    let(:ready) do
+      {%w[-n hw.optional.arm64] => "1\n", %w[-productVersion] => "27.0.1\n", %w[--version] => "container CLI version 1.8.0 (build: release)\n",
+       %w[system status] => "FIELD VALUE\nstatus              running\n",
+       ["image", "inspect", backend.image] => JSON.generate([{"configuration" => {"descriptor" => {"digest" => described_class::IMAGES["3.3"]}},
+                                                              "variants" => [{"platform" => {"architecture" => "arm64"}}]}])}
+    end
+
+    it "holds on a ready Mac" do
+      answers(ready)
+      expect(backend.precondition).to be_nil
+    end
+
+    it "refuses an Intel Mac, an older macOS, an old container and stopped services, each by name" do
+      answers(ready.merge(%w[-n hw.optional.arm64] => "0\n"))
+      expect(backend.precondition).to eq("Apple container needs Apple silicon")
+
+      answers(ready.merge(%w[-productVersion] => "15.4\n"))
+      expect(backend.precondition).to eq("Apple container needs macOS 26 or later (this is macOS 15.4)")
+
+      answers(ready.merge(%w[--version] => "container CLI version 1.7.1\n"))
+      expect(backend.precondition).to include("container 1.7.1 is older than 1.8.0")
+
+      answers(ready.merge(%w[system status] => result("Error: XPC connection error", success: false)))
+      expect(backend.precondition).to include("services are not running").and include("container system start")
+    end
+
+    it "refuses when container is not installed" do
+      answers(ready)
+      bare = described_class.new("3.3")
+      allow(bare).to receive(:cli).and_return(nil)
+      allow(bare).to receive(:query) { |*argv| backend.query(*argv) }
+
+      expect(bare.precondition).to eq("Apple's `container` is not installed (it is not on PATH)")
+    end
+
+    it "names the exact pull command when the pinned image is absent, and never pulls" do
+      answers(ready.merge(["image", "inspect", backend.image] => result("Error: image not found", success: false)))
+
+      expect(backend.precondition).to eq("the pinned image for Ruby 3.3 is not present; pull it with " \
+        "`container image pull docker.io/library/ruby@#{described_class::IMAGES["3.3"]}`")
+    end
+
+    it "does not take another image under the pinned name for the pinned one" do
+      answers(ready.merge(["image", "inspect", backend.image] => JSON.generate([{"configuration" => {"descriptor" => {"digest" => "sha256:#{"0" * 64}"}},
+                                                                                 "variants" => [{"platform" => {"architecture" => "arm64"}}]}])))
+
+      expect(backend.precondition).to include("is not present")
+    end
+
+    it "refuses without a Ruby floor, or one no image is pinned for" do
+      answers(ready)
+      expect(described_class.new(nil, cli: cli).tap { |b| allow(b).to receive(:query) { |*a| backend.query(*a) } }.precondition)
+        .to eq("the contract declares no Ruby floor, so no toolchain image can be chosen")
+      expect(described_class.new("2.7", cli: cli).tap { |b| allow(b).to receive(:query) { |*a| backend.query(*a) } }.precondition)
+        .to eq("no image is pinned for Ruby 2.7 (pinned: 3.2, 3.3, 3.4, 4.0)")
+    end
+  end
+
+  it "is not a backend off macOS" do
+    skip "on macOS" if RUBY_PLATFORM.include?("darwin")
+
+    expect(backend.here?).to be(false)
+    expect(backend.unproven(net: false)).to include("runs only on macOS")
+  end
+
+  # Needs an Apple-silicon Mac with macOS 26+, `container` running and
+  # alpine:latest already present (these specs never pull). The production
+  # image is the pinned ruby one; alpine stands in so the properties can be
+  # proven without it. Elsewhere they show as pending.
+  describe "real confinement" do
+    let(:image) { "docker.io/library/alpine:latest" }
+    let(:real) { described_class.new("3.3", image: image) }
+    let(:workspace) { make_repo(files: {"secret.key" => "token"}) }
+
+    before do
+      skip "needs Apple container on macOS 26+ with #{image} present" unless apple_container?
+    end
+
+    def apple_container?
+      return false unless RUBY_PLATFORM.include?("darwin")
+
+      @apple = described_class.new("3.3", image: "docker.io/library/alpine:latest").precondition.nil? if @apple.nil?
+      @apple
+    end
+
+    def boundary(net: true, limits: Reanimator::ResourceLimits.default, secrets: Reanimator::Secrets.none)
+      decision = Reanimator::Confinement::Decision.new(mode: :confined, backend: real, reason: real.description,
+        required: "strict posture")
+      egress = net ? Reanimator::EgressControl.denied_by(real) : Reanimator::EgressControl.unrestricted("open")
+      Reanimator::ExecutionBoundary.new(egress: egress, confinement: decision, secrets: secrets, limits: limits)
+    end
+
+    def confined(command, timeout: 30, **options) = boundary(**options).run(command, workspace: workspace, timeout: timeout)
+
+    # The containers this example started that still exist; other runs on
+    # this Mac may have their own.
+    def left_behind = JSON.parse(`#{real.cli} ls -a --format json`).map { |entry| entry.dig("configuration", "id") } & started
+
+    def started = @started ||= []
+
+    before do
+      next unless apple_container?
+
+      allow(real).to receive(:launch).and_wrap_original do |original, **plan|
+        name = "reanimator-spec-#{SecureRandom.hex(6)}"
+        started << name
+        original.call(**plan, name: name)
+      end
+    end
+
+    it "proves every property before it is trusted" do
+      expect(real.unproven(net: true)).to be_nil
+      expect(real.unproven(net: false)).to be_nil
+    end
+
+    it "lets a check write its workspace and nothing outside it" do
+      outside = make_repo
+      result = confined("touch inside; touch #{outside}/escaped $HOME/planted #{ENV["HOME"]}/reanimator-planted /etc/planted 2>/dev/null; echo done")
+
+      expect(result.output).to include("done")
+      expect(File.exist?(File.join(workspace, "inside"))).to be(true)
+      expect(Dir.children(outside)).to be_empty
+      expect(File.exist?(File.join(ENV["HOME"], "reanimator-planted"))).to be(false)
+    end
+
+    it "shows the check nothing of the user's home or Reanimator's environment" do
+      ENV["REANIMATOR_SPEC_TOKEN"] = "spec-token-#{SecureRandom.hex(4)}"
+      result = confined(%(ls #{ENV["HOME"]} 2>&1; cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'; env; echo end))
+
+      expect(result.output).to include("end").and include("No such file or directory")
+      expect(result.output).not_to include(ENV["REANIMATOR_SPEC_TOKEN"])
+    ensure
+      ENV.delete("REANIMATOR_SPEC_TOKEN")
+    end
+
+    it "hides a declared secret inside the copy" do
+      secrets = Reanimator::Secrets.new(paths: [File.join(workspace, "secret.key")])
+
+      expect(confined("cat secret.key; echo end", secrets: secrets).output).not_to include("token")
+    end
+
+    it "leaves nothing running once the check ends, and no container behind" do
+      result = confined("(sleep 1; touch late) >/dev/null 2>&1 & echo started-bg")
+      sleep 2
+
+      expect(result.output).to include("started-bg")
+      expect(File.exist?(File.join(workspace, "late"))).to be(false)
+      expect(left_behind).to be_empty
+    end
+
+    it "gives the check no terminal" do
+      result = confined("(: </dev/tty) 2>/dev/null && echo TTY; ls -A /dev/pts | grep -v ptmx; echo end")
+
+      expect(result.output).to include("end")
+      expect(result.output).not_to include("TTY")
+    end
+
+    it "denies the network when egress is denied" do
+      result = confined("ls /sys/class/net; wget -q -T 3 -O- http://1.1.1.1 >/dev/null 2>&1 && echo REACHED; echo end")
+
+      expect(result.output).to include("lo\nend")
+      expect(result.output).not_to include("REACHED")
+    end
+
+    it "holds a fork bomb to the process limit, and calls that an error naming the limit" do
+      bounded = boundary(limits: Reanimator::ResourceLimits.new(processes: 32))
+      result = bounded.run("for i in $(seq 100); do sleep 5 & done; wait", workspace: workspace, timeout: 30)
+
+      expect(bounded.unproven(result)).to include("process count limit (32 processes per check)")
+    end
+
+    it "holds a memory hog to the VM's memory, and calls that an error naming the limit per check" do
+      bounded = boundary(limits: Reanimator::ResourceLimits.new(memory_mb: 256))
+      result = bounded.run(%(awk 'BEGIN { s = "x"; while (1) s = s s }'), workspace: workspace, timeout: 30)
+
+      expect(bounded.unproven(result)).to include("memory limit (256 MiB per check)")
+    end
+
+    it "lets the CPU limit end a check with SIGXCPU" do
+      bounded = boundary(limits: Reanimator::ResourceLimits.new(cpu_seconds: 1))
+      result = bounded.run("exec sh -c 'while :; do :; done'", workspace: workspace, timeout: 30)
+
+      expect(result.exit_code).to eq(152)
+      expect(bounded.unproven(result)).to include("CPU time limit")
+    end
+
+    it "removes the container of a check that timed out" do
+      result = confined("sleep 3; touch late", timeout: 1)
+      sleep 3
+
+      expect(result).to be_timed_out
+      expect(File.exist?(File.join(workspace, "late"))).to be(false)
+      expect(left_behind).to be_empty
+    end
+
+    it "removes the container when Reanimator is interrupted" do
+      runner = Thread.new { confined("sleep 3; touch late", timeout: 60) }
+      sleep 2
+      runner.raise(Interrupt)
+
+      expect { runner.join }.to raise_error(Interrupt)
+      sleep 2
+      expect(File.exist?(File.join(workspace, "late"))).to be(false)
+      expect(left_behind).to be_empty
+    end
+
+    it "tears the VM down when Reanimator is killed outright" do
+      script = <<~RUBY
+        require "reanimator"
+        backend = Reanimator::Confinement::AppleContainer.new("3.3", image: #{image.inspect})
+        plan = backend.launch(workspace: #{workspace.inspect}, env: {}, secrets: Reanimator::Secrets.none,
+          limits: Reanimator::ResourceLimits.default, net: true, nonce: "n0nce", name: #{(started << "reanimator-spec-#{SecureRandom.hex(6)}").last.inspect})
+        Reanimator::BoundedCommand.run("sleep 4; touch late", chdir: #{workspace.inspect}, timeout: 60, env: plan.env,
+          prefix: plan.prefix)
+      RUBY
+      pid = Process.spawn(RbConfig.ruby, "-I", File.expand_path("../../../lib", __dir__), "-e", script)
+      sleep 2.5
+      Process.kill(:KILL, pid)
+      Process.wait(pid)
+      sleep 3
+
+      expect(File.exist?(File.join(workspace, "late"))).to be(false)
+      expect(left_behind).to be_empty
+    end
+
+    it "keeps the started line out of every command line in the VM" do
+      result = confined("cat /proc/[0-9]*/cmdline | tr '\\0' ' '")
+
+      expect(result.started).to be(true)
+      expect(result.output).not_to match(/reanimator-confinement\[\h{32}\]/)
+    end
+
+    describe "the probe, against confinement broken on purpose" do
+      # The real backend, with its `container run` edited.
+      def broken(&edit)
+        real.tap do |backend|
+          original = backend.method(:run_argv)
+          allow(backend).to receive(:run_argv) { |**plan| edit.call(original.call(**plan)) }
+        end
+      end
+
+      # Every refusal is checked for a child of the probe's left unreaped: a
+      # forked stand-in that outlived a refusing probe once broke a later
+      # spec that expects no children at all.
+      def failure_of(backend)
+        described_class::Probe.new(backend, net: true).failure
+      ensure
+        expect { Process.wait(-1, Process::WNOHANG) }.to raise_error(Errno::ECHILD)
+      end
+
+      # argv without each named flag and the value after it, or only those
+      # whose value starts with `value`.
+      def without(argv, *flags, value: "")
+        argv.each_with_index.reject do |arg, i|
+          (flags.include?(arg) && argv[i + 1].to_s.start_with?(value)) ||
+            (i.positive? && flags.include?(argv[i - 1]) && arg.start_with?(value))
+        end.map(&:first)
+      end
+
+      it "refuses a writable root" do
+        expect(failure_of(broken { |argv| argv - ["--read-only"] })).to eq("the root filesystem was writable")
+      end
+
+      it "refuses capabilities left to the check" do
+        expect(failure_of(broken { |argv| without(argv, "--cap-drop") })).to eq("the check could gain capabilities")
+      end
+
+      it "refuses a check run as root" do
+        expect(failure_of(broken { |argv| without(argv, "--uid", "--gid") })).to eq("the check did not run as uid #{Process.uid}")
+      end
+
+      it "refuses a second host path shared" do
+        extra = make_repo
+        expect(failure_of(broken { |argv| argv.insert(argv.index("--workdir"), "--mount", "type=bind,source=#{File.realpath(extra)},target=/extra") }))
+          .to eq("a host path other than the workspace was shared")
+      end
+
+      it "refuses a network where egress is denied" do
+        expect(failure_of(broken { |argv| without(argv, "--network") - ["--no-dns"] })).to eq("the network held more than loopback")
+      end
+
+      it "refuses an unmasked declared secret" do
+        expect(failure_of(broken { |argv| without(argv, "--masked-path") })).to eq("a declared secret file was readable")
+      end
+
+      it "refuses an unset process limit" do
+        expect(failure_of(broken { |argv| without(argv, "--ulimit", value: "nproc=") })).to eq("the process limit was not set")
+      end
+
+      it "refuses a teardown that leaves a timed-out check running" do
+        allow(real).to receive(:teardown).and_return(true)
+
+        expect(failure_of(real)).to eq("a check that timed out kept running")
+      end
+
+      it "refuses when nothing tears the VM down after Reanimator is killed outright" do
+        stub_const("#{described_class}::SUPERVISOR", <<~SH)
+          cli=$1 name=$2 parent=$3 started=$4; shift 4
+          printf '%s\\n' "$started" | "$@" &
+          wait $!
+        SH
+
+        expect(failure_of(real)).to eq("a check outlived a Reanimator killed outright")
+      end
+
+      it "refuses a check whose background process keeps running" do
+        stub_const("#{described_class}::WAITER", described_class::WAITER.sub(%(exit "$status"), %(sleep 2; exit "$status")))
+
+        expect(failure_of(real)).to eq("a background process outlived its check")
+      end
+    end
+  end
+end

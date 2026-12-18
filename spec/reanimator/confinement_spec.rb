@@ -88,6 +88,12 @@ RSpec.describe Reanimator::Confinement do
       described_class.instance_variable_set(:@proofs, nil)
     end
 
+    # Linux alone, as on a Linux host, wherever the spec runs.
+    before do
+      stub_const("Reanimator::Confinement::BACKENDS", ->(_ruby = nil) { [Reanimator::Confinement::Linux] })
+      allow(Reanimator::Confinement::Linux).to receive(:here?).and_return(true)
+    end
+
     it "probes once per process and network setting, and trusts nothing it did not prove" do
       allow(Reanimator::Confinement::Linux).to receive(:unproven).and_return("the root filesystem was writable")
 
@@ -102,6 +108,28 @@ RSpec.describe Reanimator::Confinement do
       allow(Reanimator::Confinement::Linux).to receive(:unproven).and_return("a background process outlived its check")
 
       expect(described_class.proof(false).backend).to be_nil
+    end
+
+    # ADR-010 decision 6: the Apple backend's image follows the floor, so
+    # the floor is part of what was proven.
+    it "probes again for another Ruby floor" do
+      allow(Reanimator::Confinement::Linux).to receive(:unproven).and_return("x")
+      described_class.proof(false, "3.3")
+      described_class.proof(false, "3.4")
+      described_class.proof(false, "3.3")
+
+      expect(Reanimator::Confinement::Linux).to have_received(:unproven).twice
+    end
+
+    it "asks only the backends for this platform, so a Linux refusal does not name Apple container, or the reverse" do
+      apple = Reanimator::Confinement::AppleContainer.new("3.3")
+      stub_const("Reanimator::Confinement::BACKENDS", ->(_ruby = nil) { [Reanimator::Confinement::Linux, apple] })
+      allow(apple).to receive(:here?).and_return(false)
+      allow(apple).to receive(:unproven)
+      allow(Reanimator::Confinement::Linux).to receive(:unproven).and_return("unprivileged user namespaces are unavailable")
+
+      expect(described_class.proof(false).failure).to eq("unprivileged user namespaces are unavailable")
+      expect(apple).not_to have_received(:unproven)
     end
   end
 

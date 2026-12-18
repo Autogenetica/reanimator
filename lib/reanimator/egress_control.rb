@@ -9,9 +9,12 @@ module Reanimator
   # expired waivers.
   #
   # Enforcement uses an unprivileged Linux user + network namespace
-  # (`unshare`), which leaves the command only a loopback interface. There is
-  # deliberately no macOS path: `sandbox-exec` is deprecated, so elsewhere a
-  # denying posture refuses rather than pretending.
+  # (`unshare`), which leaves the command only a loopback interface. On a Mac
+  # the only enforcement is the confinement backend's own: Apple `container`
+  # gives each check's VM no network (`--network none`), proven by its probe
+  # ({ExecutionBoundary.for}, {.denied_by}). `sandbox-exec` is deprecated and
+  # is not used, so without that a denying posture refuses rather than
+  # pretending.
   #
   # Postures that permit network are not restricted, and the decision says so
   # plainly - the balanced posture's package-registry allowlist is advisory.
@@ -75,6 +78,13 @@ module Reanimator
     end
 
     def linux? = RUBY_PLATFORM.include?("linux")
+
+    # Egress denied by a proven confinement backend that denies the network
+    # itself, in its own prefix.
+    def denied_by(backend)
+      reason = backend.respond_to?(:network_denial) ? backend.network_denial : "network egress denied by the confinement"
+      Decision.new(mode: :denied, prefix: [], reason: reason)
+    end
 
     def unrestricted(reason) = Decision.new(mode: :unrestricted, prefix: [], reason: reason)
 

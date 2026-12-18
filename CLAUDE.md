@@ -36,7 +36,7 @@ changing a single line of code*. Read-only first, and read-only by default.
 
 ```bash
 bin/setup                                       # bundle install
-bundle exec rake                                # specs + StandardRB (expect 548 examples; 25 pending off Linux, 2 on it as an ordinary user)
+bundle exec rake                                # specs + StandardRB (expect 608 examples; 26 pending on Linux as an ordinary user, 24 of them Apple container's; on a Mac with Apple container and alpine:latest present, the Linux-only ones)
 bundle exec exe/reanimator baseline . --execute  # prove this repo on itself
 bundle exec exe/reanimator contract .            # resolved contract, incl. security posture
 bundle exec exe/reanimator drift .               # compare with the committed snapshot (CI does)
@@ -51,7 +51,7 @@ pushing: it tests HEAD merged into a freshly fetched `origin/main`, like a
 commits tested - quote it in the PR when it stands in for hosted CI. It runs
 the Ruby 3.3/3.4 matrix as an unprivileged Linux user with user namespaces
 allowed, self-stewardship and drift, and TruffleHog over the whole history.
-On Linux the one pending spec is the case-insensitive filesystem one.
+On Linux the pending specs are the case-insensitive filesystem one, the root one, and the Apple container ones, which need a Mac with `container` running and `alpine:latest` already present (they never pull).
 
 Ruby >= 3.3.0. CI exercises 3.3 and 3.4.
 
@@ -99,9 +99,12 @@ Each of these was stopped on purpose, not forgotten.
    (`EgressControl`, ADR-007), and on Linux executed checks are confined to
    their workspace, given an environment allowlist and held to resource
    limits (`Confinement`, `ExecutionBoundary`, ADR-010), each proven by probe.
-   Not built: macOS confinement through Apple `container` (a Mac refuses under
-   `strict`/`local` and runs `balanced` unconfined, saying so) and the
-   confined gem-install prepare step. `balanced`'s package-registry allowlist
+   On an Apple-silicon Mac (macOS 26+, `container` 1.8.0+ running, the
+   pinned `ruby` image pulled by the user) each check runs in a Linux VM of
+   its own (`Confinement::AppleContainer`), except checks that run through
+   the bundle: not built is the confined gem-install prepare step, so those
+   are errors under `strict`/`local` and run unconfined, named, under
+   `balanced`. `balanced`'s package-registry allowlist
    is advisory and the report says so. Do not let `SECURITY.md` or the README
    claim more.
 3. **Platform work (§03, §18).** GitHub App, web UI, scheduled/continuous runs.

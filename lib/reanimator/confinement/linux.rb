@@ -103,6 +103,8 @@ module Reanimator
 
       module_function
 
+      def here? = RUBY_PLATFORM.include?("linux")
+
       def description
         "confined to its workspace by Linux namespaces, proven on this host: read-only system, home, credential " \
           "files and declared secrets hidden, private /tmp, only basic devices, no terminal, no capabilities, no process " \
