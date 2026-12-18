@@ -70,9 +70,11 @@ module Reanimator
     end
 
     # The line a confinement backend prints once its setup is done and just
-    # before the check starts. The nonce is made per run and never shown to
-    # the check, so a check cannot print the line itself, and a run without
-    # it is one whose check never started.
+    # before the check starts. The nonce is made per run and kept from the
+    # check: the Linux backend hands the line to the waiting shell on a
+    # descriptor it closes before the check runs, so it is in no argv or
+    # environment the check's /proc shows. A check cannot print the line
+    # itself, and a run without it is one whose check never started.
     def started_line(nonce) = "reanimator-confinement[#{nonce}]: started"
 
     def required?(posture, secrets) = REQUIRED_POSTURES.include?(posture.to_sym) || secrets.require_confinement?

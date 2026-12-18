@@ -123,7 +123,9 @@ RSpec.describe Reanimator::BoundedCommand do
       require "tmpdir"
       Dir.mktmpdir do |dir|
         marker = File.join(dir, "late")
-        script = "require 'reanimator'; Reanimator::BoundedCommand.run('sleep 2; touch #{marker}', chdir: #{dir.inspect}, timeout: 60)"
+        # In the background, so the parent-death signal - which ends only
+        # the command's shell - cannot be what stops it.
+        script = "require 'reanimator'; Reanimator::BoundedCommand.run('(sleep 2; touch #{marker}) & wait', chdir: #{dir.inspect}, timeout: 60)"
         pid = Process.spawn(RbConfig.ruby, "-I", File.expand_path("../../lib", __dir__), "-e", script, err: File::NULL)
         Kernel.sleep(1)
         Process.kill(signal, pid)
@@ -132,6 +134,22 @@ RSpec.describe Reanimator::BoundedCommand do
 
         expect(File.exist?(marker)).to be(false)
       end
+    end
+  end
+
+  # Review of #33, round 4: nothing pinned that the group is ended, and the
+  # exception goes on, when the run is interrupted in the same process.
+  it "ends the command's group when the run is interrupted, and lets the interruption go on" do
+    require "tmpdir"
+    Dir.mktmpdir do |dir|
+      marker = File.join(dir, "late")
+      runner = Thread.new { described_class.run("(sleep 2; touch #{marker}) & wait", chdir: dir, timeout: 60) }
+      Kernel.sleep(1)
+      runner.raise(Interrupt)
+
+      expect { runner.join }.to raise_error(Interrupt)
+      Kernel.sleep(2.5)
+      expect(File.exist?(marker)).to be(false)
     end
   end
 

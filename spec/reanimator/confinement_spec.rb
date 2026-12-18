@@ -246,7 +246,7 @@ RSpec.describe Reanimator::Confinement do
 
         expect(script).to include("exec prlimit --nproc=512:512 unshare --user --mount " \
           "--map-user=#{Process.uid} --map-group=#{Process.gid} -- sh -c")
-        expect(script).to end_with("reanimator-confinement\\[n0nce\\]:\\ started \"$@\"")
+        expect(script).to end_with("3<<'REANIMATOR_STARTED'\nreanimator-confinement[n0nce]: started\nREANIMATOR_STARTED")
         expect(script).to include("mount -t proc proc /proc")
       end
 
@@ -306,6 +306,70 @@ RSpec.describe Reanimator::Confinement do
     it "is never proven, and says how to get it" do
       expect(described_class::Linux.unproven(net: false))
         .to match(/process limit|capabilities/).and include("Reanimator is running as root")
+    end
+  end
+
+  # Review of #33, round 4: the probe's own refusals had nothing pinning
+  # them. Each spec breaks one property on purpose and expects the probe to
+  # refuse.
+  describe "the probe, against confinement broken on purpose" do
+    before { skip "needs Linux namespaces as an ordinary user" unless namespaces? && !Process.uid.zero? }
+
+    # The real backend, with its setup script edited.
+    def broken(&edit)
+      Module.new do
+        define_singleton_method(:prefix) do |**plan|
+          argv = Reanimator::Confinement::Linux.prefix(**plan)
+          index = argv.index("-c") + 1
+          argv[index] = edit.call(argv[index])
+          argv
+        end
+      end
+    end
+
+    def failure_of(backend) = Reanimator::Confinement::Linux::Probe.new(backend, net: false).failure
+
+    it "refuses when /dev holds a device it should not" do
+      extra = broken do |script|
+        script.sub("mount --options-source disable -o remount,bind,ro,nosuid /dev/shm/dev",
+          "touch /dev/shm/dev/extra-disk && mount --bind /dev/zero /dev/shm/dev/extra-disk && " \
+          "mount --options-source disable -o remount,bind,ro,nosuid /dev/shm/dev")
+      end
+
+      expect(failure_of(extra)).to eq("the device /dev/extra-disk was visible")
+    end
+
+    it "refuses when a home is left unmasked" do
+      homes = Reanimator::Confinement::Linux.homes(Reanimator::CheckEnvironment.base)
+      masked_already = File.readlines("/proc/self/mountinfo").any? do |line|
+        homes.include?(line.split[4]) && line.split(" - ").last.start_with?("tmpfs ")
+      end
+      skip "home is already a tmpfs here (inside a confined check)" if masked_already
+
+      unmasked = broken { |script| script.gsub(%r{^mkdir -p \S+ && mount --bind /dev/shm/scratch/home .*$}, ":") }
+
+      expect(failure_of(unmasked)).to match(/\Athe home directory \S+ was not masked\z/)
+    end
+  end
+
+  it "refuses confinement where the kernel cannot be asked to end a check with Reanimator" do
+    allow(Reanimator::ParentDeath).to receive(:number).and_return(nil)
+
+    expect(Reanimator::Confinement::Linux::Probe.new(Reanimator::Confinement::Linux, net: false).failure)
+      .to include("cannot be asked to end a check with Reanimator")
+  end
+
+  describe Reanimator::ParentDeath do
+    it "ends a child whose parent is already gone by the time it asks" do
+      skip "no prctl here" unless described_class.number
+
+      pid = Process.fork do
+        described_class.kill_me_with(Process.ppid + 1_000_000)
+        exit!(0)
+      end
+      Process.wait(pid)
+
+      expect($?.termsig).to eq(9)
     end
   end
 
@@ -492,6 +556,19 @@ RSpec.describe Reanimator::Confinement do
       sleep 3
 
       expect(File.exist?(File.join(workspace, "late"))).to be(false)
+    end
+
+    # Review of #33, round 4: the waiting shell kept the started line, and
+    # with it the nonce, in its argv as PID 1, readable from /proc/1/cmdline.
+    it "leaves the run's nonce in no process's command line or environment" do
+      nonce = "n0nce#{SecureRandom.hex(8)}"
+      prefix = Reanimator::Confinement::Linux.prefix(workspace: workspace, host: Reanimator::CheckEnvironment.base,
+        secrets: Reanimator::Secrets.none, limits: Reanimator::ResourceLimits.default, net: false, nonce: nonce)
+      result = Reanimator::BoundedCommand.run("cat /proc/[0-9]*/cmdline /proc/[0-9]*/environ 2>/dev/null | tr '\\0' ' '",
+        chdir: workspace, timeout: 20, env: Reanimator::CheckEnvironment.base, prefix: prefix)
+
+      expect(result.output).to start_with(Reanimator::Confinement.started_line(nonce))
+      expect(result.output.scan(nonce).size).to eq(1)
     end
 
     it "denies the network in the same prefix when egress is denied" do

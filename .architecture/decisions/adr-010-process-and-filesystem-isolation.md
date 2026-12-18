@@ -283,10 +283,16 @@ failure.
       check cannot see it, and proves the check's session keyring is not
       Reanimator's.
 12. **Whether a confined check started is decided by the setup, not the
-    check.** The setup prints a line carrying a nonce made per run just
-    before the check runs. The check never sees the nonce, so it can neither
-    print that line nor fake a setup failure. Text from a check or a contract
-    that reaches a report has its control characters removed (`Printable`).
+    check.** The setup makes a nonce per run and hands a line carrying it
+    to the shell that waits for the check. It is passed on descriptor 3,
+    from a here-document, and the shell prints it and closes the
+    descriptor before the check runs. The nonce is in no argv or
+    environment the check's `/proc` shows. In review round 4 it had been in
+    the waiting shell's argv, readable from `/proc/1/cmdline`. A Linux spec
+    reads every `/proc/*/cmdline` and `environ` inside the check to prove
+    it is gone. So the check can neither print that line nor fake a setup
+    failure. Text from a check or a contract that reaches a report has its
+    control characters removed (`Printable`).
 13. **Unconfined checks.** After an unconfined check exits, whatever it left
     in its process group is ended, not only on timeout (review saw a macOS
     check write after Reanimator finished). A process that made a session of
