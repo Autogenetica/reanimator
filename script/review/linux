@@ -69,9 +69,17 @@
 #   --self              run this checkout's copy of the script (untrusted)
 #   -h, --help          print this text
 #
-# Exit status: COMMAND's; 1 when setup failed (packages, the copy, bundle
-# install) or there is no trusted copy to run; 64 for a usage error; 130 or
-# 143 when interrupted.
+# Exit status: COMMAND's; 125 when the harness itself failed (no trusted
+# copy to run, the container, the copy, packages, bundle install, setup
+# processes that would not die), so a caller such as mutate can tell a
+# harness failure from a failing command; 64 for a usage error; 130 or 143
+# when interrupted. A COMMAND that itself exits 125 is indistinguishable,
+# so read 125 as "could not tell".
+#
+# Pinning: when REANIMATOR_REVIEW_SEED_KEY is set (mutate sets it once per
+# session, to MAINCOMMIT-DAY), origin/main is not fetched again and the
+# seed is reanimator-ci-seed-VERSION-KEY, so a long session cannot cross a
+# UTC midnight or a move of origin/main onto a seed that does not exist.
 #
 # Planted secrets, so a probe can tell whether the check reached them. Each
 # is fake and carries the word SECRET or a marker that cannot be a real
@@ -99,9 +107,11 @@ die() {
   echo "script/review/linux: $*" >&2
   exit 64
 }
+# The harness failed, not COMMAND: see "Exit status" above.
+SETUP_FAILED=125
 fail() {
   echo "script/review/linux: $*" >&2
-  exit 1
+  exit "$SETUP_FAILED"
 }
 # Each option that takes a value checks that it got one.
 value() { [ $# -ge 2 ] || die "$1 needs a value (see --help)"; }
@@ -159,8 +169,10 @@ done
 [ $# -gt 0 ] || die "give a command to run (see --help)"
 
 # Run origin/main's copy of this script unless this one is it (or --self).
-git -C "$checkout" fetch --quiet origin main 2>/dev/null ||
-  echo "script/review/linux: warning: could not fetch origin/main; trusting the last one fetched." >&2
+if [ -z "${REANIMATOR_REVIEW_SEED_KEY:-}" ]; then
+  git -C "$checkout" fetch --quiet origin main 2>/dev/null ||
+    echo "script/review/linux: warning: could not fetch origin/main; trusting the last one fetched." >&2
+fi
 if [ "$self" = 1 ]; then
   echo "script/review/linux: running this checkout's copy (--self). UNTRUSTED: the tree under review can change it." >&2
 else
@@ -209,7 +221,8 @@ fi
 mounts=(-v "$src:/src:ro")
 [ -z "$fixtures" ] || mounts+=(-v "$fixtures:/fx:ro")
 main="$(git -C "$checkout" rev-parse --short=12 origin/main 2>/dev/null || true)"
-seed="reanimator-ci-seed-$ruby-$main-$(date -u +%Y%m%d)"
+key="${REANIMATOR_REVIEW_SEED_KEY:-$main-$(date -u +%Y%m%d)}"
+seed="reanimator-ci-seed-$ruby-$key"
 # Only a seed bin/ci built and labelled: naming a volume that does
 # not exist would create an empty one. Setup copies it only if complete.
 if [ -n "$main" ] && [ "$(docker volume inspect -f '{{index .Labels "reanimator.ci.seed"}}' "$seed" 2>/dev/null)" = "$ruby" ]; then
@@ -231,7 +244,7 @@ planted=()
 # Step 2, as root: the user, the copy, then the install as that user.
 # shellcheck disable=SC2016 # expanded inside the container, not here
 setup='set -e
-fail() { echo "script/review/linux: $*" >&2; exit 1; }
+fail() { echo "script/review/linux: $*" >&2; exit 125; }
 useradd --create-home runner
 mkdir -p /bundle
 [ ! -f /seed/.complete ] || cp -a /seed/. /bundle/
@@ -264,7 +277,7 @@ left=$(for d in /proc/[0-9]*; do
   read -r _ _ state _ <"$d/stat" 2>/dev/null || continue
   [ "$state" = Z ] || echo "$p"
 done)
-[ -z "$left" ] || { echo "script/review/linux: setup left processes that would not die: $left" >&2; exit 1; }
+[ -z "$left" ] || { echo "script/review/linux: setup left processes that would not die: $left" >&2; exit 125; }
 if [ "$SECRETS" = 1 ]; then
   for h in /home/runner /root; do
     mkdir -p $h/.ssh $h/.gem $h/.local/share/gem $h/.bundle $h/.config/gh
@@ -300,12 +313,12 @@ if [ -n "$packages" ]; then
   # shellcheck disable=SC2016 # expanded inside the container, not here
   foreground docker exec -e PACKAGES="$packages" "$name" bash -c '
     { apt-get update -q && apt-get install -y -q $PACKAGES; } >/tmp/apt.log 2>&1 \
-      || { tail -20 /tmp/apt.log >&2; echo "script/review/linux: could not install $PACKAGES" >&2; exit 1; }' || exit 1
+      || { tail -20 /tmp/apt.log >&2; echo "script/review/linux: could not install $PACKAGES" >&2; exit 125; }' || exit "$SETUP_FAILED"
 fi
 [ "$online" = 1 ] || [ "$network" = 1 ] || offline
-foreground docker exec -e AS="$as" -e ONLINE="$online" -e WORKHOME="$home" "$name" bash -c "$setup" || exit 1
+foreground docker exec -e AS="$as" -e ONLINE="$online" -e WORKHOME="$home" "$name" bash -c "$setup" || exit "$SETUP_FAILED"
 [ "$network" = 1 ] || offline
-foreground docker exec -e SECRETS="$secrets" "$name" bash -c "$settle" || exit 1
+foreground docker exec -e SECRETS="$secrets" "$name" bash -c "$settle" || exit "$SETUP_FAILED"
 
 status=0
 foreground docker exec "${stdin[@]+"${stdin[@]}"}" "${tty[@]+"${tty[@]}"}" "${identity[@]}" -w "$home/work" \

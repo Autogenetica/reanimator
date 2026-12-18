@@ -54,7 +54,14 @@
 #   TIMEOUT        the command ran past --timeout and was stopped
 #   ERROR          the command failed some other way (it crashed, or Docker,
 #                  apt or bundle failed), which says nothing about the guard;
-#                  pass --any-failure-kills for a command that is not RSpec
+#                  pass --any-failure-kills for a command that is not RSpec.
+#                  Under --linux, exit 125 means the harness itself failed to
+#                  set up, and is ERROR whatever the flags say
+#
+# Under --linux the gem seed is pinned for the whole session: origin/main's
+# commit and the UTC day are read once, when mutate starts, and every run
+# uses that seed (REANIMATOR_REVIEW_SEED_KEY), so a session cannot cross a
+# midnight or a move of origin/main and start failing setup halfway.
 #   DID NOT APPLY  `from` does not occur exactly once in the file, or the
 #                  file is missing, a symbolic link, or outside the copy; a
 #                  silent non-applying mutant reads as killed or survived
@@ -191,6 +198,7 @@ module Review
   # never leaves it running.
   class Runner
     LINUX = File.expand_path("linux", __dir__)
+    HARNESS_FAILED = 125 # script/review/linux's exit when it could not set up
     STOP_GRACE = 10 # seconds between TERM and KILL
     DRAIN_GRACE = 2 # seconds to finish reading output after the command exits
 
@@ -246,12 +254,23 @@ module Review
       # linux decides which copy of itself to trust, and which seed to use,
       # from this checkout's origin/main: never from --src, whose origin the
       # tree under review (or the fork it came from) chooses.
-      env["REANIMATOR_REVIEW_ROOT"] = @root if @linux
+      if @linux
+        env["REANIMATOR_REVIEW_ROOT"] = @root
+        env["REANIMATOR_REVIEW_SEED_KEY"] = seed_key
+      end
       env.reject do |key, value|
         key.start_with?("BUNDLE_", "BUNDLER_") && roots.any? { |r| value.include?(r) } ||
           %w[BUNDLE_GEMFILE BUNDLE_LOCKFILE BUNDLE_BIN_PATH BUNDLER_SETUP].include?(key) ||
           %w[RUBYOPT RUBYLIB].include?(key) && (value.include?("bundler/setup") || roots.any? { |r| value.include?(r) }) ||
           key.start_with?("GEM_") && roots.any? { |r| value.include?(r) }
+      end
+    end
+
+    # origin/main's commit and today's UTC day, read once per session.
+    def seed_key
+      @seed_key ||= begin
+        main = IO.popen(["git", "-C", @root, "rev-parse", "--short=12", "origin/main"], err: File::NULL, &:read).strip
+        "#{main}-#{Time.now.utc.strftime("%Y%m%d")}"
       end
     end
 
@@ -341,7 +360,10 @@ module Review
       return true if @options[:skip_baseline]
       run = with_copy { |copy| runner.call(copy) }
       return true if run.status.success? && !run.timed_out
-      why = run.timed_out ? "times out" : "fails"
+      why = if run.timed_out then "times out"
+      elsif harness_failed?(run) then "could not be set up by script/review/linux (exit 125)"
+      else "fails"
+      end
       warn "mutate: the command #{why} on the unmutated tree, so no mutant can be judged:"
       warn run.output.lines.last(20).join
       false
@@ -376,9 +398,17 @@ module Review
       detail = [summary(run), (run.escaped ? "(a process that left its group still holds the output and may still be running)" : nil)].reject { |s| s.to_s.empty? }.join(" ")
       return [:timeout, "after #{@options[:timeout]}s #{detail}".rstrip] if run.timed_out
       return [:survived, detail] if run.status.success?
+      return [:error, "script/review/linux could not set up (exit 125): #{last_line(run)}"] if harness_failed?(run)
       return [:killed, detail] if @options[:any_failure_kills] || specs_failed?(run.output)
-      last = run.output.lines.map(&:strip).reject(&:empty?).last.to_s[0, 160]
-      [:error, "exit #{run.status.exitstatus || run.status.termsig && "signal #{run.status.termsig}"}, no failing example: #{last}"]
+      [:error, "exit #{run.status.exitstatus || run.status.termsig && "signal #{run.status.termsig}"}, no failing example: #{last_line(run)}"]
+    end
+
+    def harness_failed?(run)
+      @options[:linux] && run.status.exitstatus == Runner::HARNESS_FAILED
+    end
+
+    def last_line(run)
+      run.output.lines.map(&:strip).reject(&:empty?).last.to_s[0, 160]
     end
 
     def specs_failed?(output)
