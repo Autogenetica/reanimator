@@ -4,9 +4,9 @@
 # Mutation runner for review rounds: does the suite notice when a guard is
 # taken out?
 #
-#   script/review/mutate MUTATIONS [options]
+#   script/review/mutate PLAN [options]
 #
-# MUTATIONS is a YAML or Ruby file. YAML:
+# PLAN is a YAML or Ruby file. YAML:
 #
 #   command: bundle exec rspec spec/reanimator/bounded_command_spec.rb
 #   mutations:
@@ -20,30 +20,54 @@
 #
 #   {command: "bundle exec rspec", mutations: [{name: "x", file: "...", from: %q(...), to: ""}]}
 #
+# A plan with no mutations, a key other than `command` and `mutations` (or,
+# in a mutation, other than `name`, `file`, `from` and `to`), a repeated
+# name, or a mutation whose `to` equals its `from` is refused before
+# anything runs.
+#
 # Each mutation is applied, alone, to a copy of the source tree, the command
 # is run there, and the file is put back before the next one. The checkout
-# itself is never written. A mutation is KILLED when the command fails and
-# SURVIVED when it passes; a survivor is a guard no spec defends.
+# itself is never written, and the command runs with an environment cleared
+# of what points it back at the checkout: Bundler's variables (so
+# `bundle exec script/review/mutate` tests the copy, not this tree),
+# RUBYOPT, RUBYLIB, and any GEM_* naming the checkout.
 #
-# A mutation whose `from` text does not occur exactly once in its file is
-# reported as DID NOT APPLY and not run: a silent non-applying mutant reads
-# as "survived" or "killed" for the wrong reason, and has cost a review
-# session real time.
+# Outcomes:
+#   killed         the command failed with a failing example, or RSpec could
+#                  not load the suite (the unmutated copy passed, so the
+#                  mutation is what broke it)
+#   SURVIVED       the command passed: no spec defends the guard
+#   TIMEOUT        the command ran past --timeout and was stopped
+#   ERROR          the command failed some other way (it crashed, or Docker,
+#                  apt or bundle failed), which says nothing about the guard;
+#                  pass --any-failure-kills for a command that is not RSpec
+#   DID NOT APPLY  `from` does not occur exactly once in the file; a silent
+#                  non-applying mutant reads as killed or survived for the
+#                  wrong reason, and has cost a review session real time
 #
-# The command first runs on the unmutated copy; if that fails, nothing is
-# reported, since a failing suite would kill every mutant.
+# The command first runs on the unmutated copy; if that does not pass,
+# nothing is reported, since a failing suite would kill every mutant.
+#
+# The command runs in a process group of its own. When it exits, anything
+# it left behind in that group is killed; a process that left the group
+# (setsid) is out of reach, and the report says it may still be running.
+# Ctrl-C or TERM stops the running command (TERM, then KILL), removes the
+# container it started under --linux, and only then deletes the copy.
 #
 # Options:
-#   --command CMD      the command to run (overrides the file's `command:`)
-#   --linux            run it through script/review/linux, with the copy as
-#                      its --src, instead of on this machine
-#   --linux-args ARGS  extra script/review/linux options, e.g. "--root"
-#   --only NAME,...    run only these mutations
-#   --timeout SECONDS  per run (default 600); a timeout counts as killed
-#   --src DIR          the source tree (default: this checkout)
-#   --skip-baseline    do not run the unmutated copy first
+#   --command CMD        the command to run (overrides the plan's `command:`)
+#   --linux              run it through script/review/linux, with the copy as
+#                        its --src, instead of on this machine
+#   --linux-args ARGS    extra script/review/linux options, e.g. "--root"
+#   --only NAME,...      run only these mutations
+#   --timeout SECONDS    per run (default 600)
+#   --src DIR            the source tree (default: this checkout)
+#   --skip-baseline      do not run the unmutated copy first
+#   --any-failure-kills  count any failure as killed, for a command whose
+#                        output is not RSpec's
 #
-# Exit status: 0 when every mutation applied and was killed, 1 otherwise.
+# Exit status: 0 when every mutation applied and was killed, 1 otherwise,
+# 2 for a plan that is refused, 130 or 143 when interrupted.
 # This is review tooling and is not shipped in the gem.
 
 require "fileutils"
@@ -53,44 +77,176 @@ require "tmpdir"
 require "yaml"
 
 module Review
+  # A plan, or an option, that cannot be run as written.
+  class PlanError < StandardError; end
+
   # One {file, from, to} substitution.
   Mutation = Struct.new(:name, :file, :from, :to)
+
+  # Reads and checks a plan file.
+  module Plan
+    KEYS = %w[command mutations].freeze
+    FIELDS = %w[name file from to].freeze
+
+    module_function
+
+    # @return [Array(String, Array<Mutation>)] the plan's command (or nil)
+    #   and its mutations
+    def load(path)
+      raw = path.end_with?(".rb") ? eval(File.read(path), TOPLEVEL_BINDING, path) : YAML.safe_load_file(path) # standard:disable Security/Eval - the reviewer's own plan
+      raw = {"mutations" => raw} if raw.is_a?(Array)
+      raise PlanError, "#{path} is not a mapping of `command` and `mutations`" unless raw.is_a?(Hash)
+      raw = raw.transform_keys(&:to_s)
+      unknown = raw.keys - KEYS
+      raise PlanError, "#{path} has the key #{unknown.join(", ")}; a plan has only #{KEYS.join(" and ")}" unless unknown.empty?
+      list = raw["mutations"]
+      raise PlanError, "#{path} has no mutations" unless list.is_a?(Array) && !list.empty?
+      mutations = list.each_with_index.map { |entry, i| mutation(entry, i + 1) }
+      repeated = mutations.map(&:name).tally.select { |_, n| n > 1 }.keys
+      raise PlanError, "#{path} names more than one mutation #{repeated.join(", ")}" unless repeated.empty?
+      [raw["command"], mutations]
+    end
+
+    def mutation(entry, number)
+      raise PlanError, "mutation #{number} is not a mapping of #{FIELDS.join(", ")}" unless entry.is_a?(Hash)
+      entry = entry.transform_keys(&:to_s)
+      unknown = entry.keys - FIELDS
+      raise PlanError, "mutation #{number} has the key #{unknown.join(", ")}; a mutation has #{FIELDS.join(", ")}" unless unknown.empty?
+      bad = FIELDS.reject { |f| entry[f].is_a?(String) && (f == "to" || !entry[f].empty?) }
+      raise PlanError, "mutation #{number} needs text for #{bad.join(", ")} (`to` may be empty)" unless bad.empty?
+      raise PlanError, "mutation #{entry["name"]} changes nothing: its `to` is its `from`" if entry["from"] == entry["to"]
+      Mutation.new(**entry.transform_keys(&:to_sym))
+    end
+  end
+
+  # How one run of the command ended.
+  Run = Struct.new(:status, :output, :timed_out, :escaped)
+
+  # Runs the command against the copy, in a process group of its own, and
+  # never leaves it running.
+  class Runner
+    LINUX = File.expand_path("linux", __dir__)
+    STOP_GRACE = 10 # seconds between TERM and KILL
+    DRAIN_GRACE = 2 # seconds to finish reading output after the command exits
+
+    def initialize(copy:, src:, command:, timeout:, linux: false, linux_args: nil)
+      @copy = copy
+      @src = src
+      @command = command
+      @timeout = timeout
+      @linux = linux
+      @linux_args = Shellwords.split(linux_args.to_s)
+      @runs = 0
+    end
+
+    # @return [Run]
+    def call
+      container = "reanimator-mutate-#{Process.pid}-#{@runs += 1}" if @linux
+      reader, writer = IO.pipe
+      pid = Process.spawn(environment, *argv(container), chdir: @copy, out: writer, err: writer,
+        in: File::NULL, pgroup: true, unsetenv_others: true)
+      writer.close
+      output = +""
+      collector = Thread.new { drain(reader, output) }
+      waiter = Process.detach(pid)
+      timed_out = waiter.join(@timeout).nil?
+      stop(pid, waiter) if timed_out
+      status = waiter.value
+      collector.join(DRAIN_GRACE)
+      signal_group(pid, "KILL") # whatever it left behind in its group
+      escaped = collector.join(DRAIN_GRACE).nil?
+      Run.new(status, output, timed_out, escaped)
+    rescue SignalException # Interrupt included
+      quietly { stop(pid, waiter) } if waiter
+      raise
+    ensure
+      reader&.close
+      collector&.join
+      remove(container) if container
+    end
+
+    private
+
+    def argv(container)
+      return ["bash", "-c", @command] unless @linux
+      [LINUX, "--name", container, "--src", @copy, *@linux_args, "--", @command]
+    end
+
+    # The caller's environment without what would point the command back at
+    # the checkout instead of the copy.
+    def environment
+      env = defined?(Bundler) ? Bundler.unbundled_env : ENV.to_h
+      roots = [@src, File.realpath(@src)].uniq
+      env.reject do |key, value|
+        key.start_with?("BUNDLE_", "BUNDLER_") && roots.any? { |r| value.include?(r) } ||
+          %w[BUNDLE_GEMFILE BUNDLE_LOCKFILE BUNDLE_BIN_PATH BUNDLER_SETUP].include?(key) ||
+          %w[RUBYOPT RUBYLIB].include?(key) && (value.include?("bundler/setup") || roots.any? { |r| value.include?(r) }) ||
+          key.start_with?("GEM_") && roots.any? { |r| value.include?(r) }
+      end
+    end
+
+    def drain(reader, output)
+      loop { output << reader.readpartial(65_536) }
+    rescue IOError # EOFError included
+      nil # the command closed its output, or we closed ours
+    end
+
+    def stop(pid, waiter)
+      signal_group(pid, "TERM")
+      return if waiter.join(STOP_GRACE)
+      signal_group(pid, "KILL")
+      waiter.join
+    end
+
+    def signal_group(pid, signal)
+      Process.kill(signal, -pid)
+    rescue Errno::ESRCH, Errno::EPERM
+      nil # the group is already gone
+    end
+
+    def remove(container)
+      system("docker", "rm", "-f", container, out: File::NULL, err: File::NULL)
+    end
+
+    # Stopping must finish even if Ctrl-C is pressed again meanwhile.
+    def quietly
+      previous = %w[INT TERM].to_h { |s| [s, Signal.trap(s, "IGNORE")] }
+      yield
+    ensure
+      previous&.each { |s, handler| Signal.trap(s, handler) }
+    end
+  end
 
   # Applies mutations one at a time to a copy of a source tree and runs a
   # command against each.
   class Mutate
-    LINUX = File.expand_path("linux", __dir__)
+    LABELS = {killed: "killed", survived: "SURVIVED", timeout: "TIMEOUT", error: "ERROR", not_applied: "DID NOT APPLY"}.freeze
 
     def initialize(options)
       @options = options
     end
 
     def call
-      plan = load_plan(@options.fetch(:file))
-      command = @options[:command] || plan[:command] or abort "mutate: no command; give --command or `command:`"
-      mutations = select(plan.fetch(:mutations))
+      command, mutations = Plan.load(@options.fetch(:file))
+      command = @options[:command] || command or raise PlanError, "no command; give --command or `command:`"
+      mutations = select(mutations)
       Dir.mktmpdir("reanimator-mutate") do |dir|
         copy = File.join(dir, "src")
         copy_tree(@options.fetch(:src), copy)
-        return 1 unless baseline_passes?(copy, command)
-        results = mutations.map { |mutation| report(mutation, attempt(mutation, copy, command)) }
+        runner = Runner.new(copy: copy, src: @options.fetch(:src), command: command, timeout: @options.fetch(:timeout),
+          linux: @options[:linux], linux_args: @options[:linux_args])
+        return 1 unless baseline_passes?(runner)
+        results = mutations.map { |mutation| report(mutation, attempt(mutation, copy, runner)) }
         summarise(results)
       end
     end
 
     private
 
-    def load_plan(path)
-      raw = path.end_with?(".rb") ? eval(File.read(path), TOPLEVEL_BINDING, path) : YAML.safe_load_file(path) # standard:disable Security/Eval - the reviewer's own mutation file
-      raw = {mutations: raw} if raw.is_a?(Array)
-      raw = raw.transform_keys(&:to_sym)
-      raw.merge(mutations: Array(raw[:mutations]).map { |m| Mutation.new(**m.transform_keys(&:to_sym)) })
-    end
-
     def select(mutations)
       only = @options[:only] or return mutations
       unknown = only - mutations.map(&:name)
-      abort "mutate: no mutation named #{unknown.join(", ")}" unless unknown.empty?
+      raise PlanError, "no mutation named #{unknown.join(", ")}" unless unknown.empty?
       mutations.select { |m| only.include?(m.name) }
     end
 
@@ -101,17 +257,18 @@ module Review
       end
     end
 
-    def baseline_passes?(copy, command)
+    def baseline_passes?(runner)
       return true if @options[:skip_baseline]
-      passed, output = run(copy, command)
-      return true if passed
-      warn "mutate: the command fails on the unmutated tree, so every mutant would be \"killed\":"
-      warn output.lines.last(20).join
+      run = runner.call
+      return true if run.status.success? && !run.timed_out
+      why = run.timed_out ? "times out" : "fails"
+      warn "mutate: the command #{why} on the unmutated tree, so no mutant can be judged:"
+      warn run.output.lines.last(20).join
       false
     end
 
     # @return [Array(Symbol, String)] the outcome and a line of detail
-    def attempt(mutation, copy, command)
+    def attempt(mutation, copy, runner)
       path = File.join(copy, mutation.file)
       return [:not_applied, "no such file #{mutation.file}"] unless File.file?(path)
       original = File.binread(path)
@@ -120,46 +277,31 @@ module Review
       return [:not_applied, "`from` occurs #{count} times in #{mutation.file}; add context so it is unique"] if count > 1
       begin
         File.binwrite(path, original.sub(mutation.from) { mutation.to })
-        passed, output = run(copy, command)
-        passed ? [:survived, summary(output)] : [:killed, summary(output)]
+        judge(runner.call)
       ensure
         File.binwrite(path, original)
       end
     end
 
-    def run(copy, command)
-      argv = if @options[:linux]
-        [LINUX, "--src", copy, *Shellwords.split(@options[:linux_args].to_s), "--", command]
-      else
-        ["bash", "-c", command]
-      end
-      reader, writer = IO.pipe
-      pid = Process.spawn(*argv, chdir: copy, out: writer, err: writer, in: File::NULL, pgroup: true)
-      writer.close
-      output = +""
-      collector = Thread.new { output << reader.read }
-      unless collector.join(@options.fetch(:timeout))
-        # TERM first, so docker run stops its container before it ends.
-        Process.kill("TERM", -pid)
-        Process.kill("KILL", -pid) unless collector.join(15)
-        collector.join
-        Process.wait(pid)
-        return [false, output + "\n(timed out after #{@options[:timeout]}s)"]
-      end
-      Process.wait(pid)
-      [$?.success?, output]
-    ensure
-      reader&.close
+    def judge(run)
+      detail = [summary(run), (run.escaped ? "(a process that left its group still holds the output and may still be running)" : nil)].reject { |s| s.to_s.empty? }.join(" ")
+      return [:timeout, "after #{@options[:timeout]}s #{detail}".rstrip] if run.timed_out
+      return [:survived, detail] if run.status.success?
+      return [:killed, detail] if @options[:any_failure_kills] || specs_failed?(run.output)
+      last = run.output.lines.map(&:strip).reject(&:empty?).last.to_s[0, 160]
+      [:error, "exit #{run.status.exitstatus || run.status.termsig && "signal #{run.status.termsig}"}, no failing example: #{last}"]
     end
 
-    def summary(output)
-      counts = output[/\d+ examples?, \d+ failures?[^\n]*/]
-      timeout = output[/\(timed out[^)]*\)/]
-      failing = output.scan(%r{^rspec \./spec/\S+}).first(3).map { |l| l.delete_prefix("rspec ") }
-      [counts, timeout, *failing].compact.join(" ")
+    def specs_failed?(output)
+      output[/\d+ examples?, (\d+) failures?/, 1].to_i.positive? ||
+        output.match?(/An error occurred while loading|errors? occurred outside of examples/)
     end
 
-    LABELS = {killed: "killed", survived: "SURVIVED", not_applied: "DID NOT APPLY"}.freeze
+    def summary(run)
+      counts = run.output[/\d+ examples?, \d+ failures?[^\n]*/]
+      failing = run.output.scan(%r{^rspec \./spec/\S+}).first(3).map { |l| l.delete_prefix("rspec ") }
+      [counts, *failing].compact.join(" ")
+    end
 
     def report(mutation, (outcome, detail))
       puts "#{mutation.name}: #{LABELS.fetch(outcome)} #{detail}".rstrip
@@ -178,7 +320,7 @@ end
 if $PROGRAM_NAME == __FILE__
   options = {src: File.expand_path("../..", __dir__), timeout: 600}
   parser = OptionParser.new do |o|
-    o.banner = "Usage: script/review/mutate MUTATIONS [options] (see the header of this file)"
+    o.banner = "Usage: script/review/mutate PLAN [options] (see the header of this file)"
     o.on("--command CMD") { |v| options[:command] = v }
     o.on("--linux") { options[:linux] = true }
     o.on("--linux-args ARGS") { |v| options[:linux_args] = v }
@@ -186,8 +328,20 @@ if $PROGRAM_NAME == __FILE__
     o.on("--timeout SECONDS", Integer) { |v| options[:timeout] = v }
     o.on("--src DIR") { |v| options[:src] = File.expand_path(v) }
     o.on("--skip-baseline") { options[:skip_baseline] = true }
+    o.on("--any-failure-kills") { options[:any_failure_kills] = true }
   end
-  parser.parse!
-  abort parser.banner unless ARGV.size == 1
-  exit Review::Mutate.new(options.merge(file: ARGV.first)).call
+  begin
+    parser.parse!
+    abort parser.banner unless ARGV.size == 1
+    exit Review::Mutate.new(options.merge(file: ARGV.first)).call
+  rescue Review::PlanError, OptionParser::ParseError => e
+    warn "mutate: #{e.message}"
+    exit 2
+  rescue Interrupt
+    warn "mutate: interrupted; the command was stopped and the copy removed"
+    exit 130
+  rescue SignalException => e
+    warn "mutate: #{e.message}; the command was stopped and the copy removed"
+    exit 128 + e.signo
+  end
 end
