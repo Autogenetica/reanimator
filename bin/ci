@@ -17,17 +17,29 @@
 # Like a pull_request run, it tests HEAD merged into origin/main (fetched
 # first), on a throwaway clone made outside the checkout: uncommitted edits
 # cannot make a run pass, nothing a job writes lands here, and it works the
-# same from a git worktree. Commit first, then run. Needs Docker.
+# same from a git worktree. Commit first, then run from the checkout (the
+# repository is the one the current directory is in, or REANIMATOR_CI_ROOT).
+# Needs Docker.
 #
 # Containers match the host's architecture (aarch64 on Apple silicon) where
 # hosted runners are x86_64. No gem in the bundle builds a native extension
 # today; if one does, add --platform linux/amd64 to docker run.
 #
-# Jobs keep the network, as hosted CI does: bundle install needs it.
+# The tree under test never gets the network. Its gems install offline from
+# a seed built from origin/main, and its jobs run with --network none, so
+# its Gemfile, Rakefile and specs cannot reach this machine's services
+# (host.docker.internal) or anything else. Only when the seed lacks a gem
+# the tree needs does that install step run with the network on, and bin/ci
+# says so. Secret scanning keeps the network: TruffleHog verifies a
+# candidate secret by trying it against its provider, which is how it tells
+# a live secret from a dead one; it reads the tree as data and runs none of
+# it, but a verifier can be pointed at a host named in a committed string.
 set -euo pipefail
 IFS=$'\n\t'
 
-ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+# Not from this script's path: a trusted copy runs from outside the
+# checkout, and a path inside it is the commit under test's to redirect.
+ROOT="${REANIMATOR_CI_ROOT:-$(git rev-parse --show-toplevel)}"
 
 self=0
 args=()
@@ -37,8 +49,8 @@ done
 set -- "${args[@]+"${args[@]}"}"
 
 # Runs origin/main's bin/ci in place of this one when the two differ. The
-# copy lives in the checkout's ignored tmp/, so it finds the repository the
-# way this script does.
+# copy is written to a fresh directory outside the checkout, never into it:
+# the commit under test controls every path there, symlinks included.
 trusted_copy() {
   if ! git -C "$ROOT" fetch --quiet origin main; then
     echo "bin/ci: could not fetch origin/main, so there is no trusted bin/ci to run." >&2
@@ -62,11 +74,17 @@ trusted_copy() {
     echo "bin/ci: origin/main's copy of bin/ci does not match itself; refusing to loop." >&2
     exit 1
   fi
-  mkdir -p "$ROOT/tmp"
-  copy="$ROOT/tmp/bin-ci-origin-main-$main"
-  printf '%s\n' "$trusted" >"$copy"
+  case "$trusted" in
+    *REANIMATOR_CI_ROOT*) ;;
+    *)
+      echo "bin/ci: origin/main's bin/ci ($main) predates running from outside the checkout, and writing it into the checkout would let the commit under test redirect it. Pass --self to run this one, untrusted." >&2
+      exit 1
+      ;;
+  esac
+  copy="$(mktemp -d "${TMPDIR:-/tmp}/reanimator-ci-main.XXXXXX")"
+  printf '%s\n' "$trusted" >"$copy/ci"
   echo "bin/ci: this checkout's bin/ci differs from origin/main's; running origin/main's ($main) instead. Pass --self to run this one, untrusted." >&2
-  REANIMATOR_CI_TRUSTED=1 exec bash "$copy" "$@"
+  REANIMATOR_CI_TRUSTED=1 REANIMATOR_CI_ROOT="$ROOT" REANIMATOR_CI_TMP="$copy" exec bash "$copy/ci" "$@"
 }
 trusted_copy "$@"
 
@@ -87,12 +105,17 @@ NAMESPACES=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined
 # leaves its container running, network and all.
 TREE=""
 CONTAINERS=()
+VOLUMES=()
 cleanup() {
   local name
   for name in "${CONTAINERS[@]+"${CONTAINERS[@]}"}"; do
     docker rm -f "$name" >/dev/null 2>&1 || true
   done
+  for name in "${VOLUMES[@]+"${VOLUMES[@]}"}"; do
+    docker volume rm -f "$name" >/dev/null 2>&1 || true
+  done
   [ -z "$TREE" ] || rm -rf "$TREE"
+  [ -z "${REANIMATOR_CI_TMP:-}" ] || rm -rf "$REANIMATOR_CI_TMP"
 }
 trap cleanup EXIT
 # Docker's PID 1 ignores SIGINT, so without this Ctrl-C would end one
@@ -147,7 +170,7 @@ git clone --quiet --no-local /src ~/work
 git -C ~/work remote set-url origin "$(git -C /src remote get-url origin)"
 cd ~/work
 bundle config set --local path /bundle >/dev/null
-bundle install --quiet'
+bundle install --quiet --local'
 
 # Gems are cached between runs in a seed volume, and the code under test
 # must never be able to write it: a spec that edited a cached gem or dropped
@@ -164,8 +187,8 @@ SEED=""
 seed_cache() {
   local ruby="$1" volume="reanimator-ci-seed-$1-$MAIN_KEY" old
   SEED=""
-  if docker volume inspect "$volume" >/dev/null 2>&1 &&
-    container --quiet -v "$volume:/seed:ro" "ruby:$ruby" test -f /seed/.complete; then
+  if [ "$(docker volume inspect -f '{{index .Labels "reanimator.ci.seed"}}' "$volume" 2>/dev/null)" = "$ruby" ] &&
+    container --quiet --network none -v "$volume:/seed:ro" "ruby:$ruby" test -f /seed/.complete; then
     SEED="$volume"
     return
   fi
@@ -185,33 +208,68 @@ bundle config set --local path /bundle >/dev/null
 bundle install --quiet
 touch /bundle/.complete"' >&2; then
     SEED="$volume"
-    for old in $(docker volume ls -q --filter "label=reanimator.ci.seed=$ruby"); do
-      [ "$old" = "$volume" ] || docker volume rm "$old" >/dev/null 2>&1 || true
-    done
+    remove_older_seeds "$ruby" "$volume"
   else
     echo "bin/ci: warning: could not build the Ruby $ruby gem cache from origin/main ($MAIN_SHA); this job installs every gem itself." >&2
     docker volume rm -f "$volume" >/dev/null 2>&1 || true
   fi
 }
 
+# Removes this Ruby's seeds created before the current one and mounted by
+# no container, so a run that is about to use a newer seed keeps it.
+remove_older_seeds() {
+  local ruby="$1" current="$2" created old
+  created="$(docker volume inspect -f '{{.CreatedAt}}' "$current")"
+  for old in $(docker volume ls -q --filter "label=reanimator.ci.seed=$ruby"); do
+    [ "$old" != "$current" ] || continue
+    [[ "$(docker volume inspect -f '{{.CreatedAt}}' "$old")" < "$created" ]] || continue
+    [ -z "$(docker ps -aq --filter "volume=$old")" ] || continue
+    docker volume rm "$old" >/dev/null 2>&1 || true
+  done
+}
+
 # Hosted runners are not root, and specs that expect a permission error only
 # get one from an unprivileged user, so the job runs as one.
 in_ruby() {
-  local ruby="$1" script="$2"
-  local seed=()
+  local ruby="$1" script="$2" seed=() cache
   seed_cache "$ruby"
   [ -z "$SEED" ] || seed=(-v "$SEED:/seed:ro")
+  # The job's own gem directory, shared by its install and run steps only.
+  cache="reanimator-ci-run-$$-${#VOLUMES[@]}"
+  VOLUMES+=("$cache")
+  docker volume create "$cache" >/dev/null
+  if ! install_gems "$ruby" "$cache" --local --network none "${seed[@]+"${seed[@]}"}"; then
+    echo "bin/ci: warning: Ruby $ruby: there is no complete gem seed from origin/main, or it lacks a gem this tree needs, so its install runs with the network on, where the tree's Gemfile and gemspec can reach this machine's services (host.docker.internal). The job itself still runs offline." >&2
+    install_gems "$ruby" "$cache" "" || return 1
+  fi
   # shellcheck disable=SC2016 # expanded inside the container
-  container --init --pull always --quiet "${NAMESPACES[@]}" \
-    -v "$TREE/repo:/src:ro" "${seed[@]+"${seed[@]}"}" \
+  container --init --quiet --network none "${NAMESPACES[@]}" \
+    -v "$TREE/repo:/src:ro" -v "$cache:/bundle" \
     -e PREPARE="$prepare" -e SCRIPT="$script" \
     "ruby:$ruby" bash -c 'set -e
 useradd --create-home runner
-mkdir /bundle
-[ ! -d /seed ] || cp -a /seed/. /bundle/
-chown runner /bundle
 exec runuser -u runner -- bash -c "$PREPARE
 $SCRIPT"'
+}
+
+# Installs the tree's gems into the job's cache, copying the seed in first
+# when it is complete. $3 is --local (offline, from the seed) or empty.
+install_gems() {
+  local ruby="$1" cache="$2" offline="$3"
+  shift 3
+  # shellcheck disable=SC2016 # expanded inside the container
+  container --init --pull always --quiet "$@" \
+    -v "$TREE/repo:/src:ro" -v "$cache:/bundle" -e OFFLINE="$offline" \
+    "ruby:$ruby" bash -c 'set -e
+useradd --create-home runner
+[ ! -f /seed/.complete ] || cp -a /seed/. /bundle/
+chown runner /bundle
+exec runuser -u runner -- bash -c "set -e
+git config --global --add safe.directory \"*\"
+git clone --quiet --no-local /src ~/work
+cd ~/work
+bundle config set --local path /bundle >/dev/null
+bundle install --quiet $OFFLINE"' >&2
 }
 
 # Callers run jobs as `job || ...`, where bash ignores set -e, so a job with
