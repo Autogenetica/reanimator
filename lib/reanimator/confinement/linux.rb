@@ -184,27 +184,34 @@ module Reanimator
           "command -v prlimit >/dev/null || fail 'prlimit is not installed'",
           *own_devices,
           "cd #{q layout[:workspace]} || fail 'could not enter the workspace'",
-          # The check runs as a child of a waiting shell, never as PID 1 of
-          # the namespace: PID 1 drops signals it has no handler for, so
-          # SIGXCPU would not end a CPU-bound check, nor a suite that
-          # signals itself behave as it does anywhere else. That shell exits
-          # with the check's status, so a check ended by a signal reads as
-          # exit 128+n, which ResourceLimits#met_by expects.
-          #
-          # The started line reaches the waiting shell on descriptor 3, from
-          # a here-document, and the shell closes it before the check runs:
-          # in its argv or environment the nonce would be readable from
-          # /proc/1/cmdline or /proc/1/environ for as long as the check runs.
-          # The setup's own argv carried the nonce, but every exec in the
-          # chain replaced it, and the outer unshare lives in the host's PID
-          # namespace, out of the check's /proc.
+          *start_check(limits, nonce)
+        ].join("\n")
+      end
+
+      # Drops to the invoking user in the inner namespace and starts the check.
+      # The check runs as a child of a waiting shell, never as PID 1 of
+      # the namespace: PID 1 drops signals it has no handler for, so
+      # SIGXCPU would not end a CPU-bound check, nor a suite that
+      # signals itself behave as it does anywhere else. That shell exits
+      # with the check's status, so a check ended by a signal reads as
+      # exit 128+n, which ResourceLimits#met_by expects.
+      #
+      # The started line reaches the waiting shell on descriptor 3, from
+      # a here-document, and the shell closes it before the check runs:
+      # in its argv or environment the nonce would be readable from
+      # /proc/1/cmdline or /proc/1/environ for as long as the check runs.
+      # The setup's own argv carried the nonce, but every exec in the
+      # chain replaced it, and the outer unshare lives in the host's PID
+      # namespace, out of the check's /proc.
+      def start_check(limits, nonce)
+        [
           "exec prlimit --nproc=#{limits[:processes]}:#{limits[:processes]} " \
             "unshare --user --mount --map-user=#{Process.uid} --map-group=#{Process.gid} -- " \
             "sh -c 'IFS= read -r started <&3; exec 3<&-; printf \"%s\\n\" \"$started\"; unset started; \"$@\"; exit $?' " \
             "reanimator-check \"$@\" 3<<'REANIMATOR_STARTED'",
           Confinement.started_line(nonce),
           "REANIMATOR_STARTED"
-        ].join("\n")
+        ]
       end
 
       def tmpfs(dir, options)
