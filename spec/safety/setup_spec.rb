@@ -56,9 +56,13 @@ RSpec.describe "script/safety" do
       tool("sysctl", 'if [ "$2" = hw.ncpu ]; then echo 18; else echo 51539607552; fi')
     end
 
+    # Under a limit the check accepts: 2000, or the lower one this suite already
+    # has (512 when Reanimator runs it confined), which cannot be raised.
     define_method(:check) do |*flags|
-      run_script("bash", "-c", 'ulimit -Su 2000 && ulimit -Hu 2000 && exec "$@"', "check",
-        "#{@dir}/repo/script/safety/setup", "--check", *flags)
+      hard = Process.getrlimit(:NPROC).last
+      limit = [hard, 2000].min
+      Open3.capture2e({"HOME" => "#{@dir}/home", "PATH" => "#{@dir}/bin:#{ENV["PATH"]}"},
+        "#{@dir}/repo/script/safety/setup", "--check", *flags, rlimit_nproc: [limit, limit])
     end
 
     it "prints only ok lines when everything is in place" do
