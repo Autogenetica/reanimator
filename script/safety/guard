@@ -282,7 +282,7 @@ module ReanimatorSafetyGuard
     RUNTIME_WORK = %w[run create build buildx compose update image system].freeze
 
     READERS = %w[cat head tail less bat nl ls tree du stat file wc diff cmp shasum sort uniq cut column
-      ag rg grep jq echo printf shellcheck gh mkdir which type whence man test for case].push("[", "[[").freeze
+      ag rg grep egrep fgrep jq echo printf shellcheck gh mkdir which type whence man test for case].push("[", "[[").freeze
     GIT_READERS = %w[log diff show status blame grep ls-files ls-tree rev-parse add commit push fetch].freeze
 
     attr_reader :words
@@ -334,7 +334,7 @@ module ReanimatorSafetyGuard
       when "source", "." then args.first && quoted(args.first)
       when "eval" then args.join(" ")
       when "watch" then args.drop_while { |arg| arg.match?(/\A(?:-|\d)/) }.join(" ")
-      when *RUNNERS then args.reject { |arg| arg.start_with?("-", ":") }.join("\n")
+      when *RUNNERS then args.map { |arg| arg[/\A--[\w-]+=(.*)/m, 1] || arg }.reject { |arg| arg.start_with?("-", ":") }.join("\n")
       when "git" then git_exec
       when "rtk" then rtk_command.first if rtk_command&.one? && rtk_command.first.match?(/\s/)
       when "trap" then args.first
@@ -382,14 +382,16 @@ module ReanimatorSafetyGuard
       quoted(rest.first)
     end
 
-    # `git rebase -x` and `git bisect run` run a command for each commit.
+    # `git rebase -x` (repeatable), `git bisect run` and `git submodule foreach`
+    # run commands.
     def git_exec
       sub, *rest = after_options(%w[-C -c])
       return rest.drop(1).map { |word| quoted(word) }.join(" ") if sub == "bisect" && rest.first == "run"
+      return rest.drop(rest.index("foreach") + 1).drop_while { |arg| arg.start_with?("-") }.join(" ") if sub == "submodule" && rest.include?("foreach")
       return unless sub == "rebase"
 
-      index = rest.index { |arg| arg.match?(/\A(?:-x|--exec)(?:=|\z)/) }
-      index && (rest[index].split("=", 2)[1] || rest[index + 1])
+      given = rest.each_index.select { |index| rest[index].match?(/\A(?:-x|--exec)(?:=|\z)/) }
+      given.map { |index| rest[index].split("=", 2)[1] || rest[index + 1] }.join("\n")
     end
 
     def quoted(word)
@@ -453,6 +455,7 @@ module ReanimatorSafetyGuard
       (?:run|create|build|buildx|compose|update)\b|\bdocker-compose\s/x
     # Commands that do not run their arguments, whatever those say.
     TEXT_IS_DATA = %w[docker docker-compose container rspec rake git sed].freeze
+    INTERPRETERS = %w[ruby python python3 node perl].freeze
 
     # nil allows a subcommand as it is; a list allows those of its own.
     DOCKER = {
@@ -511,15 +514,23 @@ module ReanimatorSafetyGuard
     # which caps, depends on a language the guard does not read. A shell's own
     # text is read as commands instead.
     def in_text?(commands)
-      return false if commands.any? { |command| TEXT_IS_DATA.include?(command.name) || command.reads_only? || command.script }
+      return false if commands.empty? || data?(commands.first)
+      # Behind a wrapper, a word that names a harmless command may be another
+      # option's value, as in `ruby -I test -e`, so it exempts no program.
+      runs_program = commands.first.words.any? { |word| INTERPRETERS.include?(File.basename(word)) }
+      return false if !runs_program && commands.any? { |command| data?(command) || command.script }
 
-      commands.any? { |command| command.args.any?(IN_TEXT) }
+      commands.first.args.any?(IN_TEXT)
+    end
+
+    def data?(command)
+      TEXT_IS_DATA.include?(command.name) || command.reads_only?
     end
 
     def judge(runtime, words, harmless, caps, aliases)
       sub, *rest = words
       sub, *rest = rest if runtime == "docker" && sub == "container" && %w[run create].include?(rest.first)
-      return if sub.nil? || (words.last == "--help" && !%w[run create].include?(sub))
+      return if sub.nil? || (words.first(3).include?("--help") && !%w[run create].include?(sub))
       return run_refusal(rest, caps, aliases) if %w[run create].include?(sub)
       return unknown("#{runtime} #{sub}") unless harmless.key?(sub)
 
