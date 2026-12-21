@@ -3,8 +3,9 @@
 Claude Code's agents run repository code here on purpose: `--execute`,
 `bin/ci`, the review harness, and fixtures written to attack confinement.
 Advice to those agents ("don't run that on the host", "two agents at most")
-is text they read, and an agent can ignore or route around it. The limits
-below are enforced by something an agent cannot change.
+is text they read, and an agent can ignore or route around it. The layers
+below are enforced by something other than the agent. The rules for agent work
+further down are still advice, and say so.
 
 ## What happened (2026-12-18)
 
@@ -24,22 +25,38 @@ problem.
 | Layer | Enforced by | Stops | Does not stop |
 | --- | --- | --- | --- |
 | `claude-safe` | the kernel: a hard `RLIMIT_NPROC` and a utility CPU clamp, inherited by every subprocess and in-process subagent; not raisable by a non-root process | a fork bomb or runaway in Claude's own process tree, including an unconfined `--execute` | work run by other daemons (Docker/OrbStack, Apple container), or a Claude started without it |
-| The guard hook (`script/safety/guard`) | Claude Code, before each Bash call | risky work (`--execute`, `bin/ci`, `script/review`, `docker`, `container`, `rspec`, `rake`) in a session not started under `claude-safe`; detaching (`nohup`, `setsid`, `launchctl`); `sudo`; changing limits or runtime settings; containers without `--pids-limit`/`--memory`; `--allow-unconfined`; edits to these safety files | commands inside a script it runs, or obfuscated commands. It is a tripwire; the kernel limit is the boundary |
+| The guard hook (`script/safety/guard`) | Claude Code, before each Bash call | risky work (`--execute`, any `reanimator` command, `bin/ci`, `script/review`, `docker`, `container`, `rspec`, `rake`) in a session not started under `claude-safe`; detaching (`nohup`, `setsid`, `launchctl`); `sudo`; changing limits or runtime settings; `docker run`/`create` without positive `--pids-limit`, `--memory` and `--cpus`, and Apple `container` without the last two; Docker commands it does not recognise, including `build` and `compose up`; `--allow-unconfined`; changes to these safety files | commands inside a script it runs, or obfuscated commands; a session whose checkout does not register it (below). It is a tripwire; the kernel limit is the boundary, except for containers, which have only this and the daemon caps |
 | Deny rules (`.claude/settings.json`) | Claude Code's permissions | Claude editing the settings, the hook or the launcher | changes made through a reviewed pull request |
 | Daemon caps | OrbStack's settings; `--pids-limit`, `--memory`, `--cpus` per container; Apple container's `--memory`/`--cpus` | a runaway inside Docker or a VM exhausting the host | an owner who raises them |
-| The lab account (`script/safety/lab`) | macOS: per-user process limits and file permissions | hostile fixtures reaching the owner's process table or home | nothing short of a privilege escalation |
-| `--allow-unconfined` (ADR-010, decision 1 as amended) | Reanimator | `balanced` silently running a repository's code unconfined | an owner who passes it; the hook refuses it from agents |
+| The lab account (`script/safety/lab`) | macOS: per-user process limits and file permissions | hostile fixtures reaching the owner's process table or home | a fixture using up CPU, memory or disk, which the account does not cap; a privilege escalation |
+| `--allow-unconfined` (**not built yet**: PR #34 will amend ADR-010, decision 1) | Reanimator, once merged | `balanced` silently running a repository's code unconfined. Until then it still does on a Mac, where the process limit is all that contains it | an owner who passes it; the hook already refuses it from agents |
 
 Why the guard checks the process limit: the hook runs as Claude's child, so
 the hard limit it sees is Claude's. A session started without `claude-safe`
 cannot pretend otherwise, so the work most likely to run hostile code simply
 does not run there.
 
-Why setup installs from origin/main: the hook and launcher are trusted only
-as main's copies, the same rule as `bin/ci` and `script/review/*`. A branch
-under review cannot weaken the guard by being checked out.
+Why setup installs from origin/main: a branch under review cannot weaken the
+installed hook or launcher by being checked out.
+
+What a branch *can* do is not call the hook. Claude Code reads the hook and
+the deny rules from `.claude/settings.json` in the directory the session was
+started in. A session started in a worktree of a branch cut before PR #37, in
+a subdirectory, or in a checkout switched to such a branch has no guard and no
+warning; only the kernel limit still holds. So start Claude at the root of a
+checkout of main, merge main into older branches before working on them, and
+run `script/safety/setup --check`, which reports a checkout that does not
+register the hook. Registering it in the owner's user settings would cover
+every checkout, but would also apply these rules to every other project; that
+is the owner's choice.
+
+A hook that crashes, cannot start or times out lets the call through unless
+its registration sets `"onFailure": "block"`. Once running, the guard blocks
+whatever it cannot judge; only that setting covers the rest.
 
 ## Rules for agent work
+
+Nothing enforces these; they are what each agent's brief must say.
 
 - Hostile fixtures run only in the lab account, a capped container, or a
   remote (cloud) agent: never in the owner's account, under any posture.

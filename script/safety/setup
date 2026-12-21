@@ -74,32 +74,70 @@ if [ "$mode" = install ]; then
 fi
 
 # --- check -------------------------------------------------------------------
+# risky=1 means the guard itself refuses risky commands until this is fixed.
+risky=0
 hard=$(ulimit -Hu)
-if [ "$hard" = unlimited ] || [ "$hard" -gt 4000 ]; then
+if [ "$hard" != unlimited ] && [ "$hard" -le 4000 ]; then
+  say "ok         hard process limit $hard (low enough for the guard to allow risky commands)"
+elif [ "$mode" = install ]; then
+  say "note       this terminal has no hard process limit; a Claude started with claude-safe will"
+else
   problem "this shell has no hard process limit ($hard): Claude was not started with claude-safe"
-else
-  say "ok         hard process limit $hard (started under claude-safe)"
+  risky=1
 fi
-if [ -x "$SHARE/guard" ]; then
-  if git -C "$root" show origin/main:script/safety/guard 2>/dev/null | cmp -s - "$SHARE/guard"; then
-    say "ok         guard installed and matches origin/main"
+
+check_installed() {
+  local name=$1 target=$2
+  if [ ! -x "$target" ]; then
+    problem "$name is not installed: run script/safety/setup"
+  elif git -C "$root" show "origin/main:script/safety/$name" 2>/dev/null | cmp -s - "$target"; then
+    say "ok         $name installed and matches origin/main ($(git -C "$root" rev-parse --short origin/main), as last fetched)"
   else
-    problem "the installed guard differs from origin/main's: run script/safety/setup"
+    problem "the installed $name differs from origin/main's: run script/safety/setup"
   fi
+}
+check_installed guard "$SHARE/guard"
+check_installed claude-safe "$BIN/claude-safe"
+
+# The checkout's settings are what make Claude call the guard, so a branch cut
+# before they existed has no guard at all.
+if grep -q 'reanimator-safety/guard' "$root/.claude/settings.json" 2>/dev/null; then
+  say "ok         this checkout registers the guard"
 else
-  problem "the guard is not installed: run script/safety/setup"
+  problem "this checkout's .claude/settings.json does not register the guard: merge main into the branch"
 fi
-if [ -x "$BIN/claude-safe" ]; then
-  say "ok         claude-safe installed"
-else
-  problem "claude-safe is not installed: run script/safety/setup"
-fi
+
+# Docker runs outside Claude's limits, so OrbStack's own caps are the limit.
+check_cap() {
+  local what=$1 value=$2 host=$3
+  if ! [[ "$value" =~ ^[0-9]+$ && "$host" =~ ^[1-9][0-9]*$ ]]; then
+    problem "could not read OrbStack's $what cap"
+  elif [ "$value" -eq 0 ] || [ "$value" -ge "$host" ]; then
+    problem "OrbStack's $what is not capped ($value of $host): lower it in OrbStack's settings, then restart OrbStack"
+  else
+    say "ok         OrbStack $what capped at $value of $host"
+  fi
+}
 if command -v orb >/dev/null 2>&1; then
-  say "reminder   cap OrbStack's CPU and memory in its settings (Docker runs outside Claude's limits)"
+  config=$(orb config show 2>/dev/null || true)
+  cpu=$(awk '$1 == "cpu:" { print $2 }' <<<"$config")
+  memory=$(awk '$1 == "memory_mib:" { print $2 }' <<<"$config")
+  host_bytes=$(sysctl -n hw.memsize 2>/dev/null || true)
+  check_cap CPU "$cpu" "$(sysctl -n hw.ncpu 2>/dev/null || true)"
+  check_cap "memory (MiB)" "$memory" "$((${host_bytes:-0} / 1048576))"
+  # A saved setting applies only after a restart, so ask a running engine too.
+  if [ "$(orb status 2>/dev/null || true)" = Running ]; then
+    running=$(docker --context orbstack info --format '{{.NCPU}}' 2>/dev/null || true)
+    if [ "$running" != "$cpu" ]; then
+      problem "the running OrbStack has ${running:-an unknown number of} CPUs, not the saved ${cpu:-value}: restart OrbStack"
+    fi
+  fi
 fi
 
 if [ "$problems" -gt 0 ]; then
-  [ "$quiet" = 1 ] && echo "reanimator safety: risky commands (--execute, bin/ci, script/review, docker, container, rspec, rake) are blocked until this is fixed"
+  if [ "$quiet" = 1 ] && [ "$risky" = 1 ]; then
+    echo "reanimator safety: risky commands (--execute, repair, bin/ci, script/review, docker, container, rspec, rake) are blocked until this is fixed"
+  fi
   exit 1
 fi
 exit 0
