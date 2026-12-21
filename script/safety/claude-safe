@@ -1,0 +1,28 @@
+#!/bin/zsh
+# claude-safe: start Claude Code under limits that nothing it spawns can lift.
+# Installed into ~/.local/bin by script/safety/setup. Why these limits exist
+# is in .architecture/review/SAFETY.md.
+#
+# The hard process limit is kept by the kernel and inherited by every
+# subprocess and in-process subagent; a process that is not root can lower it
+# but never raise it. macOS counts all of the user's processes against it, so
+# REANIMATOR_SAFE_NPROC (default 2500) leaves Claude its headroom above the
+# processes you already run, while apps started outside this tree keep the
+# system's own limit. The CPU clamp keeps Claude's work at utility priority,
+# so it cannot starve the machine.
+#
+# Docker/OrbStack and Apple container run in their own daemons, outside this
+# tree: their caps come from their own settings and from the per-run flags
+# the safety hook insists on.
+
+limit=${REANIMATOR_SAFE_NPROC:-2500}
+if (( limit > 4000 )); then
+  echo "claude-safe: REANIMATOR_SAFE_NPROC=$limit is above 4000, which the safety hook would not count as protected" >&2
+  exit 1
+fi
+ulimit -Hu "$limit" && ulimit -Su "$limit" || {
+  echo "claude-safe: could not set the process limit to $limit" >&2
+  exit 1
+}
+claude_bin=$(whence -p claude) || { echo "claude-safe: claude is not on PATH" >&2; exit 1; }
+exec /usr/sbin/taskpolicy -c utility "$claude_bin" "$@"

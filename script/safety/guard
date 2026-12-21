@@ -1,0 +1,83 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Claude Code PreToolUse hook for Bash, registered by .claude/settings.json
+# and installed by script/safety/setup. It reads the tool call as JSON on
+# stdin; exit 2 blocks the call and its stderr is shown to Claude, exit 0
+# lets it through.
+#
+# Two kinds of rule (see .architecture/review/SAFETY.md):
+#
+# 1. Work that runs repository code or sandbox runtimes is allowed only when
+#    Claude was started under claude-safe. The hook is Claude's child, so the
+#    hard process limit it inherits is Claude's own; nothing Claude runs can
+#    raise it, so it cannot be faked from inside.
+# 2. Commands that would escape those limits or weaken the sandboxes are
+#    refused outright. Matching command text is a tripwire, not the boundary
+#    - the kernel limit is - so these rules are deliberately broad.
+#
+# The hook fails closed: input it cannot read blocks the call.
+
+require "json"
+
+# Highest hard process limit claude-safe may set and still count as set.
+MAX_PROTECTED_NPROC = 4000
+
+# Commands that run repository code or drive a sandbox runtime.
+RISKY = /
+  --execute\b | \bbin\/ci\b | script\/review\/ | \bexe\/reanimator\b |
+  \b(?:rspec|rake)\b | \bdocker\b | \bcontainer\s
+/x
+
+REFUSED = {
+  /--allow-unconfined/ =>
+    "running repository code unconfined is the owner's decision, never an agent's",
+  /(?:^|[;&|(\s])(?:launchctl|crontab|at|batch)\s/ =>
+    "starting work outside Claude's process tree escapes its limits",
+  /\b(?:nohup|disown|setsid|daemonize|screen|tmux)\b/ =>
+    "detaching a process escapes the session's limits and cleanup",
+  /(?:^|[;&|(\s])(?:sudo|su|doas)\s/ =>
+    "root lifts every limit",
+  /\bulimit\s+-\w*\s+\S/ =>
+    "changing resource limits is not allowed",
+  /\b(?:orb|orbctl)\s+config\s+set\b|\bcontainer\s+system\s+(?:property|start|stop)\b/ =>
+    "sandbox runtime settings are the owner's to change",
+  %r{\.claude/(?:settings[^/\s]*\.json|hooks/)|claude-safe|reanimator-safety/} =>
+    "the safety settings, hooks and launcher are not Claude's to change",
+  /\bdocker\s+(?:run|create)\b(?!.*--pids-limit)/ =>
+    "a container needs --pids-limit, --memory and --cpus (use script/review/linux)",
+  /\bdocker\s+(?:run|create)\b.*--privileged/ =>
+    "privileged containers are not allowed",
+  /\bcontainer\s+(?:run|create)\b(?!.*--memory)/ =>
+    "an Apple container needs --memory and --cpus"
+}.freeze
+
+def block(reason)
+  warn "Blocked by the reanimator safety hook: #{reason}. " \
+       "If this is genuinely needed, ask the owner to run it."
+  exit 2
+end
+
+def protected_session?
+  _soft, hard = Process.getrlimit(:NPROC)
+  hard != Process::RLIM_INFINITY && hard <= MAX_PROTECTED_NPROC
+end
+
+begin
+  input = JSON.parse($stdin.read)
+rescue JSON::ParserError, EncodingError
+  block("the hook could not read the tool call, so it cannot vouch for it")
+end
+command = input.is_a?(Hash) ? input.dig("tool_input", "command") : nil
+block("the hook could not find the command in the tool call") unless command.is_a?(String)
+command = command.scrub
+
+REFUSED.each { |pattern, reason| block(reason) if command.match?(pattern) }
+
+if command.match?(RISKY) && !protected_session?
+  block("this runs repository code or a sandbox runtime, and Claude was not started " \
+        "under claude-safe (no hard process limit). Quit and start Claude with " \
+        "`claude-safe`; run `script/safety/setup` first if it is not installed")
+end
+
+exit 0

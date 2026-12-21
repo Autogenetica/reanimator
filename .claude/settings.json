@@ -1,0 +1,43 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "g=\"$HOME/.local/share/reanimator-safety/guard\"; [ -x \"$g\" ] || { echo 'Blocked: the reanimator safety guard is not installed. The owner must run script/safety/setup in a terminal and start Claude with claude-safe (see .architecture/review/SAFETY.md).' >&2; exit 2; }; exec \"$g\""
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/script/safety/setup --check --quiet || true"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "deny": [
+      "Edit(~/.claude/settings.json)",
+      "Write(~/.claude/settings.json)",
+      "Edit(~/.claude/settings.local.json)",
+      "Write(~/.claude/settings.local.json)",
+      "Edit(~/.claude/hooks/**)",
+      "Write(~/.claude/hooks/**)",
+      "Edit(./.claude/settings*.json)",
+      "Write(./.claude/settings*.json)",
+      "Edit(~/.local/share/reanimator-safety/**)",
+      "Write(~/.local/share/reanimator-safety/**)",
+      "Edit(~/.local/bin/claude-safe)",
+      "Write(~/.local/bin/claude-safe)",
+      "Bash(sudo:*)",
+      "Bash(launchctl:*)"
+    ]
+  }
+}

@@ -32,11 +32,21 @@ changing a single line of code*. Read-only first, and read-only by default.
   which is usually the more useful half.
 - Commit messages explain **why** in prose, not what the diff already shows.
 
+## Agent safety
+
+Agents here run repository code on purpose, so the limits that keep them from
+taking the machine down are enforced, not advised: start Claude with
+`claude-safe` (installed by `script/safety/setup`), and the committed
+`.claude/settings.json` hook refuses risky work in any session that was not.
+Hostile fixtures run only in the lab account, a capped container or a remote
+agent; at most one Docker- or VM-heavy agent at a time. See
+`.architecture/review/SAFETY.md`.
+
 ## Commands
 
 ```bash
 bin/setup                                       # bundle install
-bundle exec rake                                # specs + StandardRB (expect 548 examples; 25 pending off Linux, 2 on it as an ordinary user)
+bundle exec rake                                # specs + StandardRB (expect 553 examples; 25 pending off Linux, 2 on it as an ordinary user)
 bundle exec exe/reanimator baseline . --execute  # prove this repo on itself
 bundle exec exe/reanimator contract .            # resolved contract, incl. security posture
 bundle exec exe/reanimator drift .               # compare with the committed snapshot (CI does)
