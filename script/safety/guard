@@ -1,0 +1,743 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Claude Code PreToolUse hook for Bash, registered by .claude/settings.json
+# and installed by script/safety/setup. It reads the tool call as JSON on
+# stdin; exit 2 blocks the call and its stderr is shown to Claude, exit 0
+# lets it through.
+#
+# Two kinds of rule (see .architecture/review/SAFETY.md):
+#
+# 1. Work that runs repository code or sandbox runtimes is allowed only when
+#    Claude was started under claude-safe. The hook is Claude's child, so the
+#    hard process limit it inherits is Claude's own; nothing Claude runs can
+#    raise it, so it cannot be faked from inside.
+# 2. Commands that would escape those limits or weaken the sandboxes are
+#    refused outright.
+#
+# Rules look at the words a shell would run, not at the raw text, so a commit
+# message may mention what a command may not do. Reading a command is a
+# tripwire, not the boundary - the kernel limit is. Docker and Apple container
+# run outside that limit, so they are judged by what is known to be harmless
+# instead of what is known not to be.
+#
+# Not followed: variables, aliases, and the contents of scripts and files.
+# Text whose quotes, substitutions or heredocs do not close is blocked. A hook
+# that cannot start, or times out, is blocked by `onFailure` in
+# .claude/settings.json, not here.
+#
+# Keep the syntax to what macOS's own /usr/bin/ruby (2.6) can parse: it is the
+# Ruby a session without a version manager on its PATH will find.
+
+require "json"
+require "strscan"
+
+module ReanimatorSafetyGuard
+  # Highest hard process limit claude-safe may set and still count as set.
+  MAX_PROTECTED_NPROC = 4000
+
+  # In a session without that limit, any mention of risky work is enough to
+  # block: nothing stands behind the guard there, so it does not weigh how the
+  # words are used.
+  RISKY_TEXT = %r{
+    --execute\b | \bbin/ci\b | script/review/ | \bexe/reanimator\b |
+    \b(?:rspec|rake)\b | \bdocker\b | \bcontainer\s
+  }x
+
+  KEYWORDS = %w[if then elif else do while until ! { coproc].freeze
+  SHELLS = %w[sh bash zsh dash ksh].freeze
+
+  # The command text does not close what it opens, so it cannot be judged.
+  class Unreadable < StandardError; end
+
+  # One simple command: its words, the files it redirects output into, the
+  # text it is given on stdin, the pipeline it belongs to, and the subshells it
+  # is inside, outermost first.
+  Simple = Struct.new(:words, :writes, :stdin, :pipeline, :scope)
+
+  # Splits shell text into the simple commands it would run, including those
+  # in substitutions, subshells and functions.
+  class Reader
+    # Stands in a word for output that is only known when the command runs.
+    UNKNOWN = "$()"
+    ARITHMETIC = /\$?\(\((?>[^()`$]|\$(?!\()|\((?>[^()`$]|\$(?!\())*\))*\)\)/
+    HEREDOC = /<<(-?)[ \t]*(?:(['"])([^'"\n]+)\2|(\\?)([\w.-]+))/
+
+    def self.read(text)
+      new(text).read
+    end
+
+    def initialize(text)
+      @scanner = StringScanner.new(text)
+      @found = []
+      @scope = []
+    end
+
+    def read
+      list(nil)
+      @found
+    end
+
+    # An unquoted heredoc's body: text, except for its substitutions.
+    def read_substitutions
+      @word = +""
+      until @scanner.eos?
+        substitution? || @scanner.skip(/\\./m) || @scanner.skip(/[^\\$`]+/) || @scanner.getch
+      end
+      @found
+    end
+
+    private
+
+    # Reads commands up to the closing character, or to the end of the text.
+    def list(closer)
+      outer = [@command, @word, @target, @pipeline, @heredocs, @cases, @scope]
+      @scope += [Object.new]
+      @pipeline = []
+      @heredocs = []
+      @cases = 0
+      start_command
+      until closed?(closer)
+        raise Unreadable, "a `#{closer}` is missing" if @scanner.eos?
+
+        step
+      end
+      end_pipeline
+      raise Unreadable, "a heredoc does not end" if @heredocs.any?
+      @command, @word, @target, @pipeline, @heredocs, @cases, @scope = outer
+    end
+
+    # A `)` that ends a `case` pattern does not close a substitution.
+    def closed?(closer)
+      return @scanner.eos? if closer.nil?
+      return false unless @scanner.check(/[)`]/) == closer
+
+      end_word
+      @cases.zero? && @scanner.getch
+    end
+
+    def step
+      if @scanner.skip(/[ \t\r]+/) then end_word
+      elsif @scanner.skip(/\\\n/) then nil
+      elsif @word.nil? && @scanner.skip(/#[^\n]*/) then nil
+      elsif @scanner.skip(/\n/) then end_line
+      elsif redirection? then nil
+      elsif @scanner.scan(/\|&?(?!\|)/) then end_command
+      elsif @scanner.skip(/[;&|]+|\)/) then end_pipeline
+      elsif @word.nil? && @scanner.skip(ARITHMETIC) then append(UNKNOWN)
+      elsif @scanner.skip(/\(/) then subshell
+      else word_part
+      end
+    end
+
+    def subshell
+      end_pipeline
+      list(")")
+    end
+
+    def redirection?
+      if @scanner.skip(/<<</) then redirect(:stdin)
+      elsif @scanner.scan(HEREDOC) then open_heredoc
+      elsif @scanner.check(/<</) then raise Unreadable, "a heredoc's end is not a plain word"
+      elsif @scanner.skip(/[<>]\(/) then process_substitution
+      elsif @scanner.skip(@word ? /[<>]&[\d-]+/ : /\d*[<>]&[\d-]+/) then end_word
+      elsif @scanner.scan(@word ? /&>>?|>>?[|&]?/ : /&>>?|\d*>>?[|&]?/) then redirect(:write)
+      elsif @scanner.skip(@word ? /<>?/ : /\d*<>?/) then redirect(:read)
+      else return false
+      end
+      true
+    end
+
+    def redirect(target)
+      end_word
+      @target = target
+    end
+
+    def process_substitution
+      append(UNKNOWN)
+      list(")")
+    end
+
+    def word_part
+      if substitution? then nil
+      elsif @scanner.scan(/\$\{[^}"'`$\\]*\}/) then append(@scanner[0])
+      elsif @scanner.scan(/\$'((?:[^'\\]|\\.)*)'/m) then append(@scanner[1])
+      elsif @scanner.scan(/'([^']*)'/) then append(@scanner[1])
+      elsif @scanner.skip(/"/) then double_quoted
+      elsif @scanner.scan(/\\(.)/m) then append(@scanner[1])
+      elsif @scanner.check(/'/) then raise Unreadable, "a quote does not close"
+      else append(@scanner.scan(/[^\s'"\\;&|()<>`$]+/) || @scanner.getch)
+      end
+    end
+
+    # Substitutions run inside double quotes too, with quotes of their own.
+    def double_quoted
+      append("")
+      until @scanner.skip(/"/)
+        raise Unreadable, "a quote does not close" if @scanner.eos?
+        next if @scanner.skip(/\\\n/) || substitution?
+
+        append(@scanner.scan(/\\(["\\$`])/) ? @scanner[1] : @scanner.scan(/[^"\\$`]+/) || @scanner.getch)
+      end
+    end
+
+    def substitution?
+      if @scanner.check(/\$/) && @scanner.skip(ARITHMETIC) then append(UNKNOWN)
+      elsif @scanner.skip(/\$\(/)
+        append(UNKNOWN)
+        list(")")
+      elsif @scanner.skip(/`/)
+        append(UNKNOWN)
+        list("`")
+      else return false
+      end
+      true
+    end
+
+    def append(text)
+      @word = (@word || +"") << text
+    end
+
+    def end_word
+      return if @word.nil?
+
+      case @target
+      when :write then @command.writes << @word
+      when :stdin then @command.stdin << @word
+      when nil then add_word(@word)
+      end
+      @word = @target = nil
+    end
+
+    def add_word(word)
+      if @command.words.all? { |previous| KEYWORDS.include?(previous) }
+        @cases += 1 if word == "case"
+        @cases -= 1 if word == "esac" && @cases > 0
+      end
+      @command.words << word
+    end
+
+    def start_command
+      @command = Simple.new([], [], [], @pipeline, @scope)
+      @word = @target = nil
+    end
+
+    def end_command
+      end_word
+      unless @command.words.empty? && @command.writes.empty?
+        @found << @command
+        @pipeline << @command
+      end
+      start_command
+    end
+
+    def end_pipeline
+      end_command
+      @pipeline = []
+      start_command
+    end
+
+    def open_heredoc
+      tabs = @scanner[1] == "-"
+      quoted = @scanner[2] || @scanner[4] != ""
+      delimiter = Regexp.escape(@scanner[3] || @scanner[5])
+      end_word
+      @heredocs << [/^#{'\t*' if tabs}#{delimiter}(?:\n|\z)/, quoted, @command]
+    end
+
+    def end_line
+      waiting = @heredocs
+      @heredocs = []
+      end_pipeline
+      waiting.each do |ending, quoted, command|
+        body = @scanner.scan_until(ending) || raise(Unreadable, "a heredoc does not end")
+        body = body.sub(/#{ending}\z/, "")
+        command.stdin << body
+        @found.concat(Reader.new(body).read_substitutions) unless quoted
+      end
+    end
+  end
+
+  # The words of one command, seen through wrappers such as `env` and
+  # `bundle exec`.
+  class Command
+    WRAPPERS = %w[env command exec time gtime nice gnice timeout gtimeout xargs bundle rtk mise rbenv ruby
+      caffeinate stdbuf gstdbuf arch taskpolicy].freeze
+    # rtk's own subcommands that run the command after them.
+    RTK_RUNNERS = %w[test run proxy err summary].freeze
+    # Commands whose arguments are command lines.
+    RUNNERS = %w[watch hyperfine parallel].freeze
+    SHELL_VALUE_OPTIONS = %w[--rcfile --init-file].freeze
+    FIND_ACTIONS = %w[-exec -execdir -ok -okdir].freeze
+
+    ROOT = %w[sudo su doas].freeze
+    OUTSIDE = %w[launchctl crontab at batch osascript open].freeze
+    DETACHING = %w[nohup disown setsid daemonize screen tmux].freeze
+    RUNTIMES = %w[docker docker-compose container].freeze
+    CODE = %w[rspec rake reanimator].freeze
+    CODE_PATH = %r{(?:\A|/)bin/ci\z|\A\./ci\z|script/review/}
+    JUDGED = [*ROOT, *OUTSIDE, *DETACHING, *RUNTIMES, *CODE, *SHELLS, *RUNNERS, "ulimit", "orb", "orbctl", "eval", "source", ".", "cd", "find"].freeze
+    # What makes a runtime's name, among another command's arguments, look
+    # like the runtime being run.
+    RUNTIME_WORK = %w[run create build buildx compose update image system].freeze
+
+    READERS = %w[cat head tail less bat nl ls tree du stat file wc diff cmp shasum sort uniq cut column
+      ag rg grep egrep fgrep jq echo printf shellcheck gh mkdir which type whence man test for case].push("[", "[[").freeze
+    GIT_READERS = %w[log diff show status blame grep ls-files ls-tree rev-parse add commit push fetch].freeze
+
+    attr_reader :words
+
+    # @return [Array<Command>] the command, and any it wraps
+    def self.all(words)
+      words = words.drop(2) if words.first == "function"
+      words = words.drop_while { |word| KEYWORDS.include?(word) || word.match?(/\A\w+=/) }
+      return [] if words.empty?
+
+      command = new(words)
+      [command, *command.wrapped]
+    end
+
+    def initialize(words)
+      @words = words
+    end
+
+    def name
+      File.basename(words.first)
+    end
+
+    def args
+      words.drop(1)
+    end
+
+    def reads_only?
+      case name
+      when "git" then GIT_READERS.include?(after_options(%w[-C -c]).first) && args.none?(/\A(?:-o|--output)/)
+      when "sed" then args.none?(/\A(?:-[a-zA-Z]*i|--in-place)/)
+      when "find" then args.none? { |arg| FIND_ACTIONS.include?(arg) || arg.match?(/\A-(?:delete|fprint|fls)/) }
+      when "command" then args.first.to_s.match?(/\A-[vV]\z/)
+      else READERS.include?(name)
+      end
+    end
+
+    def wrapped
+      if reads_only? then []
+      elsif name == "find" then actions
+      elsif WRAPPERS.include?(name) then behind_wrapper
+      else mentioned_runtime
+      end
+    end
+
+    # Text a shell will be given to run: `bash -c x`, `sh bin/ci`, `eval x`.
+    def script
+      case name
+      when *SHELLS then shell_script
+      when "source", "." then args.first && quoted(args.first)
+      when "eval" then args.join(" ")
+      when "watch" then args.drop_while { |arg| arg.match?(/\A(?:-|\d)/) }.join(" ")
+      when *RUNNERS then args.map { |arg| arg[/\A--[\w-]+=(.*)/m, 1] || arg }.reject { |arg| arg.start_with?("-", ":") }.join("\n")
+      when "git" then git_exec
+      when "rtk" then rtk_command.first if rtk_command&.one? && rtk_command.first.match?(/\s/)
+      when "trap" then args.first
+      end
+    end
+
+    def shell_on_stdin?
+      SHELLS.include?(name) && script.nil?
+    end
+
+    def after_options(valued)
+      rest = args
+      while rest.first.to_s.start_with?("-")
+        rest = rest.drop(valued.include?(rest.first) ? 2 : 1)
+      end
+      rest
+    end
+
+    private
+
+    # What `rtk test` and the like run: words, or one quoted command line.
+    def rtk_command
+      return unless name == "rtk"
+
+      runner, *rest = after_options([])
+      rest if RTK_RUNNERS.include?(runner)
+    end
+
+    # A shell's -c text, or its script file, or nil when it reads stdin.
+    # Options may take a value, as in `bash -euo pipefail`.
+    def shell_script
+      rest = args
+      letters = +""
+      while rest.first.to_s.match?(/\A[-+]./)
+        option, *rest = rest
+        break if option == "--"
+        next rest = rest.drop(SHELL_VALUE_OPTIONS.include?(option) ? 1 : 0) if option.start_with?("--")
+
+        letters << option[1..] if option.start_with?("-")
+        rest = rest.drop(option[1..].count("oO"))
+      end
+      return rest.first.to_s if letters.include?("c")
+      return if letters.include?("s") || rest.empty? || ["-", "/dev/stdin"].include?(rest.first)
+
+      quoted(rest.first)
+    end
+
+    # `git rebase -x` (repeatable), `git bisect run` and `git submodule foreach`
+    # run commands.
+    def git_exec
+      sub, *rest = after_options(%w[-C -c])
+      return rest.drop(1).map { |word| quoted(word) }.join(" ") if sub == "bisect" && rest.first == "run"
+      return rest.drop(rest.index("foreach") + 1).drop_while { |arg| arg.start_with?("-") }.join(" ") if sub == "submodule" && rest.include?("foreach")
+      return unless sub == "rebase"
+
+      given = rest.each_index.select { |index| rest[index].match?(/\A(?:-x|--exec)(?:=|\z)/) }
+      given.map { |index| rest[index].split("=", 2)[1] || rest[index + 1] }.join("\n")
+    end
+
+    def quoted(word)
+      "'#{word.gsub("'") { "'\\''" }}'"
+    end
+
+    def actions
+      args.each_index.select { |index| FIND_ACTIONS.include?(args[index]) }.flat_map do |index|
+        Command.all(args.drop(index + 1).take_while { |arg| ![";", "+"].include?(arg) })
+      end
+    end
+
+    # The first word a wrapper might run that a rule knows; what follows it
+    # is that command's own arguments.
+    def behind_wrapper
+      rest = rtk_command || args
+      index = rest.index { |word| known?(word) }
+      found = index ? Command.all(rest.drop(index)) : []
+      # The known word may only be an option's value (`env -C test docker run`).
+      (found.empty? || found.first.reads_only?) ? found + mentioned_runtime : found
+    end
+
+    def known?(word)
+      base = File.basename(word)
+      return runtime?(word) if RUNTIMES.include?(base)
+
+      [*JUDGED, *READERS, *WRAPPERS, "git", "sed"].include?(base) || word.match?(CODE_PATH)
+    end
+
+    # An argument that names the tool, not a relative path such as lib/container.
+    def runtime?(word)
+      base = File.basename(word)
+      RUNTIMES.include?(base) && (word == base || word.start_with?("/", "~", "$"))
+    end
+
+    # Nothing but the daemon's own caps stands behind these rules, so an
+    # unknown command that seems to run a container is judged as if it did.
+    def mentioned_runtime
+      return [] if RUNTIMES.include?(name)
+
+      separate = args.each_index.select { |index| runtime?(args[index]) }.map { |index| Command.new(args.drop(index)) }
+      separate.select(&:works_runtime?)
+    end
+
+    public
+
+    def works_runtime?
+      sub, action = after_options(Containers::GLOBAL_VALUES)
+      RUNTIME_WORK.include?(sub) || (sub == "container" && %w[run create].include?(action))
+    end
+  end
+
+  # What is allowed of Docker and Apple container.
+  module Containers
+    GLOBAL_VALUES = %w[-c --context -H --host --config -l --log-level --tlscacert --tlscert --tlskey].freeze
+    COMPOSE_VALUES = %w[-f --file -p --project-name --profile --env-file --project-directory --ansi --progress --parallel].freeze
+
+    # A container command written out inside another command's argument, as in
+    # `ruby -e 'system("docker run x")'`.
+    IN_TEXT = /\b(?:docker|container)\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*(?:(?:container|image|builder)\s+)?
+      (?:run|create|build|buildx|compose|update)\b|\bdocker-compose\s/x
+    # Commands that do not run their arguments, whatever those say.
+    TEXT_IS_DATA = %w[docker docker-compose container rspec rake git sed].freeze
+    INTERPRETERS = %w[ruby python python3 node perl].freeze
+
+    # nil allows a subcommand as it is; a list allows those of its own.
+    DOCKER = {
+      "container" => %w[ls list ps inspect logs stop kill rm start stats top port wait diff cp exec prune],
+      "image" => %w[ls list inspect history pull rm prune tag save],
+      "network" => %w[ls list inspect create connect disconnect rm prune],
+      "volume" => %w[ls list inspect create rm prune],
+      "context" => %w[ls list show inspect],
+      "system" => %w[df info events prune],
+      "compose" => %w[ps ls logs config images down stop kill restart exec version],
+      "manifest" => %w[inspect],
+      "builder" => %w[prune],
+      "plugin" => %w[ls list inspect],
+      "buildx" => %w[ls inspect du version prune]
+    }.merge(%w[ps images info version inspect logs pull load stop kill rm rmi start restart stats top port wait diff history search
+      cp tag exec events help].map { |name| [name, nil] }.to_h).freeze
+    APPLE = {
+      "image" => %w[ls list inspect pull rm delete prune tag save],
+      "images" => %w[ls list inspect pull rm delete prune tag save],
+      "network" => %w[ls list inspect create rm delete prune],
+      "volume" => %w[ls list inspect create rm delete prune],
+      "system" => %w[status logs version df],
+      "builder" => %w[status]
+    }.merge(%w[ls list inspect logs stop kill rm delete start exec cp stats help version].map { |name| [name, nil] }.to_h).freeze
+
+    CAPS = {
+      "--pids-limit" => /\A0*[1-9]\d*\z/,
+      "--memory" => /\A(?=.*[1-9])\d+(?:\.\d+)?(?:[bkmgt](?:i?b)?)?\z/i,
+      "--cpus" => /\A(?=.*[1-9])\d*\.?\d+\z/
+    }.freeze
+    RUN_SWITCHES = %w[--detach --interactive --tty --rm --remove --init --publish-all --read-only --no-healthcheck --oom-kill-disable
+      --sig-proxy --quiet --ssh --no-dns --rosetta --virtualization --help].freeze
+    RUN_VALUES = %w[--pids-limit --memory --cpus --name --volume --env --env-file --workdir --cwd --user --uid --gid
+      --network --net --network-alias --ip --publish --expose --mount --tmpfs --entrypoint --platform --arch --os
+      --cap-add --cap-drop --security-opt --add-host --label --label-file --hostname --dns --dns-search --dns-option
+      --shm-size --ulimit --memory-swap --memory-reservation --cpu-shares --cpuset-cpus --cpu-period --cpu-quota
+      --restart --pull --cidfile --stop-signal --stop-timeout --log-driver --log-opt --group-add --userns --ipc --pid
+      --uts --cgroupns --sysctl --device --gpus --runtime --volumes-from --link --kernel --attach --annotation --progress
+      --health-cmd --health-interval --health-retries --health-timeout].freeze
+    SHORT_SWITCHES = "ditPq"
+    SHORT_VALUES = "acehlmpuvw"
+
+    module_function
+
+    # @return [String, nil] why the command is refused
+    def refusal(command)
+      case command.name
+      when "docker" then judge("docker", command.after_options(GLOBAL_VALUES), DOCKER, CAPS.keys, {"-m" => "--memory"})
+      when "docker-compose" then judge("docker", ["compose", *command.args], DOCKER, [], {})
+      when "container"
+        judge("container", command.after_options([]), APPLE, %w[--memory --cpus], {"-m" => "--memory", "-c" => "--cpus"})
+      end
+    end
+
+    # Text is refused, not judged: whether the mention would run, and with
+    # which caps, depends on a language the guard does not read. A shell's own
+    # text is read as commands instead.
+    def in_text?(commands)
+      return false if commands.empty? || data?(commands.first)
+      # Behind a wrapper, a word that names a harmless command may be another
+      # option's value, as in `ruby -I test -e`, so it exempts no program.
+      runs_program = commands.first.words.any? { |word| INTERPRETERS.include?(File.basename(word)) }
+      return false if !runs_program && commands.any? { |command| data?(command) || command.script }
+
+      commands.first.args.any?(IN_TEXT)
+    end
+
+    def data?(command)
+      TEXT_IS_DATA.include?(command.name) || command.reads_only?
+    end
+
+    def judge(runtime, words, harmless, caps, aliases)
+      sub, *rest = words
+      sub, *rest = rest if runtime == "docker" && sub == "container" && %w[run create].include?(rest.first)
+      return if sub.nil? || (words.first(3).include?("--help") && !%w[run create].include?(sub))
+      return run_refusal(rest, caps, aliases) if %w[run create].include?(sub)
+      return unknown("#{runtime} #{sub}") unless harmless.key?(sub)
+
+      own = harmless.fetch(sub)
+      return if own.nil?
+
+      action = Command.new([sub, *rest]).after_options(COMPOSE_VALUES).first
+      return unknown("#{runtime} #{sub} --bootstrap") if rest.any?(/\A--bootstrap/)
+
+      unknown("#{runtime} #{sub} #{action}") unless action.nil? || own.include?(action)
+    end
+
+    def unknown(command)
+      "`#{command}` is not known to be harmless, and the daemon runs it outside Claude's limits"
+    end
+
+    # Only options before the image are the runtime's; later words go to the
+    # program in the container.
+    def run_refusal(args, caps, aliases)
+      given = Hash.new { |hash, key| hash[key] = [] }
+      args = args.dup
+      while args.first.to_s.match?(/\A-./) && args.first != "--"
+        flag, value = option(args)
+        return if flag == "--help"
+        return "privileged containers are not allowed" if flag == "--privileged"
+        return "`#{flag}` is not an option this hook knows; write it as #{flag}=value" if value == :unknown
+
+        given[aliases.fetch(flag, flag)] << value
+      end
+      missing = caps.reject { |cap| given[cap].any? && given[cap].all? { |value| CAPS.fetch(cap).match?(value.to_s) } }
+      "a container needs a positive, literal #{missing.join(", ")} before the image" if missing.any?
+    end
+
+    # Takes one option off args: its name, and its value if it has one.
+    def option(args)
+      word = args.shift
+      return long_option(word, args) if word.start_with?("--")
+
+      rest = word.sub(/\A-[#{SHORT_SWITCHES}]*/o, "")
+      return [word, nil] if rest.empty?
+      return ["-#{rest[0]}", :unknown] unless SHORT_VALUES.include?(rest[0])
+
+      attached = rest[1..].sub(/\A=/, "")
+      ["-#{rest[0]}", attached.empty? ? args.shift : attached]
+    end
+
+    def long_option(word, args)
+      flag, value = word.split("=", 2)
+      return [flag, value] if value || flag == "--privileged" || RUN_SWITCHES.include?(flag)
+
+      [flag, RUN_VALUES.include?(flag) ? args.shift : :unknown]
+    end
+  end
+
+  # Judges a whole command line.
+  class Judge
+    SAFETY_FILE = %r{
+      \.claude/(?:settings[^/\s]*\.json|hooks(?:/|\b)) | \.claude/?\*?\z |
+      \bclaude-safe\b | \.local/share/reanimator-safety\b
+    }x
+    SAFETY_REASON = "the safety settings, hooks and launcher are not Claude's to change"
+
+    def initialize(text)
+      @simples = expand(Reader.read(text))
+    end
+
+    def refusal
+      directories = {}
+      @simples.each do |simple|
+        commands = Command.all(simple.words)
+        reason = commands.map { |command| refusal_for(command) }.compact.first
+        return reason if reason
+        return SAFETY_REASON if touches_safety_files?(simple, commands)
+        if Containers.in_text?(commands)
+          return "an argument mentions running a container, which the hook cannot check there; run it as a command of its own"
+        end
+
+        if commands.first && commands.first.name == "cd"
+          target = commands.first.args.last.to_s
+          stays = !target.start_with?("/", "~", "-") && inside_safety_directory?(directories, simple.scope)
+          directories[simple.scope] = target.match?(SAFETY_FILE) || stays
+        elsif inside_safety_directory?(directories, simple.scope) && (commands.none?(&:reads_only?) || simple.writes.any? { |path| !path.start_with?("/", "~") })
+          return SAFETY_REASON
+        end
+      end
+      nil
+    end
+
+    def risky?
+      @simples.any? { |simple| Command.all(simple.words).any? { |command| runs_code?(command) } }
+    end
+
+    private
+
+    # A subshell starts where its parent is, and a `cd` in it ends with it.
+    def inside_safety_directory?(directories, scope)
+      nearest = scope.size.downto(1).map { |size| scope.first(size) }.find { |outer| directories.key?(outer) }
+      nearest ? directories[nearest] : false
+    end
+
+    # Adds the commands that shells among these will be given to run.
+    def expand(simples)
+      simples + simples.flat_map do |simple|
+        commands = Command.all(simple.words)
+        texts = commands.map(&:script).compact
+        texts.concat(piped_text(simple.pipeline)) if commands.any?(&:shell_on_stdin?)
+        texts.flat_map { |text| expand(Reader.read(text)) }
+      end
+    end
+
+    def piped_text(pipeline)
+      pipeline.flat_map do |simple|
+        printed = simple.words.drop(1).reject { |word| word.start_with?("-") } if %w[echo printf].include?(simple.words.first)
+        [*simple.stdin, printed&.join(" ")&.gsub('\n', "\n")].compact
+      end
+    end
+
+    def refusal_for(command)
+      name = command.name
+      args = command.args
+      return if command.reads_only?
+
+      if Command::ROOT.include?(name) then "root lifts every limit"
+      elsif name == "open" then outside if args.any?(/Terminal|iTerm|\.command\z/)
+      elsif Command::OUTSIDE.include?(name) then outside
+      elsif Command::DETACHING.include?(name) then "detaching a process escapes the session's limits and cleanup"
+      elsif name == "ulimit" && args.any? { |arg| !arg.match?(/\A-[a-zA-Z]+\z/) }
+        "changing resource limits is not allowed"
+      elsif name == "reanimator" && args.include?("--allow-unconfined")
+        "running repository code unconfined is the owner's decision, never an agent's"
+      elsif %w[orb orbctl].include?(name) && args.first == "config" && ![nil, "show", "get"].include?(args[1])
+        "sandbox runtime settings are the owner's to change"
+      else Containers.refusal(command)
+      end
+    end
+
+    def outside
+      "starting work outside Claude's process tree escapes its limits"
+    end
+
+    def touches_safety_files?(simple, commands)
+      return true if simple.writes.any?(SAFETY_FILE)
+      return false if commands.empty? || commands.any?(&:reads_only?) || commands.first.name == "cd"
+
+      words = (commands.first.name == "xargs") ? simple.pipeline.flat_map(&:words) : simple.words
+      words.each_index.any? { |index| words[index].match?(SAFETY_FILE) && !excluded?(words, index) }
+    end
+
+    # `--exclude .claude` and `find -not -path` name what a command leaves alone.
+    def excluded?(words, index)
+      words[index].start_with?("--exclude") || (index > 0 && words[index - 1].start_with?("--exclude")) ||
+        (index > 1 && %w[-not !].include?(words[index - 2]))
+    end
+
+    # Risky work that RISKY_TEXT does not see, because the text does not say it.
+    def runs_code?(command)
+      return false if command.reads_only?
+      return true if [*Command::CODE, *Command::RUNTIMES].include?(command.name)
+      return true if command.words.first.match?(Command::CODE_PATH)
+
+      command.name == "cd" && command.args.last.to_s.match?(%r{script/review/?\z})
+    end
+  end
+
+  module_function
+
+  # @return [String, nil] why the command is blocked, or nil to let it through
+  def verdict(command, hard_limit:)
+    judge = Judge.new(command)
+    reason = judge.refusal
+    return reason if reason
+    return if protected_limit?(hard_limit) || !(judge.risky? || command.match?(RISKY_TEXT))
+
+    "this runs repository code or a sandbox runtime, and Claude was not started " \
+      "under claude-safe (no hard process limit). Quit and start Claude with " \
+      "`claude-safe`; run `script/safety/setup` first if it is not installed"
+  rescue Unreadable => error
+    "the hook could not follow this command (#{error.message}), so it cannot vouch for it"
+  end
+
+  def protected_limit?(hard)
+    hard != Process::RLIM_INFINITY && hard <= MAX_PROTECTED_NPROC
+  end
+
+  def command_from(json)
+    input = JSON.parse(json)
+    tool_input = input["tool_input"] if input.is_a?(Hash)
+    command = tool_input["command"] if tool_input.is_a?(Hash)
+    command.scrub if command.is_a?(String)
+  end
+
+  def run
+    command = command_from($stdin.binmode.read.force_encoding(Encoding::UTF_8))
+    reason = command ? verdict(command, hard_limit: Process.getrlimit(:NPROC).last) : "the hook could not find the command in the tool call"
+    finish(reason)
+  rescue StandardError, SystemStackError => error
+    finish("the hook could not judge the tool call (#{error.class}), so it cannot vouch for it")
+  end
+
+  def finish(reason)
+    exit 0 unless reason
+
+    warn "Blocked by the reanimator safety hook: #{reason}. " \
+         "If this is genuinely needed, ask the owner to run it."
+    exit 2
+  end
+end
+
+# The spec loads this file to test the verdict for limits it cannot set.
+ReanimatorSafetyGuard.run if $PROGRAM_NAME == __FILE__
