@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Install, or check, the limits that keep Claude Code's agents from taking
+# this machine down. See .architecture/review/SAFETY.md for why.
+#
+#   script/safety/setup           install (idempotent) and then check
+#   script/safety/setup --check   only report whether this session is protected
+#   script/safety/setup --quiet   with --check: print only problems
+#
+# It installs origin/main's copies, never the working tree's, so a checked-out
+# branch cannot install a weakened guard:
+#   ~/.local/share/reanimator-safety/guard   the PreToolUse hook
+#   ~/.local/bin/claude-safe                 the launcher
+# .claude/settings.json (committed) registers the hook and the deny rules.
+# This script never edits your shell configuration; it prints the alias line.
+#
+# Exit status: 0 protected (or installed), 1 a problem was found, 64 usage.
+set -euo pipefail
+IFS=$'\n\t'
+
+SHARE="$HOME/.local/share/reanimator-safety"
+BIN="$HOME/.local/bin"
+mode=install
+quiet=0
+for arg in "$@"; do
+  case "$arg" in
+    --check) mode=check ;;
+    --quiet) quiet=1 ;;
+    *) echo "usage: script/safety/setup [--check [--quiet]]" >&2; exit 64 ;;
+  esac
+done
+
+root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+
+say() { [ "$quiet" = 1 ] || printf '%s\n' "$*"; }
+problem() { printf 'reanimator safety: %s\n' "$*"; problems=$((problems + 1)); }
+problems=0
+
+install_from_main() {
+  local path=$1 target=$2 tmp
+  tmp=$(mktemp)
+  if ! git -C "$root" show "origin/main:$path" >"$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    echo "setup: origin/main has no $path yet; merge the safety PR first" >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "$target")"
+  if [ -L "$target" ]; then
+    echo "setup: $target is a symlink; refusing to write through it" >&2
+    rm -f "$tmp"
+    exit 1
+  fi
+  if [ -f "$target" ] && cmp -s "$tmp" "$target"; then
+    say "unchanged  $target"
+  else
+    install -m 0555 "$tmp" "$target"
+    say "installed  $target (from origin/main $(git -C "$root" rev-parse --short origin/main))"
+  fi
+  rm -f "$tmp"
+}
+
+if [ "$mode" = install ]; then
+  git -C "$root" fetch --quiet origin main || {
+    echo "setup: could not fetch origin/main, so there is no trusted copy to install" >&2
+    exit 1
+  }
+  install_from_main script/safety/guard "$SHARE/guard"
+  install_from_main script/safety/claude-safe "$BIN/claude-safe"
+  case ":$PATH:" in
+    *":$BIN:"*) ;;
+    *) say "note       $BIN is not on your PATH; add it in your shell configuration" ;;
+  esac
+  say "next       add to ~/.zshrc:  alias claude=claude-safe"
+  say "           then quit Claude and start it again with: claude-safe"
+fi
+
+# --- check -------------------------------------------------------------------
+hard=$(ulimit -Hu)
+if [ "$hard" = unlimited ] || [ "$hard" -gt 4000 ]; then
+  problem "this shell has no hard process limit ($hard): Claude was not started with claude-safe"
+else
+  say "ok         hard process limit $hard (started under claude-safe)"
+fi
+if [ -x "$SHARE/guard" ]; then
+  if git -C "$root" show origin/main:script/safety/guard 2>/dev/null | cmp -s - "$SHARE/guard"; then
+    say "ok         guard installed and matches origin/main"
+  else
+    problem "the installed guard differs from origin/main's: run script/safety/setup"
+  fi
+else
+  problem "the guard is not installed: run script/safety/setup"
+fi
+if [ -x "$BIN/claude-safe" ]; then
+  say "ok         claude-safe installed"
+else
+  problem "claude-safe is not installed: run script/safety/setup"
+fi
+if command -v orb >/dev/null 2>&1; then
+  say "reminder   cap OrbStack's CPU and memory in its settings (Docker runs outside Claude's limits)"
+fi
+
+if [ "$problems" -gt 0 ]; then
+  [ "$quiet" = 1 ] && echo "reanimator safety: risky commands (--execute, bin/ci, script/review, docker, container, rspec, rake) are blocked until this is fixed"
+  exit 1
+fi
+exit 0
