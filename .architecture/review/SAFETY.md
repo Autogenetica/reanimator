@@ -58,11 +58,17 @@ How the guard reads a command: it splits it as a shell would, follows
 substitutions, subshells, heredocs, common wrappers (`env`, `time`, `timeout`,
 `xargs`, `bundle exec`, `rtk`) and text given to a shell, and judges the command
 words. It blocks a command whose quotes, substitutions or heredocs do not
-close. It does not follow variables, aliases, the contents of scripts and
+close. In a session without claude-safe's limit, any mention of risky work in
+the text is enough to block, however it is used.
+
+It does not follow variables, aliases, the contents of scripts and
 files, a wrapper it does not know, or text a program or substitution produces
 for a shell (`curl … | sh`, `bash -c "$(cat x)"`). A program passed inline to
-an interpreter (`ruby -e`, `python3 -c`) is checked only for `docker run` and
-`--execute` written out in it, and one on stdin not at all. For Docker and Apple container it works from lists of what is
+an interpreter (`ruby -e`, `python3 -c`) is not read either: one whose text
+mentions running a container is refused, whatever caps it gives, but one that
+builds the command from parts, or comes on stdin, passes. Nor does it see what
+a group prints into a shell (`(echo x) | bash`), or `orb create`, `podman` and
+other runtimes. For Docker and Apple container it works from lists of what is
 known to be harmless: any other subcommand, and any `run` option it does not
 know, is refused. It checks that caps are given, not that they are sensible,
 and does not judge mounts, capabilities or namespaces.

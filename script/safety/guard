@@ -36,6 +36,14 @@ module ReanimatorSafetyGuard
   # Highest hard process limit claude-safe may set and still count as set.
   MAX_PROTECTED_NPROC = 4000
 
+  # In a session without that limit, any mention of risky work is enough to
+  # block: nothing stands behind the guard there, so it does not weigh how the
+  # words are used.
+  RISKY_TEXT = %r{
+    --execute\b | \bbin/ci\b | script/review/ | \bexe/reanimator\b |
+    \b(?:rspec|rake)\b | \bdocker\b | \bcontainer\s
+  }x
+
   KEYWORDS = %w[if then elif else do while until ! { coproc].freeze
   SHELLS = %w[sh bash zsh dash ksh].freeze
 
@@ -328,7 +336,7 @@ module ReanimatorSafetyGuard
       when "watch" then args.drop_while { |arg| arg.match?(/\A(?:-|\d)/) }.join(" ")
       when *RUNNERS then args.reject { |arg| arg.start_with?("-", ":") }.join("\n")
       when "git" then git_exec
-      when "rtk" then rtk_command&.join(" ")
+      when "rtk" then rtk_command.first if rtk_command&.one? && rtk_command.first.match?(/\s/)
       when "trap" then args.first
       end
     end
@@ -376,10 +384,12 @@ module ReanimatorSafetyGuard
 
     # `git rebase -x` and `git bisect run` run a command for each commit.
     def git_exec
-      index = args.index { |arg| %w[-x --exec].include?(arg) }
-      return args[index + 1] if index && args.include?("rebase")
+      sub, *rest = after_options(%w[-C -c])
+      return rest.drop(1).map { |word| quoted(word) }.join(" ") if sub == "bisect" && rest.first == "run"
+      return unless sub == "rebase"
 
-      args.drop(2).join(" ") if args.first(2) == %w[bisect run]
+      index = rest.index { |arg| arg.match?(/\A(?:-x|--exec)(?:=|\z)/) }
+      index && (rest[index].split("=", 2)[1] || rest[index + 1])
     end
 
     def quoted(word)
@@ -421,8 +431,7 @@ module ReanimatorSafetyGuard
       return [] if RUNTIMES.include?(name)
 
       separate = args.each_index.select { |index| runtime?(args[index]) }.map { |index| Command.new(args.drop(index)) }
-      inside = args.map { |arg| arg[/\b(?:docker|docker-compose|container)\s.*/m] }.compact.map { |text| Command.new(text.split) }
-      (separate + inside).select(&:works_runtime?)
+      separate.select(&:works_runtime?)
     end
 
     public
@@ -438,6 +447,13 @@ module ReanimatorSafetyGuard
     GLOBAL_VALUES = %w[-c --context -H --host --config -l --log-level --tlscacert --tlscert --tlskey].freeze
     COMPOSE_VALUES = %w[-f --file -p --project-name --profile --env-file --project-directory --ansi --progress --parallel].freeze
 
+    # A container command written out inside another command's argument, as in
+    # `ruby -e 'system("docker run x")'`.
+    IN_TEXT = /\b(?:docker|container)\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*(?:(?:container|image|builder)\s+)?
+      (?:run|create|build|buildx|compose|update)\b|\bdocker-compose\s/x
+    # Commands that do not run their arguments, whatever those say.
+    TEXT_IS_DATA = %w[docker docker-compose container rspec rake git sed].freeze
+
     # nil allows a subcommand as it is; a list allows those of its own.
     DOCKER = {
       "container" => %w[ls list ps inspect logs stop kill rm start stats top port wait diff cp exec prune],
@@ -448,6 +464,8 @@ module ReanimatorSafetyGuard
       "system" => %w[df info events prune],
       "compose" => %w[ps ls logs config images down stop kill restart exec version],
       "manifest" => %w[inspect],
+      "builder" => %w[prune],
+      "plugin" => %w[ls list inspect],
       "buildx" => %w[ls inspect du version prune]
     }.merge(%w[ps images info version inspect logs pull load stop kill rm rmi start restart stats top port wait diff history search
       cp tag exec events help].map { |name| [name, nil] }.to_h).freeze
@@ -456,8 +474,9 @@ module ReanimatorSafetyGuard
       "images" => %w[ls list inspect pull rm delete prune tag save],
       "network" => %w[ls list inspect create rm delete prune],
       "volume" => %w[ls list inspect create rm delete prune],
-      "system" => %w[status logs version df]
-    }.merge(%w[ls list inspect logs stop kill rm delete start exec cp stats help].map { |name| [name, nil] }.to_h).freeze
+      "system" => %w[status logs version df],
+      "builder" => %w[status]
+    }.merge(%w[ls list inspect logs stop kill rm delete start exec cp stats help version].map { |name| [name, nil] }.to_h).freeze
 
     CAPS = {
       "--pids-limit" => /\A0*[1-9]\d*\z/,
@@ -488,10 +507,19 @@ module ReanimatorSafetyGuard
       end
     end
 
+    # Text is refused, not judged: whether the mention would run, and with
+    # which caps, depends on a language the guard does not read. A shell's own
+    # text is read as commands instead.
+    def in_text?(commands)
+      return false if commands.any? { |command| TEXT_IS_DATA.include?(command.name) || command.reads_only? || command.script }
+
+      commands.any? { |command| command.args.any?(IN_TEXT) }
+    end
+
     def judge(runtime, words, harmless, caps, aliases)
       sub, *rest = words
       sub, *rest = rest if runtime == "docker" && sub == "container" && %w[run create].include?(rest.first)
-      return if sub.nil?
+      return if sub.nil? || (words.last == "--help" && !%w[run create].include?(sub))
       return run_refusal(rest, caps, aliases) if %w[run create].include?(sub)
       return unknown("#{runtime} #{sub}") unless harmless.key?(sub)
 
@@ -565,12 +593,15 @@ module ReanimatorSafetyGuard
         reason = commands.map { |command| refusal_for(command) }.compact.first
         return reason if reason
         return SAFETY_REASON if touches_safety_files?(simple, commands)
+        if Containers.in_text?(commands)
+          return "an argument mentions running a container, which the hook cannot check there; run it as a command of its own"
+        end
 
         if commands.first && commands.first.name == "cd"
           target = commands.first.args.last.to_s
           stays = !target.start_with?("/", "~", "-") && inside_safety_directory?(directories, simple.scope)
           directories[simple.scope] = target.match?(SAFETY_FILE) || stays
-        elsif inside_safety_directory?(directories, simple.scope) && commands.none?(&:reads_only?)
+        elsif inside_safety_directory?(directories, simple.scope) && (commands.none?(&:reads_only?) || simple.writes.any? { |path| !path.start_with?("/", "~") })
           return SAFETY_REASON
         end
       end
@@ -643,13 +674,13 @@ module ReanimatorSafetyGuard
         (index > 1 && %w[-not !].include?(words[index - 2]))
     end
 
+    # Risky work that RISKY_TEXT does not see, because the text does not say it.
     def runs_code?(command)
       return false if command.reads_only?
       return true if [*Command::CODE, *Command::RUNTIMES].include?(command.name)
       return true if command.words.first.match?(Command::CODE_PATH)
-      return true if command.name == "cd" && command.args.last.to_s.match?(%r{script/review/?\z})
 
-      command.args.any?(/(?<![\w-])--execute\b/)
+      command.name == "cd" && command.args.last.to_s.match?(%r{script/review/?\z})
     end
   end
 
@@ -660,7 +691,7 @@ module ReanimatorSafetyGuard
     judge = Judge.new(command)
     reason = judge.refusal
     return reason if reason
-    return if protected_limit?(hard_limit) || !judge.risky?
+    return if protected_limit?(hard_limit) || !(judge.risky? || command.match?(RISKY_TEXT))
 
     "this runs repository code or a sandbox runtime, and Claude was not started " \
       "under claude-safe (no hard process limit). Quit and start Claude with " \
