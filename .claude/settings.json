@@ -5,7 +5,7 @@
         "matcher": "Bash",
         "hooks": [
           {
-            "type": "command",
+            "type": "command", "onFailure": "block", "timeout": 10,
             "command": "g=\"$HOME/.local/share/reanimator-safety/guard\"; [ -x \"$g\" ] || { echo 'Blocked: the reanimator safety guard is not installed. The owner must run script/safety/setup in a terminal and start Claude with claude-safe (see .architecture/review/SAFETY.md).' >&2; exit 2; }; exec \"$g\""
           }
         ]

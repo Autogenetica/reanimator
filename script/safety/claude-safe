@@ -16,11 +16,13 @@
 # the safety hook insists on.
 
 limit=${REANIMATOR_SAFE_NPROC:-2500}
-if (( limit > 4000 )); then
-  echo "claude-safe: REANIMATOR_SAFE_NPROC=$limit is above 4000, which the safety hook would not count as protected" >&2
+# Digits only: `ulimit` also takes words such as "unlimited" and "hard", which
+# would leave Claude with no limit of its own.
+if [[ $limit != <1-4000> ]]; then
+  echo "claude-safe: REANIMATOR_SAFE_NPROC=$limit is not a whole number from 1 to 4000, the most the safety hook counts as protected" >&2
   exit 1
 fi
-ulimit -Hu "$limit" && ulimit -Su "$limit" || {
+ulimit -Su "$limit" && ulimit -Hu "$limit" && [[ $(ulimit -Hu) == "$limit" ]] || {
   echo "claude-safe: could not set the process limit to $limit" >&2
   exit 1
 }
