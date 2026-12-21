@@ -49,7 +49,7 @@ RSpec.describe "script/safety" do
       orbstack
     end
 
-    define_method(:orbstack) do |cpu: 8, memory: 16_384, running: cpu, status: "Running"|
+    define_method(:orbstack) do |cpu: 8, memory: 16_384, running: "#{cpu} 16819314688", status: "Running"|
       config = "cpu: #{cpu}\\nmachine.docker.cpu: 0\\nmemory_mib: #{memory}\\n"
       tool("orb", "if [ \"$1\" = status ]; then echo #{status}; else printf '#{config}'; fi")
       tool("docker", "echo #{running}")
@@ -77,8 +77,10 @@ RSpec.describe "script/safety" do
       "an unset CPU" => [{cpu: 0}, "CPU is not capped"],
       "uncapped memory" => [{memory: 49_152}, "memory (MiB) is not capped"],
       "a cap it cannot read" => [{cpu: "?"}, "could not read OrbStack's CPU cap"],
-      "a saved cap that is not running yet" => [{running: 18}, "restart OrbStack"],
-      "a running engine that does not answer" => [{running: ""}, "unknown number of CPUs"]
+      "a saved cap that is not running yet" => [{running: "18 16819314688"}, "restart OrbStack"],
+      "a saved memory cap that is not running yet" => [{running: "8 51539607552"}, "restart OrbStack"],
+      "a cap too large to compare" => [{cpu: "9" * 30}, "could not read OrbStack's CPU cap"],
+      "a running engine that does not answer" => [{running: ""}, "did not say"]
     }.each do |name, (settings, message)|
       it "reports #{name}" do
         orbstack(**settings)
@@ -89,8 +91,15 @@ RSpec.describe "script/safety" do
       end
     end
 
+    it "says so when the check itself dies" do
+      tool("grep", "kill -TERM $PPID")
+      out, status = check("--quiet")
+      expect(out).to include("the check itself failed")
+      expect(status).not_to be_success
+    end
+
     it "judges a stopped OrbStack by its saved caps, without asking the engine" do
-      orbstack(running: 18, status: "Stopped")
+      orbstack(running: "18 1", status: "Stopped")
       expect(check.last.exitstatus).to eq(0)
     end
 

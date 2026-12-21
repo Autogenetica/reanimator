@@ -51,8 +51,17 @@ every checkout, but would also apply these rules to every other project; that
 is the owner's choice.
 
 A hook that crashes, cannot start or times out lets the call through unless
-its registration sets `"onFailure": "block"`. Once running, the guard blocks
-whatever it cannot judge; only that setting covers the rest.
+its registration sets `"onFailure": "block"`, as main's does.
+
+How the guard reads a command: it splits it as a shell would, follows
+substitutions, subshells, heredocs, common wrappers (`env`, `time`, `timeout`,
+`xargs`, `bundle exec`) and text given to a shell, and judges the command
+words. It blocks a command whose quotes, substitutions or heredocs do not
+close. It does not follow variables, aliases, the contents of scripts and
+files, a wrapper it does not know, or what a program prints into a shell
+(`curl … | sh`). For Docker and Apple container it works from lists of what is
+known to be harmless: any other subcommand, and any `run` option it does not
+know, is refused.
 
 ## Rules for agent work
 
