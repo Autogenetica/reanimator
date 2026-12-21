@@ -116,6 +116,12 @@ TRUFFLEHOG="ghcr.io/trufflesecurity/trufflehog:3.99.2"
 # flag loosens only the throwaway CI container, never the host.
 NAMESPACES=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined)
 
+# What any one container may use, so that nothing a tree under test does (a
+# fork bomb, a runaway spec) can take this machine down with it: Docker's
+# daemon is outside the process limit claude-safe puts on an agent. See
+# .architecture/review/SAFETY.md; script/review/linux sets the same.
+CAPS=(--pids-limit 2048 --memory 4g --memory-swap 4g --cpus 4)
+
 # Every container is named, so Ctrl-C can remove it: a killed docker client
 # leaves its container running, network and all.
 TREE=""
@@ -149,7 +155,7 @@ exposure() {
 container() {
   local name="reanimator-ci-$$-${#CONTAINERS[@]}"
   CONTAINERS+=("$name")
-  docker run --rm --name "$name" "$@" &
+  docker run --rm --name "$name" "${CAPS[@]}" "$@" &
   wait "$!"
 }
 

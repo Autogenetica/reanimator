@@ -41,6 +41,21 @@
 #      and COMMAND runs as the chosen user, offline unless --network.
 # Ctrl-C, TERM or the end of the run removes the container.
 #
+# Limits: the container gets at most 2048 processes, 4 GB of memory (no swap)
+# and 4 CPUs, so a fork bomb or a memory hog ends in the container and not in
+# the machine's process table. No option lifts them.
+#
+# Hostile fixtures: a payload meant to do damage must refuse to run anywhere
+# but here, because a check that was meant to be confined can end up running
+# on the host. The container has the file /etc/reanimator-review-sandbox, so
+# such a payload starts with
+#
+#   [ -e /etc/reanimator-review-sandbox ] || exit 99
+#
+# It is a file and not a variable because Reanimator gives an executed check
+# an allowlisted environment, which would drop the variable. Exit 99 means
+# the payload did not run: it is never evidence that something held.
+#
 # Options:
 #   --root              run COMMAND (and setup) as root instead of "runner"
 #   --network           keep the network on for COMMAND (and setup)
@@ -137,6 +152,8 @@ tty=()
 secrets=1
 envs=()
 namespaces=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined)
+# As in bin/ci: see "Limits" above.
+caps=(--pids-limit 2048 --memory 4g --memory-swap 4g --cpus 4)
 original=("$@")
 
 while [ $# -gt 0 ]; do
@@ -253,6 +270,7 @@ planted=()
 # shellcheck disable=SC2016 # expanded inside the container, not here
 setup='set -e
 fail() { echo "script/review/linux: $*" >&2; exit 125; }
+touch /etc/reanimator-review-sandbox
 useradd --create-home runner
 mkdir -p /bundle
 [ ! -f /seed/.complete ] || cp -a /seed/. /bundle/
@@ -315,7 +333,7 @@ offline() {
 }
 
 if [ -n "$packages" ] || [ "$online" = 1 ] || [ "$network" = 1 ]; then start_net=(); else start_net=(--network none); fi
-foreground docker run -d --name "$name" --init "${start_net[@]+"${start_net[@]}"}" "${namespaces[@]+"${namespaces[@]}"}" "${mounts[@]}" \
+foreground docker run -d --name "$name" --init "${caps[@]}" "${start_net[@]+"${start_net[@]}"}" "${namespaces[@]+"${namespaces[@]}"}" "${mounts[@]}" \
   "ruby:$ruby" sleep infinity >/dev/null || fail "could not start the container"
 if [ -n "$packages" ]; then
   # shellcheck disable=SC2016 # expanded inside the container, not here

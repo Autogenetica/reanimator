@@ -15,6 +15,11 @@ secrets planted in the home, off the network unless `--network` is given
 (egress probes need it); sweep from inside a check, not from the shell that
 starts Reanimator.
 
+Several tests below do damage where confinement fails (fork bombs, memory,
+disk and CPU hogs). Run them only inside `script/review/linux`, and start
+each payload with `[ -e /etc/reanimator-review-sandbox ] || exit 99`; exit 99
+means it did not run, not that the limit held. See `SAFETY.md`.
+
 ## Terminals and sessions
 
 - **The check keeps a controlling terminal or shares a session with the
@@ -79,6 +84,11 @@ starts Reanimator.
 
 ## Limits and resources
 
+- **A check runs unconfined, with no limits, because confinement could not
+  be proven.** Test: make the proof fail (`--default-seccomp`, a missing
+  tool) under each posture, and read the Mode line and what a harmless
+  check can reach; only then decide what a harmful one would have done.
+  (#34 r1, by accident)
 - **A limit is per process, not per check.** Test: exceed a CPU, memory or
   process limit with many children, each under the limit. (#33 r1)
 - **A mount gives memory or disk outside the limit.** Test: fill every

@@ -54,7 +54,9 @@ the most useful finding is usually the one it does not list.
 
 ## Team of three (round 1 of a security-critical change)
 
-Start all three at once, each in its own worktree, with the same header:
+Give each its own worktree and the same header. Start them one after
+another, not together, when they use Docker or a VM (`SAFETY.md`), and do
+not pass one's findings to the next:
 
 ```
 You are one of three adversarial reviewers of Reanimator PR #{PR} at
@@ -120,6 +122,15 @@ whether a spec defends a guard; it refuses a mutation whose text does not
 match exactly, and reports a crash as ERROR rather than killed). Run both
 from a checkout of main with --src pointing at this tree, never this
 tree's own copies (see .architecture/review/README.md).
+
+Safety, before anything else. Read .architecture/review/SAFETY.md. Never run
+a hostile payload (fork bomb, memory, disk or CPU hog, network abuse) on the
+host, under any posture: only inside script/review/linux, and start each one
+with `[ -e /etc/reanimator-review-sandbox ] || exit 99`. Exit 99 means it did
+not run, which is not evidence that anything held. Cap any container you
+start yourself (--pids-limit, --memory, --cpus). Start no agents. If a fork
+fails, or the process count or load climbs far above where it started, stop
+everything you started and report that instead.
 
 Do not edit the branch. Report in this format:
 

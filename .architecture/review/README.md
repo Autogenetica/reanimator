@@ -34,9 +34,11 @@ Then look beyond the catalogue. A catalogue records what earlier rounds
 found; a reviewer who stops at it only finds old bugs.
 
 **Security-critical pull requests** (confinement, egress, the safety floor,
-the `submit` rung): round 1 is a team of three reviewers working in parallel,
-one lens each: the channel sweep; inputs as attacker, including the
-contract; and process lifetime, limits and the truthfulness of the docs.
+the `submit` rung): round 1 is a team of three reviewers, one lens each: the
+channel sweep; inputs as attacker, including the contract; and process
+lifetime, limits and the truthfulness of the docs. None sees another's
+findings. They run one after another whenever they use Docker or a VM, which
+for these pull requests is nearly always (see "Keep the machine up").
 Later rounds go back to one structured reviewer each, until one returns
 MERGE.
 
@@ -84,6 +86,27 @@ Hosted CI is not the same in two ways: its runner has the network
 throughout, but no maintainer's services behind it; and it resolves gems
 fresh on every run (Gemfile.lock is not committed), where `bin/ci` uses
 the day's seed, so a gem released since then reaches hosted CI first.
+
+## Keep the machine up
+
+A reviewer of PR #34 took the owner's Mac down with a fork bomb it had
+written to test confinement; [`SAFETY.md`](SAFETY.md) has the story, the
+enforced limits and the rules. For a review they come to this:
+
+- At most one agent using Docker or a VM at a time, and two agents in all.
+- `bin/ci` and `script/review/linux` cap every container they start
+  (processes, memory, CPUs). A container started any other way needs the
+  same caps.
+- A payload meant to do damage starts with
+  `[ -e /etc/reanimator-review-sandbox ] || exit 99`. Only
+  `script/review/linux` creates that file, so a check that was meant to be
+  confined but ends up running on the host does nothing. In another capped
+  container, create the file yourself; never on a machine, the lab account's
+  included, since every account on it would then pass.
+- Exit 99 means the payload did not run. It proves nothing, so never report
+  it as "held".
+- A fork that fails, or a process count or load far above normal, ends the
+  review at once.
 
 ## Why this shape
 
