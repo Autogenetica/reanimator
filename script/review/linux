@@ -79,7 +79,9 @@
 # Pinning: when REANIMATOR_REVIEW_SEED_KEY is set (mutate sets it once per
 # session, to MAINCOMMIT-DAY), origin/main is not fetched again and the
 # seed is reanimator-ci-seed-VERSION-KEY, so a long session cannot cross a
-# UTC midnight or a move of origin/main onto a seed that does not exist.
+# UTC midnight or a move of origin/main onto a seed that does not exist. The
+# script says so whenever it happens, and warns when the key names another
+# commit than origin/main, in case the variable is a leftover in your shell.
 #
 # Planted secrets, so a probe can tell whether the check reached them. Each
 # is fake and carries the word SECRET or a marker that cannot be a real
@@ -92,11 +94,12 @@
 # Gems: the container installs into its own /bundle, which dies with it,
 # copied first from the seed volume reanimator-ci-seed-VERSION-COMMIT-DAY
 # that bin/ci builds from `git archive origin/main` once per main commit
-# and UTC day (run bin/ci once if today's is missing). COMMIT, and the copy of this script that is trusted, come from
-# origin/main of the checkout this script was started from (or that mutate
-# names in REANIMATOR_REVIEW_ROOT), never from --src, whose origin the tree
-# under review chooses. Nothing a run does can write the seed: it is
-# mounted read-only, and copied only if bin/ci marked it complete.
+# and UTC day (run bin/ci once if today's is missing). COMMIT, and the copy
+# of this script that is trusted, come from origin/main of the checkout this
+# script was started from (or that mutate names in REANIMATOR_REVIEW_ROOT),
+# never from --src, whose origin the tree under review chooses. Nothing a run
+# does can write the seed: it is mounted read-only, and copied only if bin/ci
+# marked it complete.
 #
 # Each flag loosens only the throwaway container, never the host. This is
 # review tooling and is not shipped in the gem.
@@ -222,6 +225,11 @@ mounts=(-v "$src:/src:ro")
 [ -z "$fixtures" ] || mounts+=(-v "$fixtures:/fx:ro")
 main="$(git -C "$checkout" rev-parse --short=12 origin/main 2>/dev/null || true)"
 key="${REANIMATOR_REVIEW_SEED_KEY:-$main-$(date -u +%Y%m%d)}"
+if [ -n "${REANIMATOR_REVIEW_SEED_KEY:-}" ]; then
+  echo "script/review/linux: REANIMATOR_REVIEW_SEED_KEY pins the gem seed to $key; origin/main was not fetched, and is $main as last fetched." >&2
+  [ "${key%-*}" = "$main" ] ||
+    echo "script/review/linux: warning: that seed is not origin/main's. Unless mutate set the variable and origin/main has moved since, unset it." >&2
+fi
 seed="reanimator-ci-seed-$ruby-$key"
 # Only a seed bin/ci built and labelled: naming a volume that does
 # not exist would create an empty one. Setup copies it only if complete.

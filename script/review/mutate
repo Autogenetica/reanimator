@@ -55,18 +55,19 @@
 #   ERROR          the command failed some other way (it crashed, or Docker,
 #                  apt or bundle failed), which says nothing about the guard;
 #                  pass --any-failure-kills for a command that is not RSpec.
-#                  Under --linux, exit 125 means the harness itself failed to
-#                  set up, and is ERROR whatever the flags say
-#
-# Under --linux the gem seed is pinned for the whole session: origin/main's
-# commit and the UTC day are read once, when mutate starts, and every run
-# uses that seed (REANIMATOR_REVIEW_SEED_KEY), so a session cannot cross a
-# midnight or a move of origin/main and start failing setup halfway.
+#                  Under --linux, exit 125 is ERROR whatever the flags say:
+#                  the harness could not set up, or the command itself exited
+#                  125, and the two cannot be told apart
 #   DID NOT APPLY  `from` does not occur exactly once in the file, or the
 #                  file is missing, a symbolic link, or outside the copy; a
 #                  silent non-applying mutant reads as killed or survived
 #                  for the wrong reason, and has cost a review session real
 #                  time
+#
+# Under --linux the gem seed is pinned for the whole session: origin/main's
+# commit and the UTC day are read once, when mutate starts, and every run
+# uses that seed (REANIMATOR_REVIEW_SEED_KEY), so a session cannot cross a
+# midnight or a move of origin/main and start failing setup halfway.
 #
 # The command first runs on the unmutated copy; if that does not pass,
 # nothing is reported, since a failing suite would kill every mutant.
@@ -310,6 +311,7 @@ module Review
   # command against each.
   class Mutate
     LABELS = {killed: "killed", survived: "SURVIVED", timeout: "TIMEOUT", error: "ERROR", not_applied: "DID NOT APPLY"}.freeze
+    HARNESS_FAILURE = "exits 125 (script/review/linux could not set up, or the command itself exited 125)"
 
     def initialize(options)
       @options = options
@@ -361,7 +363,7 @@ module Review
       run = with_copy { |copy| runner.call(copy) }
       return true if run.status.success? && !run.timed_out
       why = if run.timed_out then "times out"
-      elsif harness_failed?(run) then "could not be set up by script/review/linux (exit 125)"
+      elsif harness_failed?(run) then "#{HARNESS_FAILURE},"
       else "fails"
       end
       warn "mutate: the command #{why} on the unmutated tree, so no mutant can be judged:"
@@ -398,7 +400,7 @@ module Review
       detail = [summary(run), (run.escaped ? "(a process that left its group still holds the output and may still be running)" : nil)].reject { |s| s.to_s.empty? }.join(" ")
       return [:timeout, "after #{@options[:timeout]}s #{detail}".rstrip] if run.timed_out
       return [:survived, detail] if run.status.success?
-      return [:error, "script/review/linux could not set up (exit 125): #{last_line(run)}"] if harness_failed?(run)
+      return [:error, "#{HARNESS_FAILURE}: #{last_line(run)}"] if harness_failed?(run)
       return [:killed, detail] if @options[:any_failure_kills] || specs_failed?(run.output)
       [:error, "exit #{run.status.exitstatus || run.status.termsig && "signal #{run.status.termsig}"}, no failing example: #{last_line(run)}"]
     end
