@@ -91,6 +91,25 @@ RSpec.describe "script/safety" do
       end
     end
 
+    it "says so when it cannot even find its repository" do
+      tool("git", "exit 1")
+      out, status = check("--quiet")
+      expect(out).to include("the check itself failed")
+      expect(status.exitstatus).to eq(1)
+    end
+
+    it "does not take an unreadable machine size for a cap" do
+      tool("sysctl", "echo unknown")
+      out, status = check("--quiet")
+      expect(out).to include("could not read OrbStack's CPU cap", "could not read OrbStack's memory (MiB) cap")
+      expect(status.exitstatus).to eq(1)
+    end
+
+    it "asks the engine unless OrbStack says it is stopped" do
+      orbstack(running: "18 51539607552", status: "'OrbStack is running'")
+      expect(check.first).to include("restart OrbStack")
+    end
+
     it "says so when the check itself dies" do
       tool("grep", "kill -TERM $PPID")
       out, status = check("--quiet")

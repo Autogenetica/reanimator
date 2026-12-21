@@ -29,6 +29,8 @@ RSpec.describe ReanimatorSafetyGuard do
       "ls && rake", "ls || rake", "ls; rake", "ls & rake", "ls\nrake", "yes | rake", "yes |& rake", "(rake)", "f() { rake; }",
       "echo $(rake)", 'echo "$(rake)"', "echo `rake`", 'echo "`rake`"', "diff <(rake) x", "bash -c 'cd x && rake'",
       'out="$(cd "$dir" && bundle exec rake)"', 'x="$(echo "$(echo "a b" && rake)")"', "x=$(case a in a) rake;; esac)",
+      "bash -euo pipefail bin/ci", "bash -eo pipefail <<'EOF'\nrake\nEOF", "source bin/ci", ". bin/ci", "rtk test bundle exec rspec", "rtk test bin/ci",
+      "rtk err rspec", "rtk summary rspec", "rtk run rspec", "rtk run 'bundle exec rspec'", "rtk -v test rspec", "printf 'cd x\\nrake\\n' | bash", "~/x/bin/docker ps", "ruby -e 'start([\"baseline\", \"--execute\"])'",
       "/usr/bin/time -l bundle exec rake", "gtimeout 60 bundle exec rspec",
       "if true; then rake; elif rake; then x; else rake; fi", "for x in a; do rake; done", "! rake", "bash <<EOF\nrake\nEOF"
     ].each do |command|
@@ -57,6 +59,10 @@ RSpec.describe ReanimatorSafetyGuard do
       "function f { sudo ls; }", "f() { sudo ls; }", "X=1 sudo ls", "trap 'sudo ls' EXIT", "eval 'sudo ls'", "eval sudo ls",
       "bash -c 'sudo ls'", "bash -lc 'sudo ls'", "bash -e -c 'sudo ls'", "zsh -c 'sudo ls'", "dash -c 'sudo ls'", "ksh -c 'sudo ls'", "env watch 'sudo ls'", "sh <<< 'sudo ls'",
       "echo 'sudo ls' | bash", "printf 'sudo ls' | sh -s", "cat <<'EOF' | bash\nsudo ls\nEOF", "bash <<-EOF\n\tsudo ls\n\tEOF",
+      "bash -euo pipefail <<'EOF'\nsudo ls\nEOF", "bash -euo pipefail -c 'sudo ls'", "bash -c -o pipefail 'sudo ls'", "bash -s -- arg <<EOF\nsudo ls\nEOF",
+      "bash /dev/stdin <<EOF\nsudo ls\nEOF", "bash - <<EOF\nsudo ls\nEOF", "bash --rcfile x <<EOF\nsudo ls\nEOF", "bash --init-file x <<EOF\nsudo ls\nEOF",
+      "zsh -o errexit <<EOF\nsudo ls\nEOF", "bash +O extglob <<EOF\nsudo ls\nEOF", "rtk test sudo ls", "rtk proxy sudo ls",
+      "hyperfine 'sudo ls'", "parallel 'sudo ls' ::: a", "git rebase -x 'sudo ls' main", "git rebase --exec 'sudo ls' main", "git bisect run sudo ls",
       "cat <<EOF\n$(sudo ls)\nEOF", "cat <<EOF\n`sudo ls`\nEOF", "/usr/bin/sudo ls"
     ].each do |command|
       it("sees sudo in #{command.inspect}") { expect(refusal(command)).to include("root lifts every limit") }
@@ -93,19 +99,19 @@ RSpec.describe ReanimatorSafetyGuard do
     [
       ["root", ["sudo true", "su - root", "doas ls"]],
       ["outside Claude's process tree", ["launchctl submit -l x -- sh", "/bin/launchctl list", "sh -c 'launchctl list'",
-        "crontab -l", "at now", "echo x | batch", "osascript -e x", "open -a Terminal x.command",
+        "crontab -l", "at now", "echo x | batch", "osascript -e x", "open -a Terminal x", "open -a iTerm x", "open x.command",
         "env open -a Terminal x"]],
       ["detaching", ["nohup sleep 1 &", "setsid sleep 1", "sleep 1 & disown", "daemonize x", "screen -dm x", "tmux new -d x"]],
       ["resource limits", ["ulimit -Hu unlimited", "ulimit -u 9000", "ulimit -u9000", "ulimit 100"]],
       ["unconfined", ["reanimator baseline x --execute --allow-unconfined", "bundle exec exe/reanimator baseline --allow-unconfined",
         "reanimator baseline $(pwd) --execute --allow-unconfined"]],
-      ["owner's to change", ["orb config set cpu 12", "orbctl config set cpu 12"]],
+      ["owner's to change", ["orb config set cpu 12", "orbctl config set cpu 12", "orb config reset"]],
       ["safety settings", ["echo x > ~/.claude/settings.json", "echo x >> .claude/settings.local.json", "echo x &> .claude/settings.json",
         "echo x>.claude/settings.json", "cat x | tee ~/.claude/settings.json",
         "cp evil ~/.local/share/reanimator-safety/guard", "cp x ~/.local/bin/claude-safe", "sed -i '' s/a/b/ .claude/settings.json",
         "cd ~/.claude && cp x settings.json", "cd ~/.claude; cd hooks; rm x", "rm -rf ~/.claude/hooks", "mv ~/.claude /tmp/x", "rm -rf .claude/*",
         "cd ~/.local/share/reanimator-safety && cp x guard", "git checkout HEAD~5 -- .claude/settings.json",
-        "echo ~/.claude/settings.json | xargs rm", "git diff --output=.claude/settings.json", "find ~/.claude -delete",
+        "echo ~/.claude/settings.json | xargs rm", "git diff --output=.claude/settings.json", "find ~/.claude -delete", "(cd ~/.claude && rm x)", "cd ~/.claude && (rm x)",
         "find .claude -name 'x' -exec rm {} +"]]
     ].each do |reason, commands|
       commands.each do |command|
@@ -118,7 +124,8 @@ RSpec.describe ReanimatorSafetyGuard do
     [
       "docker run --rm #{caps} ruby:3.4 true", "docker container run #{caps} x", "docker create #{caps} x",
       "docker --context orbstack run #{caps} x", "docker -c orbstack run #{caps} x", "docker run --pids-limit=256 -m 512m --cpus=0.5 x",
-      "docker run -m512m --pids-limit 9 --cpus 1 x", "docker run -it --rm --name x -v $(pwd):/w -w /w -e A=1 #{caps} img",
+      "docker run -m512m --pids-limit 9 --cpus 1 x", "docker run --pids-limit 9 --memory 1.5g --cpus 1 x", "docker run --pids-limit 9 --memory 2GB --cpus 1 x",
+      "docker run --help", "docker restart x", "docker compose exec app ls", "hyperfine 'docker run #{caps} img'", "docker run -it --rm --name x -v $(pwd):/w -w /w -e A=1 #{caps} img",
       "docker run -v $(pwd):/w #{caps} img", "docker run #{caps} img stress --memory 0 --privileged", "docker run #{caps} --new=1 img",
       "docker run --rm \\\n  --pids-limit 256 \\\n  --memory 2g \\\n  --cpus 2 x",
       "container run --memory 1g --cpus 2 alpine true", "container run \\\n --memory 1g \\\n -c 2 alpine true",
@@ -160,7 +167,14 @@ RSpec.describe ReanimatorSafetyGuard do
       ["--memory", "/usr/local/bin/container run --cpus 1 alpine"],
       ["--pids-limit", 'out="$(cd "$dir" && docker run --rm img)"'],
       ["--pids-limit", 'id="$(docker inspect "$x" || docker run -d img)"'],
-      ["--pids-limit", "unknown-tool docker run img"],
+      ["--pids-limit", "unknown-tool docker run img"], ["--pids-limit", "unknown-tool docker container run img"],
+      ["--pids-limit", "unknown-tool 'docker run --rm img'"], ["--pids-limit", "rtk run 'docker run --rm img'"],
+      ["--pids-limit", "hyperfine 'docker run --rm img'"], ["--pids-limit", "ruby -e 'system(\"docker run --rm img\")'"],
+      ["--pids-limit", "rtk test docker run --rm img"], ["--pids-limit", "env -C test docker run img"], ["--pids-limit", "xargs -a file docker run img"],
+      ["--pids-limit", "~/.orbstack/bin/docker run --rm img"], ["--pids-limit", "$HOME/.orbstack/bin/docker run --rm img"],
+      ["privileged", '"$HOME/.orbstack/bin/docker" run --privileged img'], ["--pids-limit", "$(brew --prefix)/bin/docker run --rm img"],
+      ["--pids-limit", "../bin/docker run img"], ["--pids-limit", "time ~/.orbstack/bin/docker run img"], ["--pids-limit", "time $HOME/bin/docker run img"],
+      ["--pids-limit", "bash -euo pipefail <<'EOF'\ndocker run --rm ruby:3.4 true\nEOF"],
       ["--pids-limit", "unknown-tool /usr/local/bin/docker run img"],
       ["privileged", "docker run #{caps} <&3 --privileged x"],
       ["--pids-limit", "unknown-tool docker create img"], ["not known", "unknown-tool docker build ."],
@@ -196,7 +210,10 @@ RSpec.describe ReanimatorSafetyGuard do
       "cmp a ~/.local/share/reanimator-safety/guard", "sed -n 1,5p .claude/settings.json", "[ -f .claude/settings.json ]",
       "find .claude -type f", "find ~/.claude -name '*.json'", "cd .claude && ls", "cd ~/.claude && ls; cd /tmp && touch x",
       "git worktree remove .claude/worktrees/x", "ls ~/.claude", "ls lib/container spec/container", "cp lib/container run",
-      "open https://example.com"
+      "open https://example.com", "find . -not -path './.claude/*' -name '*.md' -exec sed -i '' s/a/b/ {} +", "find . ! -path './.claude/*' -exec rm {} +",
+      "rsync -a --exclude .claude ./ /tmp/x/", "tar --exclude=.claude -czf /tmp/x.tgz .", "tree -L 2 .claude", "du -sh ~/.claude", "mkdir -p .claude",
+      "(cd ~/.claude && ls); touch x", "cd ~/.claude && ls; cd - && touch x", "for x in docker container image system; do echo $x; done",
+      "echo ${name%%(*}", "orb config show", "orb status", "bash -euo pipefail script/x.sh sudo ls", "rtk test ls"
     ].each do |command|
       it "lets #{command.inspect} through in any session" do
         expect(refusal(command, hard_limit: Process::RLIM_INFINITY)).to be_nil
@@ -232,9 +249,9 @@ RSpec.describe ReanimatorSafetyGuard do
       end
     end
 
-    ["", "not json", "null", "[1]", "{}", '{"tool_input":{}}', '{"tool_input":"x"}', '{"tool_input":["x"]}',
+    ["", {tool_input: {command: "(" * 100_000}}.to_json, "not json", "null", "[1]", "{}", '{"tool_input":{}}', '{"tool_input":"x"}', '{"tool_input":["x"]}',
       '{"tool_input":5}', '{"tool_input":{"command":5}}', "\xFF\xFE"].each do |input|
-      it "blocks input it cannot judge: #{input.inspect}" do
+      it "blocks input it cannot judge: #{input.inspect[0, 60]}" do
         expect(run_guard(input).first).to eq(2)
       end
     end

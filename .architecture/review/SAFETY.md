@@ -51,17 +51,21 @@ every checkout, but would also apply these rules to every other project; that
 is the owner's choice.
 
 A hook that crashes, cannot start or times out lets the call through unless
-its registration sets `"onFailure": "block"`, as main's does.
+its registration sets `"onFailure": "block"`, as main's does (Claude Code 2.1.295
+or later).
 
 How the guard reads a command: it splits it as a shell would, follows
 substitutions, subshells, heredocs, common wrappers (`env`, `time`, `timeout`,
-`xargs`, `bundle exec`) and text given to a shell, and judges the command
+`xargs`, `bundle exec`, `rtk`) and text given to a shell, and judges the command
 words. It blocks a command whose quotes, substitutions or heredocs do not
 close. It does not follow variables, aliases, the contents of scripts and
-files, a wrapper it does not know, or what a program prints into a shell
-(`curl … | sh`). For Docker and Apple container it works from lists of what is
+files, a wrapper it does not know, or text a program or substitution produces
+for a shell (`curl … | sh`, `bash -c "$(cat x)"`). A program passed inline to
+an interpreter (`ruby -e`, `python3 -c`) is checked only for `docker run` and
+`--execute` written out in it, and one on stdin not at all. For Docker and Apple container it works from lists of what is
 known to be harmless: any other subcommand, and any `run` option it does not
-know, is refused.
+know, is refused. It checks that caps are given, not that they are sensible,
+and does not judge mounts, capabilities or namespaces.
 
 ## Rules for agent work
 

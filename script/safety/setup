@@ -29,6 +29,14 @@ for arg in "$@"; do
   esac
 done
 
+# --quiet hides everything but problems, so a check that dies must say so.
+report_death() {
+  [ "${finished:-0}" = 1 ] && return
+  echo "reanimator safety: the check itself failed, so this session may be unprotected"
+  exit 1
+}
+if [ "$mode" = check ]; then trap report_death EXIT; fi
+
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 
 say() { [ "$quiet" = 1 ] || printf '%s\n' "$*"; }
@@ -74,8 +82,7 @@ if [ "$mode" = install ]; then
 fi
 
 # --- check -------------------------------------------------------------------
-# --quiet hides everything but problems, so a check that dies must say so.
-trap '[ "${finished:-0}" = 1 ] || echo "reanimator safety: the check itself failed, so this session may be unprotected"' EXIT
+trap report_death EXIT
 # risky=1 means the guard itself refuses risky commands until this is fixed.
 risky=0
 hard=$(ulimit -Hu)
@@ -120,20 +127,23 @@ check_cap() {
     say "ok         OrbStack $what capped at $value of $host"
   fi
 }
+# A hung OrbStack must not hold up the session.
+within_5s() { perl -e 'alarm 5; exec @ARGV' "$@" 2>/dev/null || true; }
 if command -v orb >/dev/null 2>&1; then
-  config=$(orb config show 2>/dev/null || true)
+  config=$(within_5s orb config show)
   cpu=$(awk '$1 == "cpu:" { print $2 }' <<<"$config" || true)
   memory=$(awk '$1 == "memory_mib:" { print $2 }' <<<"$config" || true)
   host_bytes=$(sysctl -n hw.memsize 2>/dev/null || true)
   check_cap CPU "$cpu" "$(sysctl -n hw.ncpu 2>/dev/null || true)"
-  check_cap "memory (MiB)" "$memory" "$((${host_bytes:-0} / 1048576))"
+  [[ "$host_bytes" =~ ^[1-9][0-9]{6,16}$ ]] || host_bytes=0
+  check_cap "memory (MiB)" "$memory" "$((host_bytes / 1048576))"
   # A saved setting applies only after a restart, so ask a running engine too.
-  if [ "$(orb status 2>/dev/null || true)" = Running ]; then
-    # The engine reports slightly less memory than its cap, never more. perl's
-    # alarm stops a hung engine from holding up the session.
-    running=$(perl -e 'alarm 5; exec @ARGV' docker --context orbstack info --format '{{.NCPU}} {{.MemTotal}}' 2>/dev/null || true)
+  status=$(within_5s orb status)
+  if [ "$status" != Stopped ]; then
+    # The engine reports slightly less memory than its cap, never more.
+    running=$(within_5s docker --context orbstack info --format '{{.NCPU}} {{.MemTotal}}')
     if ! [[ "$running" =~ ^([0-9]{1,9})\ ([0-9]{1,17})$ ]]; then
-      problem "OrbStack is running but did not say what it was given, so its caps are unconfirmed"
+      problem "OrbStack (${status:-status unknown}) did not say what it was given, so its caps are unconfirmed"
     elif [ "${BASH_REMATCH[1]}" != "$cpu" ] || [ "$((BASH_REMATCH[2] / 1048576))" -gt "${memory:-0}" ]; then
       problem "the running OrbStack has ${BASH_REMATCH[1]} CPUs and $((BASH_REMATCH[2] / 1048576)) MiB, not the saved caps: restart OrbStack"
     fi

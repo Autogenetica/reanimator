@@ -43,8 +43,9 @@ module ReanimatorSafetyGuard
   class Unreadable < StandardError; end
 
   # One simple command: its words, the files it redirects output into, the
-  # text it is given on stdin, and the pipeline it belongs to.
-  Simple = Struct.new(:words, :writes, :stdin, :pipeline)
+  # text it is given on stdin, the pipeline it belongs to, and the subshells it
+  # is inside, outermost first.
+  Simple = Struct.new(:words, :writes, :stdin, :pipeline, :scope)
 
   # Splits shell text into the simple commands it would run, including those
   # in substitutions, subshells and functions.
@@ -61,6 +62,7 @@ module ReanimatorSafetyGuard
     def initialize(text)
       @scanner = StringScanner.new(text)
       @found = []
+      @scope = []
     end
 
     def read
@@ -81,7 +83,8 @@ module ReanimatorSafetyGuard
 
     # Reads commands up to the closing character, or to the end of the text.
     def list(closer)
-      outer = [@command, @word, @target, @pipeline, @heredocs, @cases]
+      outer = [@command, @word, @target, @pipeline, @heredocs, @cases, @scope]
+      @scope += [Object.new]
       @pipeline = []
       @heredocs = []
       @cases = 0
@@ -93,7 +96,7 @@ module ReanimatorSafetyGuard
       end
       end_pipeline
       raise Unreadable, "a heredoc does not end" if @heredocs.any?
-      @command, @word, @target, @pipeline, @heredocs, @cases = outer
+      @command, @word, @target, @pipeline, @heredocs, @cases, @scope = outer
     end
 
     # A `)` that ends a `case` pattern does not close a substitution.
@@ -149,6 +152,7 @@ module ReanimatorSafetyGuard
 
     def word_part
       if substitution? then nil
+      elsif @scanner.scan(/\$\{[^}"'`$\\]*\}/) then append(@scanner[0])
       elsif @scanner.scan(/\$'((?:[^'\\]|\\.)*)'/m) then append(@scanner[1])
       elsif @scanner.scan(/'([^']*)'/) then append(@scanner[1])
       elsif @scanner.skip(/"/) then double_quoted
@@ -206,7 +210,7 @@ module ReanimatorSafetyGuard
     end
 
     def start_command
-      @command = Simple.new([], [], [], @pipeline)
+      @command = Simple.new([], [], [], @pipeline, @scope)
       @word = @target = nil
     end
 
@@ -249,8 +253,13 @@ module ReanimatorSafetyGuard
   # The words of one command, seen through wrappers such as `env` and
   # `bundle exec`.
   class Command
-    WRAPPERS = %w[env command exec time gtime nice gnice timeout gtimeout xargs watch bundle rtk mise rbenv ruby
+    WRAPPERS = %w[env command exec time gtime nice gnice timeout gtimeout xargs bundle rtk mise rbenv ruby
       caffeinate stdbuf gstdbuf arch taskpolicy].freeze
+    # rtk's own subcommands that run the command after them.
+    RTK_RUNNERS = %w[test run proxy err summary].freeze
+    # Commands whose arguments are command lines.
+    RUNNERS = %w[watch hyperfine parallel].freeze
+    SHELL_VALUE_OPTIONS = %w[--rcfile --init-file].freeze
     FIND_ACTIONS = %w[-exec -execdir -ok -okdir].freeze
 
     ROOT = %w[sudo su doas].freeze
@@ -259,13 +268,13 @@ module ReanimatorSafetyGuard
     RUNTIMES = %w[docker docker-compose container].freeze
     CODE = %w[rspec rake reanimator].freeze
     CODE_PATH = %r{(?:\A|/)bin/ci\z|\A\./ci\z|script/review/}
-    JUDGED = [*ROOT, *OUTSIDE, *DETACHING, *RUNTIMES, *CODE, *SHELLS, "ulimit", "orb", "orbctl", "eval", "cd", "find"].freeze
+    JUDGED = [*ROOT, *OUTSIDE, *DETACHING, *RUNTIMES, *CODE, *SHELLS, *RUNNERS, "ulimit", "orb", "orbctl", "eval", "source", ".", "cd", "find"].freeze
     # What makes a runtime's name, among another command's arguments, look
     # like the runtime being run.
     RUNTIME_WORK = %w[run create build buildx compose update image system].freeze
 
-    READERS = %w[cat head tail less bat ls stat file wc diff cmp shasum ag rg grep jq echo printf shellcheck gh
-      which type whence man test].push("[", "[[").freeze
+    READERS = %w[cat head tail less bat nl ls tree du stat file wc diff cmp shasum sort uniq cut column
+      ag rg grep jq echo printf shellcheck gh mkdir which type whence man test for case].push("[", "[[").freeze
     GIT_READERS = %w[log diff show status blame grep ls-files ls-tree rev-parse add commit push fetch].freeze
 
     attr_reader :words
@@ -285,10 +294,7 @@ module ReanimatorSafetyGuard
     end
 
     def name
-      # The tool itself, not a relative path that happens to end in its name.
-      path = words.first
-      base = File.basename(path)
-      (RUNTIMES.include?(base) && path != base && !path.start_with?("/")) ? path : base
+      File.basename(words.first)
     end
 
     def args
@@ -316,12 +322,13 @@ module ReanimatorSafetyGuard
     # Text a shell will be given to run: `bash -c x`, `sh bin/ci`, `eval x`.
     def script
       case name
-      when *SHELLS
-        flag = args.index { |arg| arg.match?(/\A-\w*c\w*\z/) }
-        rest = args.drop(flag ? flag + 1 : 0).drop_while { |arg| arg.start_with?("-") }
-        flag ? rest.first : rest.first && quoted(rest.first)
+      when *SHELLS then shell_script
+      when "source", "." then args.first && quoted(args.first)
       when "eval" then args.join(" ")
       when "watch" then args.drop_while { |arg| arg.match?(/\A(?:-|\d)/) }.join(" ")
+      when *RUNNERS then args.reject { |arg| arg.start_with?("-", ":") }.join("\n")
+      when "git" then git_exec
+      when "rtk" then rtk_command&.join(" ")
       when "trap" then args.first
       end
     end
@@ -340,6 +347,41 @@ module ReanimatorSafetyGuard
 
     private
 
+    # What `rtk test` and the like run: words, or one quoted command line.
+    def rtk_command
+      return unless name == "rtk"
+
+      runner, *rest = after_options([])
+      rest if RTK_RUNNERS.include?(runner)
+    end
+
+    # A shell's -c text, or its script file, or nil when it reads stdin.
+    # Options may take a value, as in `bash -euo pipefail`.
+    def shell_script
+      rest = args
+      letters = +""
+      while rest.first.to_s.match?(/\A[-+]./)
+        option, *rest = rest
+        break if option == "--"
+        next rest = rest.drop(SHELL_VALUE_OPTIONS.include?(option) ? 1 : 0) if option.start_with?("--")
+
+        letters << option[1..] if option.start_with?("-")
+        rest = rest.drop(option[1..].count("oO"))
+      end
+      return rest.first.to_s if letters.include?("c")
+      return if letters.include?("s") || rest.empty? || ["-", "/dev/stdin"].include?(rest.first)
+
+      quoted(rest.first)
+    end
+
+    # `git rebase -x` and `git bisect run` run a command for each commit.
+    def git_exec
+      index = args.index { |arg| %w[-x --exec].include?(arg) }
+      return args[index + 1] if index && args.include?("rebase")
+
+      args.drop(2).join(" ") if args.first(2) == %w[bisect run]
+    end
+
     def quoted(word)
       "'#{word.gsub("'") { "'\\''" }}'"
     end
@@ -353,27 +395,41 @@ module ReanimatorSafetyGuard
     # The first word a wrapper might run that a rule knows; what follows it
     # is that command's own arguments.
     def behind_wrapper
-      args.each_with_index do |word, index|
-        next unless known?(word)
-
-        return Command.all(args.drop(index))
-      end
-      []
+      rest = rtk_command || args
+      index = rest.index { |word| known?(word) }
+      found = index ? Command.all(rest.drop(index)) : []
+      # The known word may only be an option's value (`env -C test docker run`).
+      (found.empty? || found.first.reads_only?) ? found + mentioned_runtime : found
     end
 
     def known?(word)
-      command = Command.new([word]).name
-      [*JUDGED, *READERS, *WRAPPERS, "git", "sed"].include?(command) || word.match?(CODE_PATH)
+      base = File.basename(word)
+      return runtime?(word) if RUNTIMES.include?(base)
+
+      [*JUDGED, *READERS, *WRAPPERS, "git", "sed"].include?(base) || word.match?(CODE_PATH)
+    end
+
+    # An argument that names the tool, not a relative path such as lib/container.
+    def runtime?(word)
+      base = File.basename(word)
+      RUNTIMES.include?(base) && (word == base || word.start_with?("/", "~", "$"))
     end
 
     # Nothing but the daemon's own caps stands behind these rules, so an
     # unknown command that seems to run a container is judged as if it did.
     def mentioned_runtime
-      index = args.index { |arg| RUNTIMES.include?(Command.new([arg]).name) }
-      return [] if index.nil? || RUNTIMES.include?(name)
+      return [] if RUNTIMES.include?(name)
 
-      runtime = Command.new(args.drop(index))
-      (runtime.args & RUNTIME_WORK).any? ? [runtime] : []
+      separate = args.each_index.select { |index| runtime?(args[index]) }.map { |index| Command.new(args.drop(index)) }
+      inside = args.map { |arg| arg[/\b(?:docker|docker-compose|container)\s.*/m] }.compact.map { |text| Command.new(text.split) }
+      (separate + inside).select(&:works_runtime?)
+    end
+
+    public
+
+    def works_runtime?
+      sub, action = after_options(Containers::GLOBAL_VALUES)
+      RUNTIME_WORK.include?(sub) || (sub == "container" && %w[run create].include?(action))
     end
   end
 
@@ -390,9 +446,10 @@ module ReanimatorSafetyGuard
       "volume" => %w[ls list inspect create rm prune],
       "context" => %w[ls list show inspect],
       "system" => %w[df info events prune],
-      "compose" => %w[ps ls logs config images down stop kill version],
+      "compose" => %w[ps ls logs config images down stop kill restart exec version],
+      "manifest" => %w[inspect],
       "buildx" => %w[ls inspect du version prune]
-    }.merge(%w[ps images info version inspect logs pull stop kill rm rmi start stats top port wait diff history search
+    }.merge(%w[ps images info version inspect logs pull load stop kill rm rmi start restart stats top port wait diff history search
       cp tag exec events help].map { |name| [name, nil] }.to_h).freeze
     APPLE = {
       "image" => %w[ls list inspect pull rm delete prune tag save],
@@ -400,21 +457,22 @@ module ReanimatorSafetyGuard
       "network" => %w[ls list inspect create rm delete prune],
       "volume" => %w[ls list inspect create rm delete prune],
       "system" => %w[status logs version df]
-    }.merge(%w[ls list inspect logs stop kill rm delete start exec stats help].map { |name| [name, nil] }.to_h).freeze
+    }.merge(%w[ls list inspect logs stop kill rm delete start exec cp stats help].map { |name| [name, nil] }.to_h).freeze
 
     CAPS = {
       "--pids-limit" => /\A0*[1-9]\d*\z/,
-      "--memory" => /\A0*[1-9]\d*[bkmgt]?\z/i,
+      "--memory" => /\A(?=.*[1-9])\d+(?:\.\d+)?(?:[bkmgt](?:i?b)?)?\z/i,
       "--cpus" => /\A(?=.*[1-9])\d*\.?\d+\z/
     }.freeze
-    RUN_SWITCHES = %w[--detach --interactive --tty --rm --remove --init --publish-all --read-only --no-healthcheck
+    RUN_SWITCHES = %w[--detach --interactive --tty --rm --remove --init --publish-all --read-only --no-healthcheck --oom-kill-disable
       --sig-proxy --quiet --ssh --no-dns --rosetta --virtualization --help].freeze
     RUN_VALUES = %w[--pids-limit --memory --cpus --name --volume --env --env-file --workdir --cwd --user --uid --gid
       --network --net --network-alias --ip --publish --expose --mount --tmpfs --entrypoint --platform --arch --os
       --cap-add --cap-drop --security-opt --add-host --label --label-file --hostname --dns --dns-search --dns-option
       --shm-size --ulimit --memory-swap --memory-reservation --cpu-shares --cpuset-cpus --cpu-period --cpu-quota
       --restart --pull --cidfile --stop-signal --stop-timeout --log-driver --log-opt --group-add --userns --ipc --pid
-      --uts --cgroupns --sysctl --device --gpus --runtime --volumes-from --link --kernel --attach --health-cmd].freeze
+      --uts --cgroupns --sysctl --device --gpus --runtime --volumes-from --link --kernel --attach --annotation --progress
+      --health-cmd --health-interval --health-retries --health-timeout].freeze
     SHORT_SWITCHES = "ditPq"
     SHORT_VALUES = "acehlmpuvw"
 
@@ -457,6 +515,7 @@ module ReanimatorSafetyGuard
       args = args.dup
       while args.first.to_s.match?(/\A-./) && args.first != "--"
         flag, value = option(args)
+        return if flag == "--help"
         return "privileged containers are not allowed" if flag == "--privileged"
         return "`#{flag}` is not an option this hook knows; write it as #{flag}=value" if value == :unknown
 
@@ -500,7 +559,7 @@ module ReanimatorSafetyGuard
     end
 
     def refusal
-      inside_safety_directory = false
+      directories = {}
       @simples.each do |simple|
         commands = Command.all(simple.words)
         reason = commands.map { |command| refusal_for(command) }.compact.first
@@ -509,8 +568,9 @@ module ReanimatorSafetyGuard
 
         if commands.first && commands.first.name == "cd"
           target = commands.first.args.last.to_s
-          inside_safety_directory = target.match?(SAFETY_FILE) || (inside_safety_directory && !target.start_with?("/", "~"))
-        elsif inside_safety_directory && !simple.words.empty? && commands.none?(&:reads_only?)
+          stays = !target.start_with?("/", "~", "-") && inside_safety_directory?(directories, simple.scope)
+          directories[simple.scope] = target.match?(SAFETY_FILE) || stays
+        elsif inside_safety_directory?(directories, simple.scope) && commands.none?(&:reads_only?)
           return SAFETY_REASON
         end
       end
@@ -522,6 +582,12 @@ module ReanimatorSafetyGuard
     end
 
     private
+
+    # A subshell starts where its parent is, and a `cd` in it ends with it.
+    def inside_safety_directory?(directories, scope)
+      nearest = scope.size.downto(1).map { |size| scope.first(size) }.find { |outer| directories.key?(outer) }
+      nearest ? directories[nearest] : false
+    end
 
     # Adds the commands that shells among these will be given to run.
     def expand(simples)
@@ -536,7 +602,7 @@ module ReanimatorSafetyGuard
     def piped_text(pipeline)
       pipeline.flat_map do |simple|
         printed = simple.words.drop(1).reject { |word| word.start_with?("-") } if %w[echo printf].include?(simple.words.first)
-        [*simple.stdin, printed&.join(" ")].compact
+        [*simple.stdin, printed&.join(" ")&.gsub('\n', "\n")].compact
       end
     end
 
@@ -553,7 +619,7 @@ module ReanimatorSafetyGuard
         "changing resource limits is not allowed"
       elsif name == "reanimator" && args.include?("--allow-unconfined")
         "running repository code unconfined is the owner's decision, never an agent's"
-      elsif %w[orb orbctl].include?(name) && args.each_cons(2).include?(%w[config set])
+      elsif %w[orb orbctl].include?(name) && args.first == "config" && ![nil, "show", "get"].include?(args[1])
         "sandbox runtime settings are the owner's to change"
       else Containers.refusal(command)
       end
@@ -568,7 +634,13 @@ module ReanimatorSafetyGuard
       return false if commands.empty? || commands.any?(&:reads_only?) || commands.first.name == "cd"
 
       words = (commands.first.name == "xargs") ? simple.pipeline.flat_map(&:words) : simple.words
-      words.any?(SAFETY_FILE)
+      words.each_index.any? { |index| words[index].match?(SAFETY_FILE) && !excluded?(words, index) }
+    end
+
+    # `--exclude .claude` and `find -not -path` name what a command leaves alone.
+    def excluded?(words, index)
+      words[index].start_with?("--exclude") || (index > 0 && words[index - 1].start_with?("--exclude")) ||
+        (index > 1 && %w[-not !].include?(words[index - 2]))
     end
 
     def runs_code?(command)
@@ -577,7 +649,7 @@ module ReanimatorSafetyGuard
       return true if command.words.first.match?(Command::CODE_PATH)
       return true if command.name == "cd" && command.args.last.to_s.match?(%r{script/review/?\z})
 
-      command.args.include?("--execute")
+      command.args.any?(/(?<![\w-])--execute\b/)
     end
   end
 
