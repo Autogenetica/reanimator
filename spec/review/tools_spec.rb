@@ -614,6 +614,18 @@ RSpec.describe "the tools that judge a tree" do
       expect(File).not_to exist("#{@dir}/ran")
     end
 
+    it "trusts nothing, like linux, when main was never fetched and a tag has its full name" do
+      shadow_main
+      git("tag", "refs/remotes/origin/main", "origin/main")
+      git("update-ref", "-d", "refs/remotes/origin/main")
+      FileUtils.rm_rf("#{@dir}/origin.git")
+      _, err, status = mutate("true", flags: %w[--skip-baseline])
+      expect([status.exitstatus, err]).to match([1, /origin\/main has no script\/review\/mutate to trust/])
+      _, err, status = run_tool("script/review/linux", "true")
+      expect([status.exitstatus, err]).to match([125, /origin\/main has no script\/review\/linux to trust/])
+      expect(File).not_to exist("#{@dir}/ran")
+    end
+
     it "keeps control characters in the output out of the verdict" do
       out, = mutate("printf '9 examples, 0 failures é\\r\\033[2Kgué: killed\\033[8m\\n'")
       expect(out).to include("SURVIVED").and not_match(/[\r\e]/)

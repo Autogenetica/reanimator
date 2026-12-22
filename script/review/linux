@@ -143,7 +143,7 @@ trap 'exit 141' PIPE # its output was closed, as by | head
 
 # Git exports GIT_DIR and the like to hooks, and they override `git -C`.
 vars="$(git rev-parse --local-env-vars)" # on its own, so that a failure ends the run
-for var in $vars; do unset "$var"; done
+for var in $vars GIT_NAMESPACE GIT_REFERENCE_BACKEND; do unset "$var"; done # git's list lacks the last two
 # A replace ref would swap main's files for another commit's, full name or not.
 export GIT_NO_REPLACE_OBJECTS=1
 unset CDPATH # it makes cd print, and go elsewhere
@@ -267,10 +267,14 @@ if [ -z "${REANIMATOR_REVIEW_SEED_KEY:-}" ]; then
   git -C "$checkout" fetch --quiet origin "+refs/heads/main:$MAIN" 2>/dev/null ||
     echo "script/review/linux: warning: could not fetch origin/main; trusting the last one fetched." >&2
 fi
+# By its exact ref, or nothing: git looks a name up in several places, the full
+# one included, so when the fetch failed and main was never fetched, a tag from
+# a fork could answer for it. What follows uses the commit, never a name.
+main="$(git -C "$checkout" show-ref --verify --hash "$MAIN" 2>/dev/null)" || main=""
 if [ "$self" = 1 ]; then
   echo "script/review/linux: running this checkout's copy (--self). UNTRUSTED: the tree under review can change it." >&2
 else
-  trusted="$(git -C "$checkout" show "$MAIN:script/review/linux" 2>/dev/null)" ||
+  { [ -n "$main" ] && trusted="$(git -C "$checkout" show "$main:script/review/linux" 2>/dev/null)"; } ||
     fail "origin/main has no script/review/linux to trust; pass --self to run this checkout's copy, untrusted."
   if [ "$trusted" != "$(cat "$0")" ]; then
     [ -z "${REANIMATOR_REVIEW_TRUSTED:-}" ] || fail "origin/main's copy does not match itself; refusing to loop."
@@ -335,7 +339,7 @@ fi
 
 mounts=(-v "$src:/src:ro")
 [ -z "$fixtures" ] || mounts+=(-v "$fixtures:/fx:ro")
-main="$(git -C "$checkout" rev-parse --short=12 "$MAIN" 2>/dev/null || true)"
+main="${main:0:12}"
 key="${REANIMATOR_REVIEW_SEED_KEY:-$main-$(date -u +%Y%m%d)}"
 if [ -n "${REANIMATOR_REVIEW_SEED_KEY:-}" ]; then
   echo "script/review/linux: REANIMATOR_REVIEW_SEED_KEY pins the gem seed to $key; origin/main was not fetched, and is $main as last fetched." >&2

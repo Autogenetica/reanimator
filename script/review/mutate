@@ -131,7 +131,8 @@ module Review
     def forget_git_environment
       names = IO.popen(%w[git rev-parse --local-env-vars], &:readlines)
       abort "mutate: git could not list the variables that redirect it" unless $?.success?
-      names.each { |name| ENV.delete(name.chomp) }
+      # Git's own list lacks the last two.
+      [*names.map(&:chomp), "GIT_NAMESPACE", "GIT_REFERENCE_BACKEND"].each { |name| ENV.delete(name) }
       # A replace ref would swap main's files for another commit's.
       ENV["GIT_NO_REPLACE_OBJECTS"] = "1"
     end
@@ -184,8 +185,17 @@ module Review
       raise
     end
 
+    # The commit main was at when last fetched, by its exact ref, or nil. Git
+    # looks a name up in several places, the full one included, so a tag from
+    # a fork could answer for a ref that is missing.
+    def main_commit(root)
+      commit = IO.popen(["git", "-C", root, "show-ref", "--verify", "--hash", MAIN], err: File::NULL, &:read).strip
+      commit if $?.success? && !commit.empty?
+    end
+
     def show(root, tool)
-      text = IO.popen(["git", "-C", root, "show", "#{MAIN}:script/review/#{tool}"], err: File::NULL, &:read)
+      commit = main_commit(root) or return
+      text = IO.popen(["git", "-C", root, "show", "#{commit}:script/review/#{tool}"], err: File::NULL, &:read)
       $?.success? ? text.b : nil
     end
   end
@@ -322,7 +332,7 @@ module Review
     # origin/main's commit and today's UTC day, read once per session.
     def seed_key
       @seed_key ||= begin
-        main = IO.popen(["git", "-C", @root, "rev-parse", "--short=12", Trust::MAIN], err: File::NULL, &:read).strip
+        main = Trust.main_commit(@root).to_s[0, 12]
         "#{main}-#{Time.now.utc.strftime("%Y%m%d")}"
       end
     end

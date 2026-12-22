@@ -62,7 +62,7 @@ trap 'exit 141' PIPE
 # from a hook, everything meant for the throwaway clone would happen in the
 # real repository instead.
 names="$(git rev-parse --local-env-vars)" # on its own, so that a failure ends the run
-for name in $names; do unset "$name"; done
+for name in $names GIT_NAMESPACE GIT_REFERENCE_BACKEND; do unset "$name"; done # git's list lacks the last two
 # A replace ref would swap main's files for another commit's, full name or not.
 export GIT_NO_REPLACE_OBJECTS=1
 unset CDPATH # it makes cd print, and go elsewhere

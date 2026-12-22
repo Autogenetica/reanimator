@@ -40,7 +40,7 @@ RSpec.describe "script/safety" do
       FileUtils.mkdir_p("#{@dir}/repo/script")
       FileUtils.cp_r(source, "#{@dir}/repo/script/safety")
       write("repo/.claude/settings.json", "reanimator-safety/guard")
-      git("init", "--quiet")
+      git("init", "--quiet", "--template=")
       git("add", ".")
       git("commit", "--quiet", "-m", "x")
       git("update-ref", "refs/remotes/origin/main", "HEAD")
@@ -148,13 +148,15 @@ RSpec.describe "script/safety" do
         git("reset", "--quiet", "--hard", "HEAD~1")
       end
 
+      # Installs over the hostile guard, which --check must have told apart.
       define_method(:expect_mains_guard) do |**env|
-        out, = run_script("#{@dir}/repo/script/safety/setup", **env)
-        expect(File.read(guard)).to eq(File.read("#{source}/guard")), out
-        File.chmod(0o755, guard)
-        File.write(guard, "exit 0\n")
+        FileUtils.rm_f(guard) # an installed one is read-only
+        write("home/.local/share/reanimator-safety/guard", "exit 0\n")
         out, = run_script("#{@dir}/repo/script/safety/setup", "--check", **env)
-        expect(out).to include("installed guard differs")
+        expect(out).to match(/installed guard (differs|cannot be checked)/)
+        out, = run_script("#{@dir}/repo/script/safety/setup", **env)
+        expect(out).to match(/^installed .*guard \(from origin/)
+        expect(File.read(guard)).to eq(File.read("#{source}/guard"))
       end
 
       it "ignores a tag and a branch named origin/main" do
@@ -162,6 +164,12 @@ RSpec.describe "script/safety" do
         expect_mains_guard
         git("tag", "-d", "origin/main")
         git("branch", "origin/main", "hostile")
+        expect_mains_guard
+      end
+
+      it "ignores a tag with the full name of a ref that was never fetched" do
+        git("update-ref", "-d", "refs/remotes/origin/main")
+        git("tag", "--no-sign", "refs/remotes/origin/main", "hostile")
         expect_mains_guard
       end
 
@@ -173,18 +181,52 @@ RSpec.describe "script/safety" do
       it "ignores another repository named by git's own variables" do
         out, status = Open3.capture2e("git", "clone", "--quiet", "--template=", "--branch", "hostile", "#{@dir}/repo", "#{@dir}/other")
         raise out unless status.success?
-        [%w[branch -M main], ["remote", "set-url", "origin", "#{@dir}/other"]].each do |args|
+        [%w[branch -M main], ["remote", "set-url", "origin", "#{@dir}/other"], %w[fetch --quiet]].each do |args|
           raise args.inspect unless system("git", "-C", "#{@dir}/other", *args)
         end
         expect_mains_guard(GIT_DIR: "#{@dir}/other/.git")
+        expect_mains_guard(GIT_REFERENCE_BACKEND: "files://#{@dir}/other/.git")
       end
 
       it "installs the newest main in a clone that follows another branch" do
         git("config", "remote.origin.fetch", "+refs/heads/topic:refs/remotes/origin/topic")
         git("update-ref", "refs/remotes/origin/main", "hostile")
+        FileUtils.rm_f(guard)
         run_script("#{@dir}/repo/script/safety/setup")
         expect(File.read(guard)).to eq(File.read("#{source}/guard"))
       end
+
+      it "does not take a directory named origin for the remote" do
+        out, status = Open3.capture2e("git", "clone", "--quiet", "--bare", "--template=", "#{@dir}/repo", "#{@dir}/repo/origin")
+        raise out unless status.success?
+        git("remote", "remove", "origin")
+        FileUtils.rm_f(guard)
+        out, status = run_script("#{@dir}/repo/script/safety/setup")
+        expect([status.exitstatus, out]).to match([1, /could not fetch origin\/main/])
+        expect(File).not_to exist(guard)
+      end
+
+      it "replaces a guard that cannot run, and refuses or reports one it cannot own" do
+        File.chmod(0o444, guard)
+        expect(run_script("#{@dir}/repo/script/safety/setup").first).to match(/^installed .*guard/)
+        expect(File).to be_executable(guard)
+
+        FileUtils.rm_f(guard)
+        File.symlink("#{@dir}/repo/script/safety/guard", guard)
+        expect(run_script("#{@dir}/repo/script/safety/setup", "--check").first).to include("installed guard is a symlink")
+        FileUtils.rm_f(guard)
+        FileUtils.mkdir_p(guard)
+        out, status = run_script("#{@dir}/repo/script/safety/setup")
+        expect([status.exitstatus, out]).to match([1, /refusing to write/])
+        expect(Dir.children(guard)).to be_empty
+      end
+    end
+
+    it "gives up on an OrbStack that hangs and ignores the alarm" do
+      tool("orb", "[ \"$1\" != status ] || { echo Stopped; exit; }; trap '' ALRM TERM; sleep 60")
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      expect(check("--quiet").first).to include("could not read OrbStack's CPU cap")
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 25
     end
   end
 
