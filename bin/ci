@@ -50,6 +50,10 @@
 set -euo pipefail
 IFS=$'\n\t'
 
+# From the start: without a trap, bash drops an interrupt that arrives while
+# a command that survives it (git, say) is running, and carries on.
+trap 'exit 130' INT TERM
+
 # Git exports GIT_DIR and the like to hooks, and they override `git -C`: run
 # from a hook, everything meant for the throwaway clone would happen in the
 # real repository instead.

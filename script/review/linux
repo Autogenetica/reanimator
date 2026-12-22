@@ -131,6 +131,11 @@
 # review tooling and is not shipped in the gem.
 set -euo pipefail
 
+# From the start: without a trap, bash drops an interrupt that arrives while
+# a command that survives it (git, say) is running, and carries on.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 # Git exports GIT_DIR and the like to hooks, and they override `git -C`.
 for var in $(git rev-parse --local-env-vars); do unset "$var"; done
 
@@ -248,8 +253,6 @@ cleanup() {
   case "$(basename "$dir")" in "$copy_prefix".*) rm -rf "$dir" ;; esac
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 # A git work tree contributes its tracked files only. Git is asked where in
 # the tree $src is, rather than for a path to compare with $src: the same
