@@ -11,7 +11,7 @@
 # argument to pass a whole script:
 #
 #   script/review/linux 'id; bundle exec rspec spec/reanimator/bounded_command_spec.rb'
-#   script/review/linux --root --packages "keyutils socat" -- keyctl show @s
+#   script/review/linux --packages "keyutils socat" -- keyctl show @s
 #   script/review/linux --fixtures ./fx 'bundle exec exe/reanimator baseline /fx/repo --execute'
 #
 # Which copy of this script runs: the one on origin/main. A pull request
@@ -138,14 +138,46 @@ trap 'exit 143' TERM
 
 # Git exports GIT_DIR and the like to hooks, and they override `git -C`.
 for var in $(git rev-parse --local-env-vars); do unset "$var"; done
+unset CDPATH # it makes cd print, and go elsewhere
+
+# In full: a tag or a branch named origin/main, which fetching a fork can
+# bring in, would win over the short name.
+MAIN=refs/remotes/origin/main
+
+# The harness failed, not COMMAND: see "Exit status" above.
+SETUP_FAILED=125
+
+# Removes what this run made, and turns any failure before COMMAND started
+# into 125, so that no caller takes it for COMMAND's.
+name=""
+owned=""
+creating=""
+staged=""
+started=""
+copy_prefix=reanimator-review-main
+# shellcheck disable=SC2329 # invoked by the trap below
+cleanup() {
+  local status=$? dir
+  trap '' INT TERM
+  # A container still being created cannot be removed yet, and its client
+  # would create it after the removal: let it finish first.
+  [ -z "$creating" ] || wait "$!" || true
+  [ -z "$owned" ] || docker rm -f "$name" >/dev/null 2>&1 || true
+  [ -z "$staged" ] || rm -rf "$staged"
+  # The directory a trusted copy runs from. It is recognised by where this
+  # script is, never by a variable, which could name anything.
+  dir="$(cd "$(dirname "$0")" && pwd)"
+  case "$(basename "$dir")" in "$copy_prefix".*) rm -rf "$dir" ;; esac
+  [ -z "$started" ] || return 0
+  case "$status" in 0 | 64 | 129 | 130 | 143) ;; *) exit "$SETUP_FAILED" ;; esac
+}
+trap cleanup EXIT
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; }
 die() {
   echo "script/review/linux: $*" >&2
   exit 64
 }
-# The harness failed, not COMMAND: see "Exit status" above.
-SETUP_FAILED=125
 fail() {
   echo "script/review/linux: $*" >&2
   exit "$SETUP_FAILED"
@@ -163,7 +195,6 @@ ruby=3.4
 packages=""
 src="$checkout"
 fixtures=""
-name=""
 network=0
 online=0
 self=0
@@ -175,9 +206,8 @@ namespaces=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined
 # As in bin/ci: see "Limits" above.
 caps=(--pids-limit 2048 --memory 4g --memory-swap 4g --cpus 4)
 original=("$@")
-# The directory a trusted copy runs from. It is recognised by where this
-# script is, never by a variable, which could name anything.
-copy_prefix=reanimator-review-main
+[ -z "${REANIMATOR_REVIEW_ROOT:-}" ] ||
+  echo "script/review/linux: main and the default source tree come from $checkout (REANIMATOR_REVIEW_ROOT)." >&2
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -213,13 +243,13 @@ done
 
 # Run origin/main's copy of this script unless this one is it (or --self).
 if [ -z "${REANIMATOR_REVIEW_SEED_KEY:-}" ]; then
-  git -C "$checkout" fetch --quiet origin main 2>/dev/null ||
+  git -C "$checkout" fetch --quiet origin refs/heads/main 2>/dev/null ||
     echo "script/review/linux: warning: could not fetch origin/main; trusting the last one fetched." >&2
 fi
 if [ "$self" = 1 ]; then
   echo "script/review/linux: running this checkout's copy (--self). UNTRUSTED: the tree under review can change it." >&2
 else
-  trusted="$(git -C "$checkout" show origin/main:script/review/linux 2>/dev/null)" ||
+  trusted="$(git -C "$checkout" show "$MAIN:script/review/linux" 2>/dev/null)" ||
     fail "origin/main has no script/review/linux to trust; pass --self to run this checkout's copy, untrusted."
   if [ "$trusted" != "$(cat "$0")" ]; then
     [ -z "${REANIMATOR_REVIEW_TRUSTED:-}" ] || fail "origin/main's copy does not match itself; refusing to loop."
@@ -237,22 +267,6 @@ if [ -z "$name" ]; then
 elif docker container inspect "$name" >/dev/null 2>&1; then
   die "a container named $name already exists; choose another --name"
 fi
-
-staged=""
-creating=""
-# shellcheck disable=SC2329 # invoked by the traps below
-cleanup() {
-  local dir
-  trap '' INT TERM
-  # A container still being created cannot be removed yet, and its client
-  # would create it after the removal: let it finish first.
-  [ -z "$creating" ] || wait "$!" || true
-  docker rm -f "$name" >/dev/null 2>&1 || true
-  [ -z "$staged" ] || rm -rf "$staged"
-  dir="$(cd "$(dirname "$0")" && pwd)"
-  case "$(basename "$dir")" in "$copy_prefix".*) rm -rf "$dir" ;; esac
-}
-trap cleanup EXIT
 
 # A git work tree contributes its tracked files only. Git is asked where in
 # the tree $src is, rather than for a path to compare with $src: the same
@@ -284,7 +298,7 @@ fi
 
 mounts=(-v "$src:/src:ro")
 [ -z "$fixtures" ] || mounts+=(-v "$fixtures:/fx:ro")
-main="$(git -C "$checkout" rev-parse --short=12 origin/main 2>/dev/null || true)"
+main="$(git -C "$checkout" rev-parse --short=12 "$MAIN" 2>/dev/null || true)"
 key="${REANIMATOR_REVIEW_SEED_KEY:-$main-$(date -u +%Y%m%d)}"
 if [ -n "${REANIMATOR_REVIEW_SEED_KEY:-}" ]; then
   echo "script/review/linux: REANIMATOR_REVIEW_SEED_KEY pins the gem seed to $key; origin/main was not fetched, and is $main as last fetched." >&2
@@ -389,6 +403,7 @@ docker image inspect "ruby:$ruby" >/dev/null 2>&1 || foreground docker pull --qu
 # Created in its own process group (set -m), out of Ctrl-C's reach, and
 # started separately: see cleanup.
 creating=1
+owned=1
 set -m
 docker create --name "$name" --init "${caps[@]}" "${start_net[@]+"${start_net[@]}"}" "${namespaces[@]+"${namespaces[@]}"}" "${mounts[@]}" \
   "ruby:$ruby" sleep infinity >/dev/null &
@@ -405,9 +420,12 @@ fi
 [ "$online" = 1 ] || [ "$network" = 1 ] || offline
 foreground docker exec -e AS="$as" -e ONLINE="$online" -e WORKHOME="$home" "$name" bash -c "$setup" || exit "$SETUP_FAILED"
 [ "$network" = 1 ] || offline
-foreground docker exec -e SECRETS="$secrets" "$name" bash -c "$settle" || exit "$SETUP_FAILED"
+# The tree has run by now, and the image's PATH starts with a directory it can
+# write: root runs only the system's programs.
+foreground docker exec -e SECRETS="$secrets" -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "$name" /bin/bash -c "$settle" || exit "$SETUP_FAILED"
 
 status=0
+started=1
 foreground docker exec "${stdin[@]+"${stdin[@]}"}" "${tty[@]+"${tty[@]}"}" "${identity[@]}" -w "$home/work" \
   "${planted[@]+"${planted[@]}"}" "${envs[@]+"${envs[@]}"}" "$name" bash -c "$*" || status=$?
 exit "$status"

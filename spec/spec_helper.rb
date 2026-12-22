@@ -5,6 +5,10 @@ require "timecop"
 require "tmpdir"
 require "fileutils"
 
+# Git exports GIT_DIR and the like to hooks, and they override `git -C`: run
+# from a hook, the fixtures' commits would land in this repository.
+IO.popen(%w[git rev-parse --local-env-vars], &:readlines).each { |name| ENV.delete(name.chomp) }
+
 Dir[File.join(__dir__, "support", "**", "*.rb")].sort.each { |file| require file }
 
 RSpec.configure do |config|

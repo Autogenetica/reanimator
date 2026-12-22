@@ -18,6 +18,12 @@ list. Sources name the pull request and round that first found an instance.
   `GIT_DIR` to hooks, and it overrides `git -C`. Test: run each tool from a
   pre-push hook in a linked worktree; compare the commit it tested, and the
   real repository before and after. (#35 r8)
+- **A short ref name means something else.** Test: fetch a fork carrying a
+  tag named `origin/main`, and make a local branch of that name; see whose
+  copy of each tool runs. (#35 r9)
+- **A variable quietly changes what is reviewed.** Test: set each variable
+  the tools read to another checkout, and to nothing; the output must name
+  the tree. (#35 r9)
 - **A tracked path is a directory of untracked files.** Test: commit a
   gitlink over an ignored directory, and look for its files in the copy.
   (#35 r8)
@@ -35,6 +41,9 @@ list. Sources name the pull request and round that first found an instance.
   standard output alone, its last line, and the exit status. (#35 r8)
 - **A crash, or an earlier summary, counts as a result.** Test: print a
   summary with a failure, then one without, then exit non-zero. (#35 r1, r8)
+- **The harness's own failure reads as the tree's result.** Test: misspell a
+  harness option, break its temporary directory, and see what the caller
+  reports. (#35 r5, r9)
 - **A documented command loses the exit status.** Test: run every command
   the docs give with a failing case, and print `$?`. (#35 r8)
 
@@ -47,6 +56,12 @@ list. Sources name the pull request and round that first found an instance.
 - **A container flag loosens the machine under it.** Test: as the user the
   tree runs as, open `/proc/sys/kernel/core_pattern` and
   `/proc/sysrq-trigger` for writing, and write nothing. (#35 r8)
+- **Root runs a program from a directory the tree can write.** Test: have
+  the Gemfile leave a `sort` or `bash` that logs `id` in every writable
+  directory of `PATH`. (#35 r9)
+- **The tree is given the maintainer's credentials or private branches.**
+  Test: configure an `insteadOf` with a fake token and an unpushed branch,
+  and look for both from a spec. (#35 r9)
 - **Root follows a link the tree left.** Test: have the Gemfile replace a
   file that a later root step writes with a link. (#35 r8, found while
   fixing)

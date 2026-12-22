@@ -58,6 +58,11 @@ trap 'exit 130' INT TERM
 # from a hook, everything meant for the throwaway clone would happen in the
 # real repository instead.
 for name in $(git rev-parse --local-env-vars); do unset "$name"; done
+unset CDPATH # it makes cd print, and go elsewhere
+
+# In full: a tag or a branch named origin/main, which fetching a fork can
+# bring in, would win over the short name.
+MAIN=refs/remotes/origin/main
 
 # Not from this script's path: a trusted copy runs from outside the
 # checkout, and a path inside it is the commit under test's to redirect.
@@ -88,17 +93,17 @@ own_copy() {
 # copy is written to a fresh directory outside the checkout, never into it:
 # the commit under test controls every path there, symlinks included.
 trusted_copy() {
-  if ! git -C "$ROOT" fetch --quiet origin main; then
+  if ! git -C "$ROOT" fetch --quiet origin refs/heads/main; then
     echo "bin/ci: could not fetch origin/main, so there is no trusted bin/ci to run." >&2
     exit 1
   fi
   local main trusted copy
-  main="$(git -C "$ROOT" rev-parse --short=12 origin/main)"
+  main="$(git -C "$ROOT" rev-parse --short=12 "$MAIN")"
   if [ "$self" = 1 ]; then
     echo "bin/ci: running this checkout's bin/ci (--self). UNTRUSTED: the commit under test can change this script, so a pass proves nothing about bin/ci itself." >&2
     return
   fi
-  if ! trusted="$(git -C "$ROOT" show origin/main:bin/ci)"; then
+  if ! trusted="$(git -C "$ROOT" show "$MAIN:bin/ci")"; then
     echo "bin/ci: origin/main has no bin/ci to trust; pass --self to run this one, untrusted." >&2
     exit 1
   fi
@@ -141,7 +146,8 @@ NAMESPACES=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined
 # fork bomb, a runaway spec) can take this machine down with it: Docker's
 # daemon is outside the process limit claude-safe puts on an agent. See
 # .architecture/review/SAFETY.md; script/review/linux sets the same. The
-# time and output of a container are limited too; the disk it uses is not.
+# output of a container is limited too, and the time of one that runs the
+# tree; the disk it uses is not.
 CAPS=(--pids-limit 2048 --memory 4g --memory-swap 4g --cpus 4)
 TIME_LIMIT=1800 # seconds for one container that runs the tree
 OUTPUT_LIMIT=20000000 # bytes of one container's output that are kept
@@ -248,6 +254,12 @@ pull() {
 # checkout contact a server the tree chose. Hosted CI has none of it either.
 clean_git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"; }
 
+# An https URL loses everything before its @; an ssh one keeps the user, which
+# is part of the address, and loses a password.
+without_credentials() {
+  sed -E -e 's#^(https?://)[^/]*@#\1#' -e 's#^([a-z+]+://[^/:@]*):[^/]*@#\1@#'
+}
+
 # Build the tree under test: a clone of HEAD with origin/main merged in, as
 # GitHub builds refs/pull/N/merge. Its origin keeps the real URL, so drift
 # still recognises the repository.
@@ -261,14 +273,17 @@ build_tree() {
   TREE="$dir"
   mkdir -m 700 "$TREE"
 
-  if ! git -C "$ROOT" fetch --quiet origin main; then
+  if ! git -C "$ROOT" fetch --quiet origin refs/heads/main; then
     echo "bin/ci: could not fetch origin/main, so there is nothing to test the merge against." >&2
     exit 1
   fi
-  clean_git clone --quiet --no-local "$ROOT" "$TREE/repo"
-  clean_git -C "$TREE/repo" checkout --quiet --detach "$(git -C "$ROOT" rev-parse HEAD)"
-  clean_git -C "$TREE/repo" fetch --quiet "$ROOT" "refs/remotes/origin/main:refs/ci/main"
-  clean_git -C "$TREE/repo" remote set-url origin "$(git -C "$ROOT" remote get-url origin)"
+  # Only the two commits under test, not every branch here: the tree can
+  # read this clone. For the same reason its origin is the URL as configured,
+  # before insteadOf rules put a token in it, without any user or password.
+  clean_git init --quiet -b tree "$TREE/repo"
+  clean_git -C "$TREE/repo" fetch --quiet --no-tags --update-shallow "$ROOT" HEAD:refs/ci/head "$MAIN:refs/ci/main"
+  clean_git -C "$TREE/repo" checkout --quiet --detach refs/ci/head
+  clean_git -C "$TREE/repo" remote add origin "$(git -C "$ROOT" config --get remote.origin.url | without_credentials)"
 
   HEAD_SHA="$(git -C "$TREE/repo" rev-parse --short HEAD)"
   MAIN_SHA="$(git -C "$TREE/repo" rev-parse --short refs/ci/main)"
@@ -461,6 +476,7 @@ done
 if [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
   echo "bin/ci: uncommitted or untracked files are not part of this run; it checks HEAD." >&2
 fi
+[ -z "${REANIMATOR_CI_ROOT:-}" ] || echo "bin/ci: the repository is $ROOT (REANIMATOR_CI_ROOT)." >&2
 build_tree
 echo "bin/ci: testing $SUBJECT"
 

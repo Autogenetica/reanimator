@@ -129,7 +129,11 @@ a hostile payload (fork bomb, memory, disk or CPU hog, network abuse) on the
 host, under any posture: only inside script/review/linux, and start each one
 with `[ -e /etc/reanimator-review-sandbox ] || exit 99`. Exit 99 means it did
 not run, which is not evidence that anything held. Cap any container you
-start yourself (--pids-limit, --memory, --cpus). Start no agents. If a fork
+start yourself (--pids-limit, --memory, --cpus). Make scratch repositories
+with `git init --template=` and `git clone --template=`, and never write
+through a symbolic link: a user's git template can fill .git/hooks with links
+to their own files, and a test hook written there replaces the real one.
+Start no agents. If a fork
 fails, or the process count or load climbs far above where it started, stop
 everything you started and report that instead.
 

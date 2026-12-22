@@ -63,8 +63,9 @@ do not trust, start main's copy rather than the checkout's:
 
 ```bash
 # from the checkout under test; the copy goes outside it, never into tmp/,
-# where the change under test controls every path
-(d="$(mktemp -d)" && trap 'rm -rf "$d"' EXIT && git fetch -q origin main && git show origin/main:bin/ci >"$d/ci" && bash "$d/ci")
+# where the change under test controls every path. The ref is given in full:
+# a fork's tag named origin/main would win over the short name
+(d="$(mktemp -d)" && trap 'rm -rf "$d"' EXIT && git fetch -q origin refs/heads/main && git show refs/remotes/origin/main:bin/ci >"$d/ci" && bash "$d/ci")
 ```
 
 and run `script/review/linux` and `script/review/mutate` from a checkout of

@@ -84,6 +84,10 @@ Nothing enforces these; they are what each agent's brief must say.
   nothing if it ends up on the host. Exit 99 means "did not run", never
   "held". (The lab account has no such file; a fixture for it checks
   `id -un` instead.)
+- Scratch repositories are made with `--template=`. On 2026-12-21 two
+  reviewers of PR #35 each wrote a test `pre-push` hook into a clone, where
+  the owner's git template had put a link to their dotfiles; it became the
+  hook of every repository on the machine.
 - At most one Docker- or VM-heavy agent at a time, and two agents in all.
 - Any fork failure, or a process count or load far above normal, stops every
   agent immediately, and the owner is told.

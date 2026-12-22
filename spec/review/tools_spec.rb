@@ -26,6 +26,7 @@ RSpec.describe "the tools that judge a tree" do
   docker = <<~SH
     #!/usr/bin/env bash
     here="$(cd "$(dirname "$0")/.." && pwd)"
+    printf '%s ' "$@" | tr '\\n' ' ' >>"$here/calls"; echo >>"$here/calls"
     name=""; tree=""; previous=""
     for arg in "$@"; do
       [ "$previous" != --name ] || name="$arg"
@@ -34,15 +35,19 @@ RSpec.describe "the tools that judge a tree" do
     done
     case "$1" in
       create)
-        touch "$here/creating"; sleep "${CREATE_SECONDS:-0}"
-        echo "$*" >"$here/create.args"
+        touch "$here/creating"
+        # The daemon finishes creating even if the client is interrupted.
+        (trap '' INT TERM; sleep "${CREATE_SECONDS:-0}"; touch "$here/containers/$name") &
+        wait "$!"
+        [ -n "$tree" ] || exit 0
         (cd "$tree" && find . -path ./.git -prune -o ! -type d -print) >"$here/tree.files"
-        git -C "$tree" log --format=%s >"$here/tree.log" 2>/dev/null
-        touch "$here/containers/$name" ;;
+        cp "$tree/.git/config" "$here/tree.config" 2>/dev/null
+        git -C "$tree" log --all --format=%s >"$here/tree.log" 2>/dev/null ;;
       start) printf "${FAKE_OUTPUT:-}"; [ "$2" != -a ] || exit "${FAKE_STATUS:-0}" ;;
       rm) rm -f "$here/containers/$3" ;;
       container) exit 1 ;;
-      volume) exit 1 ;;
+      volume) [ "$2" != inspect ] || exit 1 ;;
+      inspect) echo bridge ;;
     esac
     exit 0
   SH
@@ -92,6 +97,19 @@ RSpec.describe "the tools that judge a tree" do
     Open3.capture3(env(extra.transform_keys(&:to_s)), *command, chdir: "#{@dir}/repo")
   end
 
+  # The docker commands run, one a line, that match.
+  define_method(:calls) { |pattern| File.readlines("#{@dir}/calls").grep(pattern) }
+
+  # A tag, as fetching a fork can bring in, that names hostile tools.
+  define_method(:shadow_main) do
+    %w[bin/ci script/review/linux script/review/mutate].each do |tool|
+      write("repo/#{tool}", "#!/bin/sh\ntouch #{@dir}/ran\n", mode: 0o755)
+    end
+    commit("hostile")
+    git("tag", "origin/main")
+    git("reset", "-q", "--hard", "HEAD~1")
+  end
+
   define_method(:left_behind) { Dir.children("#{@dir}/tmp") + Dir.children("#{@dir}/containers") }
 
   describe "bin/ci" do
@@ -134,7 +152,51 @@ RSpec.describe "the tools that judge a tree" do
 
       expect(status.exitstatus).to eq(130)
       expect(out.read.lines.last).to eq("bin/ci: interrupted\n")
+      sleep 1.2 # until the stand-in's daemon would have finished
       expect(left_behind).to be_empty
+    end
+
+    it "runs origin/main's copy, and not what a tag of that name holds" do
+      shadow_main
+      _, err, status = run_tool("bin/ci", "secrets")
+      expect(status).to be_success, err
+      expect(err).to include("running origin/main's bin/ci")
+      expect(File).not_to exist("#{@dir}/ran")
+    end
+
+    it "runs origin/main's copy when this one was edited, and removes it afterwards" do
+      write("repo/bin/ci", "#{File.read("#{@dir}/repo/bin/ci")}\ntouch #{@dir}/finished\n", mode: 0o755)
+      _, err, status = run_tool("bin/ci", "secrets")
+      expect(status).to be_success, err
+      expect(err).to include("differs from origin/main's; running origin/main's")
+      expect(File).not_to exist("#{@dir}/finished")
+      expect(left_behind).to be_empty
+    end
+
+    it "caps every container, and keeps those that run the tree off the network" do
+      out, err, = run_tool("bin/ci", "--self", "test")
+      expect(out.lines.last).to start_with("bin/ci: all jobs passed"), err
+      created = calls(/\Acreate /)
+      expect(created).to all(include("--pids-limit 2048", "--memory 4g", "--cpus 4"))
+      with_tree = created.grep(%r{:/src:ro})
+      expect(with_tree.size).to eq(4) # an install and a job for each Ruby
+      expect(with_tree).to all(include("--network none"))
+    end
+
+    it "gives the tree neither credentials nor other branches" do
+      git("checkout", "-q", "-b", "private")
+      write("repo/private", "")
+      commit("unpushed work")
+      git("checkout", "-q", "main")
+      url = "https://#{["user", "to@ken"].join(":")}@example.com/a.git" # in parts, or the secret scan finds it
+      git("config", "remote.origin.url", url)
+      git("config", "url.#{@dir}/origin.git.insteadOf", url)
+
+      _, err, status = run_tool("bin/ci", "--self", "secrets")
+
+      expect(status).to be_success, err
+      expect(File.read("#{@dir}/tree.config")).to include("url = https://example.com/a.git\n")
+      expect(File.read("#{@dir}/tree.log")).not_to include("unpushed work")
     end
 
     it "does not run the user's git filters for the tree" do
@@ -186,11 +248,41 @@ RSpec.describe "the tools that judge a tree" do
       expect(err).to include("is not its top")
     end
 
+    it "runs origin/main's copy, and not what a tag of that name holds" do
+      shadow_main
+      _, err, status = run_tool("script/review/linux", "true")
+      expect(status).to be_success, err
+      expect(File).not_to exist("#{@dir}/ran")
+    end
+
+    it "takes the container off the network before the command, after an online setup" do
+      run_tool("script/review/linux", "--self", "--online-setup", "the-command")
+      steps = calls(/\A(exec|network disconnect) /).map { |call| call[/\Anetwork|the-command|SECRETS=|ONLINE=/] }
+      expect(steps).to eq(["ONLINE=", "network", "SECRETS=", "the-command"])
+    end
+
+    it "runs only the system's programs as root once the tree has run" do
+      run_tool("script/review/linux", "--self", "true")
+      expect(calls(/SECRETS=/)).to contain_exactly(include("-e PATH=/usr/sbin:/usr/bin:/sbin:/bin", " /bin/bash -c "))
+    end
+
+    it "exits 125 for a failure of its own, names a tree a variable chose, and spares a container it did not make" do
+      _, _, status = run_tool("script/review/linux", "--self", "true", TMPDIR: "#{@dir}/missing")
+      expect(status.exitstatus).to eq(125)
+
+      _, err, = run_tool("script/review/linux", "--self", "true", REANIMATOR_REVIEW_ROOT: "#{@dir}/repo")
+      expect(err).to include("come from #{@dir}/repo (REANIMATOR_REVIEW_ROOT)")
+
+      FileUtils.rm_f("#{@dir}/calls")
+      run_tool("script/review/linux", "--self", "--bogus", "--name", "theirs", "true")
+      expect(File.exist?("#{@dir}/calls")).to be(false)
+    end
+
     it "keeps Docker's restrictions for root, and lifts them for the ordinary user" do
       run_tool("script/review/linux", "--self", "--root", "true")
-      expect(File.read("#{@dir}/create.args")).to include("--pids-limit").and not_include("unconfined")
+      expect(calls(/\Acreate /).last).to include("--pids-limit").and not_include("unconfined")
       run_tool("script/review/linux", "--self", "true")
-      expect(File.read("#{@dir}/create.args")).to include("systempaths=unconfined")
+      expect(calls(/\Acreate /).last).to include("systempaths=unconfined")
     end
   end
 
@@ -207,10 +299,27 @@ RSpec.describe "the tools that judge a tree" do
       expect(out).to include("killed 9 examples, 1 failure ./spec/a_spec.rb:3")
       expect(status).to be_success
 
-      crash = "echo '3 examples, 1 failure'; echo '12 examples, 0 failures'; echo 'no database'; exit 7"
-      out, _, status = mutate(crash)
+      nested = "echo '3 examples, 1 failure'; echo 'rspec ./spec/fixture_spec.rb:1'; "
+      out, _, status = mutate("#{nested}echo '12 examples, 0 failures'; echo 'no database'; exit 7")
       expect(out).to include("ERROR exit 7, no failing example: no database")
       expect(status.exitstatus).to eq(1)
+
+      out, = mutate("echo '9 examples, 1 failure'; exit 1")
+      expect(out).to include("ERROR exit 1, no failing example")
+    end
+
+    it "calls a harness that refused its options an error, whatever the flags" do
+      out, _, status = mutate("true", "--linux", "--linux-args", "--bogus", "--any-failure-kills")
+      expect(out).to include("ERROR exits 64")
+      expect(status.exitstatus).to eq(1)
+    end
+
+    it "runs origin/main's copy, and not what a tag of that name holds" do
+      shadow_main
+      out, err, = mutate("true", flags: %w[--skip-baseline])
+      expect(err).to include("running origin/main's copy")
+      expect(out).to include("SURVIVED")
+      expect(File).not_to exist("#{@dir}/ran")
     end
 
     it "keeps control characters in the output out of the verdict" do

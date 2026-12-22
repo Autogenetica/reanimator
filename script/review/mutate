@@ -58,9 +58,10 @@
 #   ERROR          the command failed some other way (it crashed, or Docker,
 #                  apt or bundle failed), which says nothing about the guard;
 #                  pass --any-failure-kills for a command that is not RSpec.
-#                  Under --linux, exit 125 is ERROR whatever the flags say:
-#                  the harness could not set up, or the command itself exited
-#                  125, and the two cannot be told apart
+#                  Under --linux, exits 64 and 125 are ERROR whatever the
+#                  flags say: the harness refused its options or could not
+#                  set up, or the command itself exited with that status, and
+#                  the two cannot be told apart
 #   DID NOT APPLY  `from` does not occur exactly once in the file, or the
 #                  file is missing, a symbolic link, or outside the copy; a
 #                  silent non-applying mutant reads as killed or survived
@@ -120,6 +121,9 @@ module Review
     # The directory a trusted copy runs from. It is recognised by where this
     # script is, never by a variable, which could name anything.
     COPY_PREFIX = "reanimator-review-main."
+    # In full: a tag or a branch named origin/main, which fetching a fork can
+    # bring in, would win over the short name.
+    MAIN = "refs/remotes/origin/main"
 
     module_function
 
@@ -135,8 +139,13 @@ module Review
 
     # @return [String] the checkout this was started from
     def ensure!(argv, untrusted:)
-      root = ENV["REANIMATOR_REVIEW_ROOT"] || File.expand_path("../..", __dir__)
-      system("git", "-C", root, "fetch", "--quiet", "origin", "main", err: File::NULL) or
+      root = ENV["REANIMATOR_REVIEW_ROOT"].to_s
+      if root.empty?
+        root = File.expand_path("../..", __dir__)
+      else
+        warn "mutate: main and the default source tree come from #{root} (REANIMATOR_REVIEW_ROOT)."
+      end
+      system("git", "-C", root, "fetch", "--quiet", "origin", "refs/heads/main", err: File::NULL) or
         warn "mutate: warning: could not fetch origin/main; trusting the last one fetched."
       if untrusted
         warn "mutate: running this checkout's copies of mutate and linux (--self). UNTRUSTED: the tree under review can change them."
@@ -166,7 +175,7 @@ module Review
     end
 
     def show(root, tool)
-      text = IO.popen(["git", "-C", root, "show", "origin/main:script/review/#{tool}"], err: File::NULL, &:read)
+      text = IO.popen(["git", "-C", root, "show", "#{MAIN}:script/review/#{tool}"], err: File::NULL, &:read)
       $?.success? ? text.b : nil
     end
   end
@@ -225,7 +234,7 @@ module Review
   # never leaves it running.
   class Runner
     LINUX = File.expand_path("linux", __dir__)
-    HARNESS_FAILED = 125 # script/review/linux's exit when it could not set up
+    HARNESS_FAILED = [64, 125].freeze # script/review/linux's exits when it refused its options, or could not set up
     STOP_GRACE = 10 # seconds between TERM and KILL
     KEPT = 4_000_000 # bytes of output kept, the last ones
     DRAIN_GRACE = 2 # seconds to finish reading output after the command exits
@@ -297,7 +306,7 @@ module Review
     # origin/main's commit and today's UTC day, read once per session.
     def seed_key
       @seed_key ||= begin
-        main = IO.popen(["git", "-C", @root, "rev-parse", "--short=12", "origin/main"], err: File::NULL, &:read).strip
+        main = IO.popen(["git", "-C", @root, "rev-parse", "--short=12", Trust::MAIN], err: File::NULL, &:read).strip
         "#{main}-#{Time.now.utc.strftime("%Y%m%d")}"
       end
     end
@@ -348,7 +357,6 @@ module Review
   # command against each.
   class Mutate
     LABELS = {killed: "killed", survived: "SURVIVED", timeout: "TIMEOUT", error: "ERROR", not_applied: "DID NOT APPLY"}.freeze
-    HARNESS_FAILURE = "exits 125 (script/review/linux could not set up, or the command itself exited 125)"
 
     def initialize(options)
       @options = options
@@ -388,14 +396,20 @@ module Review
     def with_copy
       Dir.mktmpdir("reanimator-mutate") do |dir|
         copy = File.join(File.realpath(dir), "src")
-        @files.each do |f|
-          from = File.join(@options.fetch(:src), f)
-          to = File.join(copy, f)
-          FileUtils.mkdir_p(File.dirname(to))
-          File.symlink?(from) ? File.symlink(File.readlink(from), to) : FileUtils.cp(from, to, preserve: true)
-        end
+        copy_files(copy)
         yield copy
       end
+    end
+
+    def copy_files(copy)
+      @files.each do |f|
+        from = File.join(@options.fetch(:src), f)
+        to = File.join(copy, f)
+        FileUtils.mkdir_p(File.dirname(to))
+        File.symlink?(from) ? File.symlink(File.readlink(from), to) : FileUtils.cp(from, to, preserve: true)
+      end
+    rescue SystemCallError => e
+      raise PlanError, "could not copy the tracked files: #{e.message}"
     end
 
     def baseline_passes?(runner)
@@ -403,7 +417,7 @@ module Review
       run = with_copy { |copy| runner.call(copy) }
       return true if run.status.success? && !run.timed_out
       why = if run.timed_out then "times out"
-      elsif harness_failed?(run) then "#{HARNESS_FAILURE},"
+      elsif harness_failed?(run) then "#{harness_failure(run)},"
       else "fails"
       end
       warn "mutate: the command #{why} on the unmutated tree, so no mutant can be judged:"
@@ -440,13 +454,18 @@ module Review
       detail = [summary(run), (run.escaped ? "(a process that left its group still holds the output and may still be running)" : nil)].reject { |s| s.to_s.empty? }.join(" ")
       return [:timeout, "after #{@options[:timeout]}s #{detail}".rstrip] if run.timed_out
       return [:survived, detail] if run.status.success?
-      return [:error, "#{HARNESS_FAILURE}: #{last_line(run)}"] if harness_failed?(run)
+      return [:error, "#{harness_failure(run)}: #{last_line(run)}"] if harness_failed?(run)
       return [:killed, detail] if @options[:any_failure_kills] || specs_failed?(run.output)
       [:error, "exit #{run.status.exitstatus || run.status.termsig && "signal #{run.status.termsig}"}, no failing example: #{last_line(run)}"]
     end
 
     def harness_failed?(run)
-      @options[:linux] && run.status.exitstatus == Runner::HARNESS_FAILED
+      @options[:linux] && Runner::HARNESS_FAILED.include?(run.status.exitstatus)
+    end
+
+    def harness_failure(run)
+      code = run.status.exitstatus
+      "exits #{code} (script/review/linux refused its options or could not set up, or the command itself exited #{code})"
     end
 
     def last_line(run)
