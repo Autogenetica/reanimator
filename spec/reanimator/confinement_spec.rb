@@ -362,15 +362,24 @@ RSpec.describe Reanimator::Confinement do
       it "finds configs and repositories behind a directory the checkout links to" do
         git = "[remote \"o\"]\n\turl = https://x:GITTOKEN@h/foo.git\n" # trufflehog:ignore - fake credential fixture
         outside = File.realpath(make_repo(files: {"bundle/config" => %(BUNDLE_X__COM: "T"\n), "cache/foo-1/config" => git, "cache/foo-1/HEAD" => "ref", "cache/other/config" => "mine",
-                                                  "gems/ruby/3.4.0/cache/bundler/git/a-1/config" => git, "clone/config" => git, "clone/HEAD" => "ref"}))
-        origin = File.realpath(make_repo(files: {"engines/a/vendor/x" => "", "vendor/x" => ""}))
-        {".bundle" => "bundle", "vendor/cache" => "cache", "engines/a/vendor/bundle" => "gems", "vendor/clone" => "clone"}.each { |link, target| File.symlink("#{outside}/#{target}", "#{origin}/#{link}") }
+                                                  "gems/ruby/3.4.0/cache/bundler/git/a-1/config" => git, "clone/config" => git, "clone/HEAD" => "ref",
+                                                  "engine/.bundle/config" => %(BUNDLE_X__COM: "T"\n), "noted/config" => %(# ours\nBUNDLE_X__COM: "T"\n)}))
+        origin = File.realpath(make_repo(files: {"engines/a/vendor/x" => "", "vendor/x" => "", "sub/x" => ""}))
+        {".bundle" => "bundle", "vendor/cache" => "cache", "engines/a/vendor/bundle" => "gems", "vendor/clone" => "clone",
+         "engines/b" => "engine", "sub/.bundle" => "noted"}.each { |link, target| File.symlink("#{outside}/#{target}", "#{origin}/#{link}") }
         plan = described_class.layout(workspace: workspace, host: env, secrets: Reanimator::Secrets.none, keep: [], origin: origin)[:filtered].to_h
 
         clean = "[remote \"o\"]\n\turl = https://h/foo.git\n"
         expect(plan).to include("#{outside}/bundle/config" => "", "#{outside}/cache/foo-1/config" => clean, "#{outside}/clone/config" => clean,
+          "#{outside}/engine/.bundle/config" => "", "#{outside}/noted/config" => "",
           "#{outside}/gems/ruby/3.4.0/cache/bundler/git/a-1/config" => clean)
         expect(plan).not_to include("#{outside}/cache/other/config")
+      end
+
+      it "looks for gems where this process does too, but not to plan the proof" do
+        allow(Gem).to receive(:path).and_return(["/repository/vendor/bundle"])
+        expect(described_class.gem_path({"GEM_PATH" => "/gems"})).to include("/gems", "/repository/vendor/bundle")
+        expect(described_class.gem_path({"GEM_PATH" => "/gems", described_class::PROOF => "1"})).not_to include("/repository/vendor/bundle")
       end
 
       it "looks for the gemrc a distribution's Ruby reads" do
@@ -629,8 +638,14 @@ RSpec.describe Reanimator::Confinement do
       ["#{repo}/.bundle/config", "#{repo}/rc", "#{repo}/gems/cache/bundler/git/x/config", "#{repo}/home/.gemrc", "#{repo}/home/.netrc"].each { |link| File.symlink("/usr/bin/mount", link) }
       allow(Reanimator::CheckEnvironment).to receive(:base).and_return(Reanimator::CheckEnvironment.base.merge("BUNDLE_APP_CONFIG" => "#{repo}/.bundle",
         "GEM_HOME" => "#{repo}/gems", "GEM_PATH" => "#{repo}/gems", "BUNDLE_PATH" => "#{repo}/gems", "GEMRC" => "#{repo}/rc", "RBENV_ROOT" => "#{repo}/rbenv", "HOME" => "#{repo}/home"))
+      planned = []
+      watched = broken { |script| script }
+      watched.define_singleton_method(:prefix) { |**plan| Reanimator::Confinement::Linux.prefix(**plan).tap { planned << plan[:host] } }
 
-      expect(failure_of(Reanimator::Confinement::Linux)).to be_nil
+      expect(failure_of(watched)).to be_nil
+      expect(planned.size).to eq(2)
+      expect(planned.map(&:values).flatten.grep(/\A#{Regexp.escape(repo)}/)).to be_empty
+      expect(planned).to all(include(Reanimator::Confinement::Linux::PROOF))
     end
 
     it "is proven with more cached git sources than one argument holds" do
