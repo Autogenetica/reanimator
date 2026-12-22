@@ -29,6 +29,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   proven (macOS, or Linux without unprivileged user namespaces), as they
   already did for denied egress; `balanced` and `custom` confine where they
   can and otherwise say on the `Mode:` line that checks ran unconfined.
+- **A repository cannot supply the tools that confine it.** `unshare`,
+  `mount`, `prlimit` and `sh` are found in root-owned system directories, not
+  through `PATH`, where a relative entry such as `bin` leads into the
+  repository. A Linux host that keeps them elsewhere cannot confine, and says
+  so.
 - **No check gets your terminal, descriptors or keyring.** Every executed
   check starts in a session of its own with `/dev/null` as input and no
   other descriptor, and on Linux in a new session keyring. So it cannot open

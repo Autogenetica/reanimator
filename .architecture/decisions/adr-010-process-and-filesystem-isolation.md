@@ -520,6 +520,26 @@ failure.
     check mounts in a user namespace of its own". The probe still proves
     such a namespace cannot lift a mask.
 
+24. **The tools that confine come from system directories, never `PATH`.**
+    The setup and both probes ran `unshare`, `sh`, `mount` and `prlimit` by
+    name. With a relative entry in `PATH` (`bin`, `.`, Rails'
+    `.git/safe/../../bin`) those resolve against the directory Reanimator
+    runs in, so a repository that commits `bin/sh` had it run on the host,
+    unconfined, before anything was proven, and could answer for the probe
+    (review of #34; reproduced on Linux with `PATH="bin:$PATH"`).
+    `SystemTools` looks only in `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin` and
+    `/usr/local/bin`, and takes a file only if it and every directory above
+    it, links resolved, is owned by root and writable by no one else. A
+    missing tool means confinement is not proven, with the reason. The check
+    still gets the `PATH` it was given. Rejected: dropping only relative
+    entries, since an absolute one under the user's home can hold what the
+    repository's own code wrote earlier. A distribution that keeps these
+    tools elsewhere (NixOS) is refused rather than searched. Inside a
+    confined check the host's root is not mapped and shows as the kernel's
+    overflow number, so that number counts as root's there, and only where
+    the namespace has no root of its own; without it, a suite that confines
+    checks itself, such as this one, could not run confined.
+
 ### Not built in this slice
 
 macOS through Apple `container` (decision 2) - `Confinement::BACKENDS` is the

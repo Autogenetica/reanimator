@@ -132,6 +132,9 @@ disclosure timeline.
   - A probe proves each of these on the host, once per process, before any
     check is trusted to it. For the process limit, the probe starts more
     processes than it allows and counts what ran.
+  - The programs that confine a check, and prove it, come only from system
+    directories that root owns and no one else can write, never from `PATH`,
+    where a relative entry would find the repository's own `bin/sh`.
 - **Confinement follows the posture.**
   - `strict` and `local` require it. Where it cannot be proven (macOS, Linux
     without unprivileged user namespaces, or running as root), Reanimator

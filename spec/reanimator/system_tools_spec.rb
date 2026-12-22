@@ -26,6 +26,33 @@ RSpec.describe Reanimator::SystemTools do
     expect(described_class.trusted?("/usr/bin")).to be(true)
   end
 
+  # One rule broken at a time, on /usr/bin/tool or a directory above it.
+  describe "each rule by itself" do
+    def trusted_with(entries = {}, unmapped: nil)
+      allow(File).to receive(:realpath) { |path| path }
+      allow(File).to receive(:stat) do |path|
+        uid, mode = entries.fetch(path, [0, 0o755])
+        instance_double(File::Stat, uid: uid, mode: mode)
+      end
+      allow(described_class).to receive(:unmapped_uid).and_return(unmapped)
+      described_class.trusted?("/usr/bin/tool")
+    end
+
+    it "asks for root's file, writable by no one else, all the way up" do
+      expect(trusted_with).to be(true)
+      expect(trusted_with({"/usr/bin/tool" => [1000, 0o755]})).to be(false)
+      expect(trusted_with({"/usr/bin/tool" => [0, 0o775]})).to be(false)
+      expect(trusted_with({"/usr/bin/tool" => [0, 0o757]})).to be(false)
+      expect(trusted_with({"/usr" => [1000, 0o755]})).to be(false)
+      expect(trusted_with({"/" => [0, 0o777]})).to be(false)
+    end
+
+    it "takes the unmapped user for root only where there is one" do
+      expect(trusted_with({"/usr" => [65_534, 0o755]}, unmapped: 65_534)).to be(true)
+      expect(trusted_with({"/usr" => [65_534, 0o755]})).to be(false)
+    end
+  end
+
   it "has no tool that is not installed in one of those directories" do
     expect(described_class.path("reanimator-no-such-tool")).to be_nil
   end

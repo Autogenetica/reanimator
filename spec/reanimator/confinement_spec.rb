@@ -583,9 +583,16 @@ RSpec.describe Reanimator::Confinement do
       expect(proven).to be_nil
       expect(File.exist?(planted)).to be(false)
       expect(argv.first).to eq(Reanimator::SystemTools.path("unshare"))
+      expect(argv[-4]).to eq(Reanimator::SystemTools.path("sh"))
       expect(argv[-2]).to start_with("check_path=$PATH\nPATH=")
     ensure
       FileUtils.rm_f(planted) if planted
+    end
+
+    it "is not proven without a tool in a system directory, and says which" do
+      allow(Reanimator::SystemTools).to receive(:path).and_call_original
+      allow(Reanimator::SystemTools).to receive(:path).with("prlimit").and_return(nil)
+      expect(described_class::Linux.unproven(net: false)).to start_with("prlimit not found in a root-owned system directory")
     end
 
     it "proves every property before it is trusted" do
