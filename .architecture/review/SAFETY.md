@@ -27,7 +27,7 @@ problem.
 | `claude-safe` | the kernel: a hard `RLIMIT_NPROC` and a utility CPU clamp, inherited by every subprocess and in-process subagent; not raisable by a non-root process | a fork bomb or runaway in Claude's own process tree, including an unconfined `--execute` | work run by other daemons (Docker/OrbStack, Apple container), or a Claude started without it |
 | The guard hook (`script/safety/guard`) | Claude Code, before each Bash call | risky work (`--execute`, any `reanimator` command, `bin/ci`, `script/review`, `docker`, `container`, `rspec`, `rake`) in a session not started under `claude-safe`; detaching (`nohup`, `setsid`, `launchctl`); `sudo`; changing limits or runtime settings; `docker run`/`create` without positive `--pids-limit`, `--memory` and `--cpus`, and Apple `container` without the last two; Docker commands it does not recognise, including `build` and `compose up`; `--allow-unconfined`; changes to these safety files | commands inside a script it runs, or obfuscated commands; a session whose checkout does not register it (below). It is a tripwire; the kernel limit is the boundary, except for containers, which have only this and the daemon caps |
 | Deny rules (`.claude/settings.json`) | Claude Code's permissions | Claude editing the settings, the hook or the launcher | changes made through a reviewed pull request |
-| Daemon caps | OrbStack's settings; `--pids-limit`, `--memory`, `--cpus` per container; Apple container's `--memory`/`--cpus` | a runaway inside Docker or a VM exhausting the host | an owner who raises them |
+| Daemon caps | OrbStack's settings; `--pids-limit`, `--memory`, `--cpus` per container, which `bin/ci` and `script/review/linux` always set; Apple container's `--memory`/`--cpus` | a runaway inside Docker or a VM exhausting the host | an owner who raises them |
 | The lab account (`script/safety/lab`) | macOS: per-user process limits and file permissions | hostile fixtures reaching the owner's process table or home | a fixture using up CPU, memory or disk, which the account does not cap; a privilege escalation |
 | `--allow-unconfined` (**not built yet**: PR #34 will amend ADR-010, decision 1) | Reanimator, once merged | `balanced` silently running a repository's code unconfined. Until then it still does on a Mac, where the process limit is all that contains it | an owner who passes it; the hook already refuses it from agents |
 
@@ -79,6 +79,15 @@ Nothing enforces these; they are what each agent's brief must say.
 
 - Hostile fixtures run only in the lab account, a capped container, or a
   remote (cloud) agent: never in the owner's account, under any posture.
+- Such a fixture starts with `[ -e /etc/reanimator-review-sandbox ] || exit
+  99`, a file `script/review/linux` creates in its container, so it does
+  nothing if it ends up on the host. Exit 99 means "did not run", never
+  "held". (The lab account has no such file; a fixture for it checks
+  `id -un` instead.)
+- Scratch repositories are made with `--template=`. On 2026-12-21 two
+  reviewers of PR #35 each wrote a test `pre-push` hook into a clone, where
+  the owner's git template had put a link to their dotfiles; it became the
+  hook of every repository on the machine.
 - At most one Docker- or VM-heavy agent at a time, and two agents in all.
 - Any fork failure, or a process count or load far above normal, stops every
   agent immediately, and the owner is told.

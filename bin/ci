@@ -6,19 +6,184 @@
 #   bin/ci test       the Ruby matrix only
 #   bin/ci steward    self-stewardship only
 #   bin/ci secrets    secret scanning only
+#   bin/ci --self ... run this checkout's bin/ci, not origin/main's
+#   bin/ci --online-install ...
+#                     let a job's gem install use the network (see below)
+#
+# The script that decides whether a commit passes cannot be one that commit
+# wrote, or a pull request could make itself pass. So bin/ci runs
+# origin/main's copy of itself whenever this checkout's differs, and says
+# which copy ran. --self runs this checkout's copy instead, for developing
+# bin/ci itself, and labels the run untrusted.
 #
 # Like a pull_request run, it tests HEAD merged into origin/main (fetched
 # first), on a throwaway clone made outside the checkout: uncommitted edits
 # cannot make a run pass, nothing a job writes lands here, and it works the
-# same from a git worktree. Commit first, then run. Needs Docker.
+# same from a git worktree. Commit first, then run from the checkout (the
+# repository is the one the current directory is in, or REANIMATOR_CI_ROOT).
+# Needs Docker.
 #
 # Containers match the host's architecture (aarch64 on Apple silicon) where
 # hosted runners are x86_64. No gem in the bundle builds a native extension
 # today; if one does, add --platform linux/amd64 to docker run.
+#
+# The tree under test never gets the network. Its gems install offline from
+# a seed built from origin/main, and its jobs run with --network none, so
+# its Gemfile, Rakefile and specs cannot reach this machine's services
+# (host.docker.internal) or anything else. If the offline install fails,
+# for whatever reason (a gem the seed lacks, no seed, a Gemfile that
+# misbehaves offline), the job fails and says why; it is never retried with
+# the network. --online-install lets the install step use the network, so
+# the tree's Gemfile and gemspec can reach this machine while it runs; the
+# job itself stays offline, and the run's last line says the host was
+# exposed. Hosted CI differs in two ways: its runner has the network
+# throughout but no maintainer's services behind it, and it resolves gems
+# fresh on every run, where the seed here is rebuilt once a day (and on
+# every new main). Secret scanning keeps the network: TruffleHog verifies a
+# candidate secret by trying it against its provider, which is how it tells
+# a live secret from a dead one; it reads the tree as data and runs none of
+# it, but a verifier can be pointed at a host named in a committed string,
+# this machine's own services (host.docker.internal) included.
+#
+# Lines starting "  | " are what a container, or git reading the tree,
+# printed, with control characters
+# removed, so the tree under test cannot write a line that reads as bin/ci's
+# own. The verdict is the last line of standard output, passed or failed.
 set -euo pipefail
 IFS=$'\n\t'
 
-ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+# From the start: without a trap, bash drops an interrupt that arrives while
+# a command that survives it (git, say) is running, and carries on.
+# A closed output (bin/ci | head) and a hangup end the run the same way.
+trap 'exit 130' INT TERM HUP
+trap 'exit 141' PIPE
+
+# Git exports GIT_DIR and the like to hooks, and they override `git -C`: run
+# from a hook, everything meant for the throwaway clone would happen in the
+# real repository instead.
+names="$(git rev-parse --local-env-vars)" # on its own, so that a failure ends the run
+for name in $names; do unset "$name"; done
+# A replace ref would swap main's files for another commit's, full name or not.
+export GIT_NO_REPLACE_OBJECTS=1
+unset CDPATH # it makes cd print, and go elsewhere
+
+# In full: a tag or a branch named origin/main, which fetching a fork can
+# bring in, would win over the short name. Fetches name it too, since a
+# clone of one branch would otherwise leave it as it was.
+MAIN=refs/remotes/origin/main
+
+# Not from this script's path: a trusted copy runs from outside the
+# checkout, and a path inside it is the commit under test's to redirect.
+ROOT="${REANIMATOR_CI_ROOT:-$(git rev-parse --show-toplevel)}"
+ROOT="$(cd "$ROOT" && pwd)"
+
+self=0
+jobs=()
+online=0
+ONLINE_USED=0
+COPY=""
+for arg in "$@"; do
+  case "$arg" in
+    --self) self=1 ;;
+    --online-install) online=1 ;;
+    *) jobs+=("$arg") ;;
+  esac
+done
+
+# The directory a trusted copy runs from. It is recognised by where this
+# script is, never by a variable, which could name anything.
+COPY_PREFIX=reanimator-ci-main
+own_copy() {
+  local dir
+  dir="$(cd "$(dirname "$0")" && pwd)"
+  case "$(basename "$dir")" in "$COPY_PREFIX".*) printf '%s' "$dir" ;; esac
+}
+
+# Every container is named, so Ctrl-C can remove it: a killed docker client
+# leaves its container running, network and all.
+TREE=""
+CONTAINERS=()
+VOLUMES=()
+CREATING=""
+PULLING=""
+INTERRUPTED=""
+cleanup() {
+  local name
+  trap '' INT TERM HUP PIPE
+  # A container still being created cannot be removed yet, and its client
+  # would create it after the removal: let it finish first.
+  [ -z "$CREATING" ] || wait "$!" || true
+  [ -z "$PULLING" ] || kill "$!" 2>/dev/null || true
+  for name in "${CONTAINERS[@]+"${CONTAINERS[@]}"}"; do
+    docker rm -f "$name" >/dev/null 2>&1 || true
+  done
+  for name in "${VOLUMES[@]+"${VOLUMES[@]}"}"; do
+    # A container being removed holds its volumes a moment longer.
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      docker volume rm -f "$name" >/dev/null 2>&1 && break
+      sleep 0.3
+    done
+  done
+  wait
+  [ -z "$TREE" ] || rm -rf "$TREE"
+  [ -z "$COPY" ] || rm -rf "$COPY"
+  name="$(own_copy)"
+  [ -z "$name" ] || rm -rf "$name"
+  [ -z "$INTERRUPTED" ] || echo "bin/ci: interrupted$(exposure)" || true
+}
+trap cleanup EXIT
+# Docker's PID 1 ignores SIGINT, so without this Ctrl-C would end one
+# container and bash would start the next job. The message waits for the end
+# of cleanup, so that it is the last line whatever was still printing.
+trap 'INTERRUPTED=1; exit 130' INT TERM HUP
+
+# The note every last line carries once --online-install has let a tree's
+# Gemfile run with the network: passed, failed or interrupted alike.
+exposure() {
+  [ "${ONLINE_USED:-0}" = 0 ] ||
+    printf ' (with --online-install: the tree'"'"'s Gemfile and gemspec ran with the network on and could reach this machine)'
+}
+
+# Runs origin/main's bin/ci in place of this one when the two differ. The
+# copy is written to a fresh directory outside the checkout, never into it:
+# the commit under test controls every path there, symlinks included.
+trusted_copy() {
+  if ! git -C "$ROOT" fetch --quiet origin "+refs/heads/main:$MAIN"; then
+    echo "bin/ci: could not fetch origin/main, so there is no trusted bin/ci to run." >&2
+    exit 1
+  fi
+  local main trusted
+  main="$(git -C "$ROOT" rev-parse --short=12 "$MAIN")"
+  if [ "$self" = 1 ]; then
+    echo "bin/ci: running this checkout's bin/ci (--self). UNTRUSTED: the commit under test can change this script, so a pass proves nothing about bin/ci itself." >&2
+    return
+  fi
+  if ! trusted="$(git -C "$ROOT" show "$MAIN:bin/ci")"; then
+    echo "bin/ci: origin/main has no bin/ci to trust; pass --self to run this one, untrusted." >&2
+    exit 1
+  fi
+  if [ "$trusted" = "$(cat "$0")" ]; then
+    echo "bin/ci: running origin/main's bin/ci ($main)." >&2
+    return
+  fi
+  if [ -n "${REANIMATOR_CI_TRUSTED:-}" ]; then
+    echo "bin/ci: origin/main's copy of bin/ci does not match itself; refusing to loop." >&2
+    exit 1
+  fi
+  case "$trusted" in
+    *REANIMATOR_CI_ROOT*) ;;
+    *)
+      echo "bin/ci: origin/main's bin/ci ($main) predates running from outside the checkout, and writing it into the checkout would let the commit under test redirect it. Pass --self to run this one, untrusted." >&2
+      exit 1
+      ;;
+  esac
+  COPY="$(mktemp -d "${TMPDIR:-/tmp}/$COPY_PREFIX.XXXXXX")"
+  printf '%s\n' "$trusted" >"$COPY/ci"
+  echo "bin/ci: this checkout's bin/ci differs from origin/main's; running origin/main's ($main) instead. Pass --self to run this one, untrusted." >&2
+  REANIMATOR_CI_TRUSTED=1 REANIMATOR_CI_ROOT="$ROOT" exec bash "$COPY/ci" "$@"
+}
+trusted_copy "$@"
+
 RUBIES=("3.3" "3.4")
 STEWARD_RUBY="3.4"
 TRUFFLEHOG="ghcr.io/trufflesecurity/trufflehog:3.99.2"
@@ -29,65 +194,289 @@ TRUFFLEHOG="ghcr.io/trufflesecurity/trufflehog:3.99.2"
 # fresh /proc for each check's PID namespace, and the kernel refuses that
 # while Docker covers parts of the container's /proc (/proc/kcore and the
 # like); systempaths=unconfined leaves /proc as a hosted runner has it. Each
-# flag loosens only the throwaway CI container, never the host.
-NAMESPACES=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined)
+# flag loosens only the throwaway CI container, never the host. The seccomp
+# profile, written by build_tree, allows everything but AF_VSOCK sockets,
+# which --network none does not cover, and io_uring, which can open them. The
+# kernel reads 32 bits of the family, so the rule compares only those.
+SECCOMP='{"defaultAction": "SCMP_ACT_ALLOW", "syscalls": [
+  {"names": ["socket"], "action": "SCMP_ACT_ERRNO", "args": [{"index": 0, "value": 4294967295, "valueTwo": 40, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": ["io_uring_setup"], "action": "SCMP_ACT_ERRNO"}]}'
+NAMESPACES=(--security-opt apparmor=unconfined --security-opt systempaths=unconfined)
+
+# What any one container may use, so that nothing a tree under test does (a
+# fork bomb, a runaway spec) can take this machine down with it: Docker's
+# daemon is outside the process limit claude-safe puts on an agent. See
+# .architecture/review/SAFETY.md; script/review/linux sets the same. The
+# output of a container is limited too, and the time of one that runs the
+# tree; the disk it uses is not.
+CAPS=(--pids-limit 2048 --memory 4g --memory-swap 4g --cpus 4)
+TIME_LIMIT=1800 # seconds for one container that runs the tree
+OUTPUT_LIMIT=20000000 # bytes of one container's output that are kept
+
+# A maintainer's proxy, which Docker's client passes into every container,
+# can carry a password: containers that run the tree get none.
+NO_PROXIES=(-e HTTP_PROXY= -e HTTPS_PROXY= -e FTP_PROXY= -e ALL_PROXY= -e NO_PROXY=
+  -e http_proxy= -e https_proxy= -e ftp_proxy= -e all_proxy= -e no_proxy=)
+
+# The user that runs the tree has a new number in every container. The kernel
+# keeps keyrings and counts processes by that number for all containers on
+# the machine, so one run could otherwise fill or plant what a later one uses.
+# shellcheck disable=SC2016 # expanded inside the container
+RUNNER='useradd --create-home --no-log-init --uid $((100000 + RANDOM * 32768 + RANDOM)) runner'
+
+# Marks what a container prints as its own (see the header), and stops
+# keeping it at OUTPUT_LIMIT, so a tree cannot fill this machine with it.
+# shellcheck disable=SC2016 # perl's variables, not the shell's
+tree_output() {
+  perl -e 'my ($left, $start, $held) = (shift, 1, ""); $| = 1;
+    while (sysread(STDIN, my $in, 65536)) {
+      next if $left <= 0;
+      $left -= length $in;
+      $in = $held . $in;
+      $in =~ s/[\x00-\x08\x0b-\x1f\x7f]//g;
+      $in =~ s/\xc2[\x80-\x9f]/?/g; # replaced, since removing one could make another
+      $held = $in =~ s/\xc2\z// ? "\xc2" : "";
+      next if $in eq "";
+      $in =~ s/\n(?=.)/\n  | /gs;
+      $in = "  | $in" if $start;
+      $start = $in =~ /\n\z/;
+      print $in;
+      print(($start ? "" : "\n") . "  | [bin/ci: too much output; the rest is dropped]\n"), $start = 1 if $left <= 0;
+    }
+    print "\n" unless $start' "$OUTPUT_LIMIT"
+}
+
+# Creates and starts a container in the background, so a signal interrupts
+# the wait at once and the trap above removes it. Creating it is a step of
+# its own, in its own process group (set -m), out of Ctrl-C's reach: see
+# cleanup. What it printed is also in $TREE/output.log.
+container() {
+  local name="reanimator-ci-$$-${#CONTAINERS[@]}" status=0
+  CONTAINERS+=("$name")
+  CREATING=1
+  set -m
+  docker create --rm --name "$name" "${CAPS[@]}" "$@" >/dev/null &
+  set +m
+  wait "$!" || status=$?
+  CREATING=""
+  [ "$status" = 0 ] || return "$status"
+  (docker start -a "$name" 2>&1 | tree_output | tee "$TREE/output.log") &
+  wait "$!" || status=$?
+  [ "$status" != 137 ] ||
+    echo "bin/ci: the container was killed: it ran past $TIME_LIMIT seconds or out of memory." >&2
+  return "$status"
+}
+
+# Fetches an image before it is needed, in a step that can be interrupted.
+pull() {
+  local status=0
+  PULLING=1
+  docker pull --quiet "$1" >/dev/null &
+  wait "$!" || status=$?
+  PULLING=""
+  return "$status"
+}
+
+# Git without this user's or this machine's configuration. A filter, hook or
+# merge driver configured there runs on this machine when the tree under test
+# asks for it: with Git LFS set up, a committed .lfsconfig would have the
+# checkout contact a server the tree chose. Hosted CI has none of it either.
+#
+# tree_git is for commands that may print about the tree: git quotes a bad
+# attribute or a path as it is, escape sequences included.
+tree_git() { clean_git -C "$TREE/repo" "$@" 2>&1 | tree_output; }
+clean_git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"; }
+
+# An https URL loses everything before its @; an ssh one keeps the user, which
+# is part of the address, and loses a password.
+without_credentials() {
+  sed -E -e 's#^(https?://)[^/]*@#\1#' -e 's#^([a-z+]+://[^/:@]*):[^/]*@#\1@#'
+}
 
 # Build the tree under test: a clone of HEAD with origin/main merged in, as
 # GitHub builds refs/pull/N/merge. Its origin keeps the real URL, so drift
 # still recognises the repository.
 build_tree() {
-  TREE="$(mktemp -d "${TMPDIR:-/tmp}/reanimator-ci.XXXXXX")"
-  trap 'rm -rf "$TREE"' EXIT
-  # Docker's PID 1 ignores SIGINT, so without this Ctrl-C would end one
-  # container and bash would start the next job.
-  trap 'echo "bin/ci: interrupted" >&2; exit 130' INT TERM
+  # Named before it is made, so an interrupt in between still removes it.
+  local dir="${TMPDIR:-/tmp}/reanimator-ci.$$.$RANDOM$RANDOM"
+  if [ -e "$dir" ] || [ -L "$dir" ]; then
+    echo "bin/ci: $dir already exists; run bin/ci again." >&2
+    exit 1
+  fi
+  TREE="$dir"
+  mkdir -m 700 "$TREE"
+  printf '%s\n' "$SECCOMP" >"$TREE/seccomp.json"
+  NAMESPACES+=(--security-opt "seccomp=$TREE/seccomp.json")
 
-  if ! git -C "$ROOT" fetch --quiet origin main; then
+  if [ "$(git -C "$ROOT" rev-parse --is-shallow-repository)" != false ]; then
+    echo "bin/ci: this is a shallow clone, or git could not say; its missing history could not be scanned or merged. Run git fetch --unshallow first." >&2
+    exit 1
+  fi
+
+  if ! git -C "$ROOT" fetch --quiet origin "+refs/heads/main:$MAIN"; then
     echo "bin/ci: could not fetch origin/main, so there is nothing to test the merge against." >&2
     exit 1
   fi
-  git clone --quiet --no-local "$ROOT" "$TREE/repo"
-  git -C "$TREE/repo" checkout --quiet --detach "$(git -C "$ROOT" rev-parse HEAD)"
-  git -C "$TREE/repo" fetch --quiet "$ROOT" "refs/remotes/origin/main:refs/ci/main"
-  git -C "$TREE/repo" remote set-url origin "$(git -C "$ROOT" remote get-url origin)"
+  # Only the two commits under test, not every branch here: the tree can
+  # read this clone. For the same reason its origin is the URL as configured,
+  # before insteadOf rules put a token in it, without any user or password.
+  clean_git init --quiet --template= -b tree "$TREE/repo"
+  tree_git fetch --quiet --no-tags "$ROOT" HEAD:refs/ci/head "$MAIN:refs/ci/main"
+  tree_git checkout --quiet --detach refs/ci/head
+  clean_git -C "$TREE/repo" remote add origin "$(git -C "$ROOT" config --get remote.origin.url | without_credentials)"
 
   HEAD_SHA="$(git -C "$TREE/repo" rev-parse --short HEAD)"
   MAIN_SHA="$(git -C "$TREE/repo" rev-parse --short refs/ci/main)"
+  MAIN_KEY="$(git -C "$TREE/repo" rev-parse --short=12 refs/ci/main)"
+  SEED_DAY="$(date -u +%Y%m%d)"
   if ! git -C "$TREE/repo" merge-base --is-ancestor refs/ci/main HEAD; then
-    # Pinned here so a personal git config (merge.ff=only, commit signing)
-    # cannot refuse a merge that exists only in this throwaway clone.
-    if ! git -C "$TREE/repo" -c user.name=bin/ci -c user.email=ci@localhost \
-      -c commit.gpgsign=false merge --quiet --no-ff --no-edit refs/ci/main >&2; then
+    if ! tree_git -c user.name=bin/ci -c user.email=ci@localhost \
+      merge --quiet --no-ff --no-edit refs/ci/main; then
       echo "bin/ci: could not merge HEAD $HEAD_SHA with origin/main $MAIN_SHA (see above); rebase first." >&2
       exit 1
     fi
   fi
+  if ! git -C "$TREE/repo" merge-base --is-ancestor refs/ci/main HEAD; then
+    echo "bin/ci: the tree to test does not contain origin/main $MAIN_SHA after the merge; not testing it." >&2
+    exit 1
+  fi
+  chmod -R a+rX "$TREE/repo" # for the container's user, whatever the umask here
   SUBJECT="HEAD $HEAD_SHA merged with origin/main $MAIN_SHA"
 }
 
 # Clone the tree under test inside the container, so the job owns its copy,
 # and keep the real origin, without which drift refuses the snapshot.
+# shellcheck disable=SC2016 # expanded inside the container
 prepare='set -e
 git config --global --add safe.directory "*"
 git clone --quiet --no-local /src ~/work
 git -C ~/work remote set-url origin "$(git -C /src remote get-url origin)"
 cd ~/work
 bundle config set --local path /bundle >/dev/null
-bundle install --quiet'
+bundle install --quiet --local'
+
+# Gems are cached between runs in a seed volume, and the code under test
+# must never be able to write it: a spec that edited a cached gem or dropped
+# a file there would run again in every later job, for every later commit.
+# So only seed_cache writes a seed, from `git archive` of origin/main, whose
+# Gemfile and gemspec were reviewed when they merged. A seed is keyed by
+# Ruby, origin/main's commit and the UTC day, and built once, so a new main
+# or a new day builds a new seed (picking up new gem releases, as hosted
+# CI's fresh resolution would) and an old one is never reused; older seeds
+# are then removed. If main cannot be seeded, each job's offline install
+# fails, unless --online-install lets it fetch the gems itself.
+SEED=""
+seed_cache() {
+  local ruby="$1" volume="reanimator-ci-seed-$1-$MAIN_KEY-$SEED_DAY" old
+  SEED=""
+  if [ "$(docker volume inspect -f '{{index .Labels "reanimator.ci.seed"}}' "$volume" 2>/dev/null)" = "$ruby" ] &&
+    container --network none -v "$volume:/seed:ro" "ruby:$ruby" test -f /seed/.complete; then
+    SEED="$volume"
+    return
+  fi
+  docker volume rm -f "$volume" >/dev/null 2>&1 || true
+  docker volume create --label "reanimator.ci.seed=$ruby" "$volume" >/dev/null
+  git -C "$TREE/repo" archive -o "$TREE/main.tar" refs/ci/main
+  if pull "ruby:$ruby" && container --init \
+    -v "$TREE/main.tar:/main.tar:ro" -v "$volume:/bundle" "ruby:$ruby" timeout -s KILL "$TIME_LIMIT" bash -c 'set -e
+useradd --create-home runner
+chown runner /bundle
+mkdir /home/runner/main
+tar -x -f /main.tar -C /home/runner/main
+chown -R runner /home/runner/main
+exec runuser -u runner -- bash -c "set -e
+cd ~/main
+bundle config set --local path /bundle >/dev/null
+bundle install --quiet
+touch /bundle/.complete"'; then
+    SEED="$volume"
+    remove_older_seeds "$ruby" "$volume"
+  else
+    echo "bin/ci: could not build the Ruby $ruby gem seed from origin/main ($MAIN_SHA); its jobs cannot install offline." >&2
+    docker volume rm -f "$volume" >/dev/null 2>&1 || true
+  fi
+}
+
+# Removes this Ruby's seeds created before the current one and mounted by
+# no container, so a run that is about to use a newer seed keeps it.
+remove_older_seeds() {
+  local ruby="$1" current="$2" created old
+  created="$(docker volume inspect -f '{{.CreatedAt}}' "$current")"
+  for old in $(docker volume ls -q --filter "label=reanimator.ci.seed=$ruby"); do
+    [ "$old" != "$current" ] || continue
+    [[ "$(docker volume inspect -f '{{.CreatedAt}}' "$old")" < "$created" ]] || continue
+    [ -z "$(docker ps -aq --filter "volume=$old")" ] || continue
+    docker volume rm "$old" >/dev/null 2>&1 || true
+  done
+}
 
 # Hosted runners are not root, and specs that expect a permission error only
 # get one from an unprivileged user, so the job runs as one.
 in_ruby() {
-  local ruby="$1" script="$2"
-  docker run --rm --init --pull always --quiet "${NAMESPACES[@]}" \
-    -v "$TREE/repo:/src:ro" \
-    -v "reanimator-ci-bundle-$ruby:/bundle" \
-    -e PREPARE="$prepare" -e SCRIPT="$script" \
-    "ruby:$ruby" bash -c 'set -e
-useradd --create-home runner
+  local ruby="$1" script="$2" seed=() cache missing
+  seed_cache "$ruby"
+  [ -z "$SEED" ] || seed=(-v "$SEED:/seed:ro")
+  # The job's own gem directory. The install step writes it, running the
+  # tree's Gemfile and gemspec, and the job reads it, running the same
+  # tree's code; neither can do anything to the other that the tree's own
+  # specs could not do directly. The job mounts it read-only and copies it
+  # into a /bundle of its own (bundle exec writes binstubs there), and the
+  # volume is removed with the run.
+  cache="reanimator-ci-run-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+  if docker volume inspect "$cache" >/dev/null 2>&1; then
+    echo "bin/ci: a volume named $cache already exists; refusing to reuse it." >&2
+    return 1
+  fi
+  VOLUMES+=("$cache")
+  docker volume create "$cache" >/dev/null
+  if [ "$online" = 1 ]; then
+    ONLINE_USED=1
+    echo "bin/ci: Ruby $ruby: installing gems with the network on (--online-install): the tree's Gemfile and gemspec can reach this machine's services (host.docker.internal) while they install." >&2
+    install_gems "$ruby" "$cache" "" "${NAMESPACES[@]}" "${seed[@]+"${seed[@]}"}" || return 1
+  elif ! install_gems "$ruby" "$cache" --local --network none "${NAMESPACES[@]}" "${seed[@]+"${seed[@]}"}"; then
+    missing="$(grep -o "Could not find gem '[^']*'" "$TREE/output.log" | head -3 | tr '\n' ' ' || true)"
+    if [ -z "$SEED" ]; then
+      echo "bin/ci: Ruby $ruby: there is no gem seed from origin/main, so the gems cannot be installed offline; this job fails. Pass --online-install to fetch them with the network on." >&2
+    elif [ -n "$missing" ]; then
+      echo "bin/ci: Ruby $ruby: the gem seed from origin/main lacks what this tree needs (${missing% }); this job fails. Pass --online-install to fetch it with the network on." >&2
+    else
+      echo "bin/ci: Ruby $ruby: the offline gem install failed (see above); this job fails." >&2
+    fi
+    return 1
+  fi
+  # shellcheck disable=SC2016 # expanded inside the container
+  container --init --network none "${NO_PROXIES[@]}" "${NAMESPACES[@]}" \
+    -v "$TREE/repo:/src:ro" -v "$cache:/installed:ro" \
+    -e PREPARE="$prepare" -e SCRIPT="$script" -e RUNNER="$RUNNER" \
+    "ruby:$ruby" timeout -s KILL "$TIME_LIMIT" bash -c 'set -e
+eval "$RUNNER"
+mkdir /bundle
+cp -a /installed/. /bundle/
 chown -R runner /bundle
 exec runuser -u runner -- bash -c "$PREPARE
 $SCRIPT"'
+}
+
+# Installs the tree's gems into the job's cache, copying the seed in first
+# when it is complete. $3 is --local (offline, from the seed) or empty; the
+# rest are docker options.
+install_gems() {
+  local ruby="$1" cache="$2" offline="$3"
+  shift 3
+  pull "ruby:$ruby" || return 1
+  # shellcheck disable=SC2016 # expanded inside the container
+  container --init "${NO_PROXIES[@]}" "$@" \
+    -v "$TREE/repo:/src:ro" -v "$cache:/bundle" -e OFFLINE="$offline" -e RUNNER="$RUNNER" \
+    "ruby:$ruby" timeout -s KILL "$TIME_LIMIT" bash -c 'set -e
+eval "$RUNNER"
+[ ! -f /seed/.complete ] || cp -a /seed/. /bundle/
+chown -R runner /bundle
+exec runuser -u runner -- bash -c "set -e
+git config --global --add safe.directory \"*\"
+git clone --quiet --no-local /src ~/work
+cd ~/work
+bundle config set --local path /bundle >/dev/null
+bundle install --quiet $OFFLINE"'
 }
 
 # Callers run jobs as `job || ...`, where bash ignores set -e, so a job with
@@ -112,11 +501,11 @@ bundle exec exe/reanimator drift ."
 # finding into a failed job, which the action does on its own.
 job_secrets() {
   echo "== Secret scanning"
-  docker run --rm --init -v "$TREE/repo:/repo:ro" "$TRUFFLEHOG" \
+  docker image inspect "$TRUFFLEHOG" >/dev/null 2>&1 || pull "$TRUFFLEHOG" || return 1
+  container --init -v "$TREE/repo:/repo:ro" "$TRUFFLEHOG" \
     git file:///repo --branch HEAD --results=verified,unknown --fail --no-update
 }
 
-jobs=("$@")
 [ ${#jobs[@]} -gt 0 ] || jobs=(test steward secrets)
 for job in "${jobs[@]}"; do
   case "$job" in
@@ -125,9 +514,10 @@ for job in "${jobs[@]}"; do
   esac
 done
 
-if [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
+if [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]; then
   echo "bin/ci: uncommitted or untracked files are not part of this run; it checks HEAD." >&2
 fi
+[ -z "${REANIMATOR_CI_ROOT:-}" ] || echo "bin/ci: the repository is $ROOT (REANIMATOR_CI_ROOT)." >&2
 build_tree
 echo "bin/ci: testing $SUBJECT"
 
@@ -137,7 +527,9 @@ for job in "${jobs[@]}"; do
 done
 
 if [ ${#failed[@]} -gt 0 ]; then
-  echo "bin/ci: FAILED ($SUBJECT): $(printf '%s ' "${failed[@]}")" >&2
+  failures="$(printf '%s ' "${failed[@]}")"
+  echo "bin/ci: FAILED ($SUBJECT): ${failures% }$(exposure)"
   exit 1
 fi
-echo "bin/ci: all jobs passed ($SUBJECT): $(printf '%s ' "${jobs[@]}")"
+passed="$(printf '%s ' "${jobs[@]}")"
+echo "bin/ci: all jobs passed ($SUBJECT): ${passed% }$(exposure)"
