@@ -1060,6 +1060,17 @@ RSpec.describe Reanimator::Confinement do
       end
     end
 
+    it "runs a check whose checkout is in the user's runtime directory, and hides the rest of that" do
+      visible_directory do |outside|
+        FileUtils.mkdir_p("#{outside}/run/app")
+        File.write("#{outside}/run/app/file", "content")
+        File.write("#{outside}/run/bus", "socket")
+        allow(Reanimator::Confinement::Linux).to receive(:runtime_dir).and_return("#{outside}/run")
+        output, = checked("#{outside}/run/app", "cat file; echo; ls ..; echo new > made && echo wrote; touch ../x 2>/dev/null || echo sealed")
+        expect(output).to eq("content\napp\nwrote\nsealed\n")
+      end
+    end
+
     it "stops a check whose checkout is itself declared a secret" do
       visible_directory do |outside|
         FileUtils.mkdir_p("#{outside}/co")
