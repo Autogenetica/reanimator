@@ -201,10 +201,11 @@ module Reanimator
       def layout(workspace:, host:, secrets:, keep:, origin: nil)
         workspace = File.realpath(workspace)
         homes = homes(host)
+        origin = real(origin.to_s)
         declared = secrets.expanded_paths(host["HOME"] || homes.first).filter_map { |path| real(path) }
+        declared |= copied(declared, origin, workspace)
         needed, declared = declared.partition { |path| needs(path) }
         covering, hidden = declared.partition { |path| inside?(workspace, path) }
-        origin = real(origin.to_s)
         keep = keep.filter_map { |path| real(path) }
           .select { |path| homes.any? { |home| inside?(path, home) && path != home } }
           .reject { |path| hidden.any? { |secret| inside?(path, secret) } }
@@ -224,6 +225,14 @@ module Reanimator
           holding: holding,
           hidden: (hidden + [(origin unless holding)].compact + credential_files(host, homes).filter_map { |path| real(path) } + unreadable + sockets).uniq
         }
+      end
+
+      # The copies of the declared secrets that lie in the checkout.
+      def copied(declared, origin, workspace)
+        return [] unless origin
+
+        moved = Relocation.new(from: origin, to: workspace)
+        declared.select { |path| inside?(path, origin) && path != origin }.filter_map { |path| real(moved.path(path)) }
       end
 
       # The setup script, run as root in the outer namespace.
@@ -445,14 +454,38 @@ module Reanimator
       # BUNDLE_APP_CONFIG points, so it is covered even with that unset. The
       # copy's own were filtered as it was made
       # ({Isolation.copy}), and the original checkout is hidden whole.
-      def bundler_configs(env, homes = homes(env))
+      def bundler_configs(env, homes = homes(env), origin: nil)
         listed = []
         listed << File.join(File.expand_path(env["BUNDLE_APP_CONFIG"]), "config") unless env["BUNDLE_APP_CONFIG"].to_s.empty?
         listed.concat(%w[BUNDLE_CONFIG BUNDLE_USER_CONFIG].filter_map { |name| expanded(env[name]) })
         listed << File.join(expanded(env["BUNDLE_USER_HOME"]), "config") if expanded(env["BUNDLE_USER_HOME"])
         listed.concat(homes.map { |home| File.join(home, ".bundle/config") })
         listed << File.join(env["GEM_HOME"], "config") if absolute?(env["GEM_HOME"])
+        listed.concat(enclosing(origin).map { |dir| File.join(dir, ".bundle/config") }) if origin
         listed.filter_map { |path| real(path) }.uniq
+      end
+
+      # The directories above a checkout, as far as its work tree's top: a
+      # package in a monorepo is checked by itself, and the rest of the
+      # repository stays visible.
+      def enclosing(origin)
+        top = Git.work_tree(origin)
+        dirs = []
+        dirs << (origin = File.dirname(origin)) until origin == top
+        dirs
+      end
+
+      # The config of the repository a checkout belongs to, where it is not
+      # in the checkout: the work tree's top above it, or, for a linked
+      # worktree, the repository it was made from.
+      def repository_configs(origin)
+        git = File.join(Git.work_tree(origin), ".git")
+        git = File.expand_path(File.read(git, 4096)[/\Agitdir: (.+)$/, 1].to_s, File.dirname(git)) if File.file?(git)
+        common = File.join(git, "commondir")
+        shared = File.file?(common) ? File.expand_path(File.read(common, 4096).strip, git) : git
+        [git, shared].uniq.product(%w[config config.worktree]).map { |dir, name| File.join(dir, name) }.select { |path| File.file?(path) }
+      rescue SystemCallError
+        []
       end
 
       # RubyGems' config files, which may name a source with its password
@@ -475,8 +508,8 @@ module Reanimator
       # credential Bundler fetched it with.
       def git_caches(env, homes = homes(env), origin: nil)
         dirs = gem_dirs(env) + configured_dirs(env, homes, origin) + user_cache_dirs(env, homes)
-        dirs.filter_map { |dir| real(dir.to_s) }.uniq.flat_map { |dir| BundlerConfig.git_caches_in(dir) }
-          .filter_map { |path| real(path) }.uniq
+        cached = dirs.filter_map { |dir| real(dir.to_s) }.uniq.flat_map { |dir| BundlerConfig.git_caches_in(dir) }
+        (cached + (origin ? repository_configs(origin) : [])).filter_map { |path| real(path) }.uniq
       end
 
       # GEM_HOME, the gem path, BUNDLE_PATH, and the gem directories of
@@ -487,12 +520,18 @@ module Reanimator
       end
 
       # Where a located config file, or one of the checkout's own, has
-      # Bundler install. A path the checkout names is only filtered for what
-      # it holds, never bound back.
+      # Bundler install, and vendor/bundle beside each, the usual place,
+      # which may be a link to somewhere shared. Bundler reads a relative
+      # path from the directory with the Gemfile: the one that holds a
+      # checkout's .bundle, and the checkout for a config kept elsewhere. A
+      # path the checkout names is only filtered for what it holds, never
+      # bound back.
       def configured_dirs(env, homes, origin)
-        configs = bundler_configs(env, homes)
-        configs += BundlerConfig.under(origin, app_config: env["BUNDLE_APP_CONFIG"]) if origin
-        configs.flat_map { |path| BundlerConfig.install_paths(BundlerConfig.read(path)&.text) }
+        own = origin ? BundlerConfig.under(origin, app_config: env["BUNDLE_APP_CONFIG"]) : []
+        (bundler_configs(env, homes, origin: origin) + own).flat_map do |path|
+          roots = [origin, File.dirname(path, 2)].compact
+          BundlerConfig.install_paths(BundlerConfig.read(path)&.text, roots: roots) + roots.map { |root| File.join(root, "vendor/bundle") }
+        end + [origin && File.join(origin, "vendor/bundle")].compact
       end
 
       # Bundler's user cache, under each home, BUNDLE_USER_HOME or
@@ -516,7 +555,7 @@ module Reanimator
         {
           credentials: credential_files(env, homes).filter_map { |path| real(path) },
           gemrc: gemrc_files(env, homes),
-          config: bundler_configs(env, homes),
+          config: bundler_configs(env, homes, origin: origin),
           git: git_caches(env, homes, origin: origin)
         }
       end
@@ -530,7 +569,7 @@ module Reanimator
       # A located config's path into the checkout names the workspace instead,
       # as the copy's own do.
       def credential_masks(env, homes, moved = nil, origin = nil)
-        planned = bundler_configs(env, homes).map { |path| [path, relocated(BundlerConfig.read(path)&.text, moved)] } +
+        planned = bundler_configs(env, homes, origin: origin).map { |path| [path, relocated(BundlerConfig.read(path)&.text, moved)] } +
           git_caches(env, homes, origin: origin).map { |path| [path, BundlerConfig.read_git(path)&.text] } +
           gemrc_files(env, homes).map { |path| [path, File.file?(path) ? EMPTY_GEMRC : nil] }
         filtered, unreadable = planned.uniq(&:first).partition { |_, text| text }

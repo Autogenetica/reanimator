@@ -230,6 +230,44 @@ RSpec.describe Reanimator::Confinement do
         expect(plan[:keep]).not_to include(outside)
       end
 
+      # Review of #36, round 4.
+      it "finds cached git sources under a relative path, and behind a linked vendor/bundle" do
+        git = "[remote \"origin\"]\n\turl = https://x:GITTOKEN@gems.example/foo.git\n" # trufflehog:ignore - fake credential fixture
+        top = File.realpath(make_repo(files: {"shared/ruby/3.4.0/cache/bundler/git/a-1/config" => git, "linked/ruby/3.4.0/cache/bundler/git/b-1/config" => git,
+                                              "app/.bundle/config" => %(BUNDLE_PATH: "../shared"\n), "app/vendor/x" => "", "conf/config" => %(BUNDLE_PATH: "../shared"\n), "bare/x" => ""}))
+        File.symlink("../../linked", File.join(top, "app/vendor/bundle"))
+        filtered = ->(host, origin) { described_class.layout(workspace: workspace, secrets: Reanimator::Secrets.none, keep: [], origin: origin, host: host)[:filtered].to_h.keys }
+
+        expect(filtered.call(env, "#{top}/app")).to include("#{top}/shared/ruby/3.4.0/cache/bundler/git/a-1/config",
+          "#{top}/linked/ruby/3.4.0/cache/bundler/git/b-1/config")
+        FileUtils.mkdir_p("#{top}/plain/vendor") # no config at all
+        File.symlink("../../linked", "#{top}/plain/vendor/bundle")
+        expect(filtered.call(env, "#{top}/plain")).to include("#{top}/linked/ruby/3.4.0/cache/bundler/git/b-1/config")
+        expect(filtered.call(env.merge("BUNDLE_APP_CONFIG" => "#{top}/conf"), "#{top}/bare")).to include("#{top}/shared/ruby/3.4.0/cache/bundler/git/a-1/config")
+      end
+
+      it "filters the config of the repository around a checkout, and of the one a worktree was made from" do
+        config = "[http]\n\textraheader = AUTHORIZATION: TOKEN\n"
+        top = File.realpath(make_repo(files: {"mono/.git/config" => config, "mono/.git/HEAD" => "", "mono/.bundle/config" => %(BUNDLE_X__COM: "TOKEN"\n),
+                                              "mono/packages/.bundle/config" => %(BUNDLE_X__COM: "TOKEN"\n), "mono/packages/a/x" => "",
+                                              "mono/.git/worktrees/w/commondir" => "../..\n", "mono/.git/worktrees/w/config.worktree" => config}))
+        FileUtils.mkdir_p("#{top}/w")
+        File.write("#{top}/w/.git", "gitdir: #{top}/mono/.git/worktrees/w\n")
+        filtered = ->(origin) { described_class.layout(workspace: workspace, secrets: Reanimator::Secrets.none, keep: [], origin: origin, host: env)[:filtered].to_h }
+
+        expect(filtered.call("#{top}/mono/packages/a")).to include("#{top}/mono/.git/config" => "[http]\n", "#{top}/mono/.bundle/config" => "",
+          "#{top}/mono/packages/.bundle/config" => "")
+        expect(filtered.call("#{top}/w")).to include("#{top}/mono/.git/config" => "[http]\n", "#{top}/mono/.git/worktrees/w/config.worktree" => "[http]\n")
+      end
+
+      it "hides a declared secret's copy as well as the secret" do
+        origin = File.realpath(make_repo(files: {"master.key" => "TOKEN", "a" => ""}))
+        FileUtils.cp_r("#{origin}/.", workspace)
+        plan = described_class.layout(workspace: workspace, host: env, keep: [], origin: origin,
+          secrets: Reanimator::Secrets.new(paths: ["#{origin}/master.key"]))
+        expect(plan[:hidden]).to include("#{origin}/master.key", "#{File.realpath(workspace)}/master.key")
+      end
+
       it "looks for the gemrc a distribution's Ruby reads" do
         allow(described_class).to receive(:real) { |path| path }
         expect(described_class.gemrc_files(env)).to include("/etc/gemrc")

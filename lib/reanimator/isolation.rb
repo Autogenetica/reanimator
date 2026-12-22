@@ -29,7 +29,7 @@ module Reanimator
     # untracked, beside the `path` a check needs; and the config of each git
     # source Bundler cached under the copy (a `vendor/bundle`), whose URL
     # holds the token. A link to one is replaced by the filtered file, since
-    # Bundler would follow it. One that cannot be read safely - too large,
+    # Bundler would follow it, and what it linked to is filtered too. One that cannot be read safely - too large,
     # or holding a NUL byte - is emptied.
     # @param app_config [String, nil] BUNDLE_APP_CONFIG, from Reanimator's own
     #   environment
@@ -170,6 +170,7 @@ module Reanimator
       text = BundlerConfig.relocate(text, from: moved[0], to: moved[1]) if moved && kind == :config
       return false if filtered&.dropped&.zero? && !link && text == filtered.text
 
+      replace(File.realpath(path), text) if link
       replace(path, text)
       true
     end

@@ -106,6 +106,32 @@ RSpec.describe Reanimator::Git do
 
   # Review of #36, round 3: a relative PATH entry, or direnv's
   # `PATH_add bin`, had the repository's own bin/git run on the host.
+  # Review of #36, round 4: `bin/git -> /usr/bin/env` resolved outside the
+  # repository, so it was taken for the user's, and ran bin/rev-parse.
+  it "judges a git by where it stands as well as what it links to, in the whole work tree" do
+    top = File.realpath(make_repo(files: {".git/HEAD" => "", "packages/a/x" => "", "bin/x" => "", "tool/git" => "#!/bin/sh\n"}))
+    File.chmod(0o755, "#{top}/tool/git")
+    File.symlink("/usr/bin/env", "#{top}/bin/git")
+    outside = File.realpath(make_repo)
+    File.symlink("#{top}/bin", "#{outside}/dir")
+    FileUtils.mkdir_p("#{outside}/link")
+    File.symlink("#{top}/tool/git", "#{outside}/link/git")
+    stub_const("ENV", ENV.to_h.merge("PATH" => "#{top}/bin:#{outside}/dir:#{outside}/link:bin"))
+
+    expect(described_class.executable(top)).to be_nil
+    expect(described_class.executable("#{top}/packages/a")).to be_nil
+    expect(described_class.trusted_path("#{top}/packages/a")).to eq(["#{outside}/link"])
+  end
+
+  it "gives git no helper of the repository's, and no reason to run gpg" do
+    root = File.realpath(make_repo(files: {".git/HEAD" => ""}))
+    mine = File.realpath(make_repo(files: {"git" => "#!/bin/sh\necho \"$PATH $*\"\n"}))
+    File.chmod(0o755, "#{mine}/git")
+    stub_const("ENV", ENV.to_h.merge("PATH" => "#{root}/bin:bin:#{mine}"))
+
+    expect(described_class.capture(root, "log", "-1")).to eq("#{mine} -c log.showSignature=false -C #{root} log -1")
+  end
+
   it "never runs a git the repository supplies, and still finds the user's" do
     root = make_repo(files: {"a" => "", "bin/git" => "#!/bin/sh\ntouch #{Dir.tmpdir}/reanimator-planted-git\n"})
     File.chmod(0o755, File.join(root, "bin/git"))

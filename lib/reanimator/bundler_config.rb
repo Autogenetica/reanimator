@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "pathname"
+
 module Reanimator
   # Bundler's files with their credentials left out (ADR-010).
   #
@@ -30,11 +32,11 @@ module Reanimator
       force_ruby_platform forget_cli_options frozen gem.changelog gem.coc gem.mit git.allow_insecure
       global_gem_cache ignore_messages init_gems_rb inline lockfile_checksums no_install no_prune
       path_relative_to_cwd path.system plugins prefer_patch print_only_version_number
-      setup_makes_kernel_gem_public silence_deprecations silence_root_warning update_requires_all_flag
-      jobs redirect retry ssl_verify_mode timeout
+      setup_makes_kernel_gem_public silence_deprecations silence_root_warning update_requires_all_flag verbose
+      cooldown jobs redirect retry ssl_verify_mode timeout
       only with without
-      bin cache_path console gem.ci gem.github_username gem.linter gem.rubocop gem.test gemfile path shebang
-      system_bindir trust-policy version
+      bin cache_path console default_cli_command gem.bundle gem.ci gem.github_username gem.linter gem.rubocop gem.test
+      gemfile lockfile path shebang simulate_version system_bindir trust-policy version
     ].freeze
 
     # As Bundler spells them in a file: `.` is `__`, `-` is `___`.
@@ -47,7 +49,7 @@ module Reanimator
     SETTING = /\A(BUNDLE_[A-Z0-9_]+):[ \t]+(\S.*)\z/
 
     # The settings whose value names a file or directory.
-    PATHS = %w[BUNDLE_PATH BUNDLE_BIN BUNDLE_CACHE_PATH BUNDLE_GEMFILE BUNDLE_SYSTEM_BINDIR].freeze
+    PATHS = %w[BUNDLE_PATH BUNDLE_BIN BUNDLE_CACHE_PATH BUNDLE_GEMFILE BUNDLE_LOCKFILE BUNDLE_SYSTEM_BINDIR].freeze
 
     # Larger than any file Bundler or git writes for one project.
     MAX_BYTES = 64 * 1024
@@ -58,7 +60,8 @@ module Reanimator
     # cache (`~/.bundle/cache`, or BUNDLE_USER_CACHE itself).
     GIT_CACHES = %w[cache/bundler/git/*/config ruby/*/cache/bundler/git/*/config cache/git/*/config git/*/config].freeze
 
-    USERINFO = %r{(\w[\w+.-]*://)[^/\s@]*@}
+    # Up to the last @ before the path, since a password may hold one too.
+    USERINFO = %r{(\w[\w+.-]*://)([^/\s]*)@}
 
     # text    - the file as a check may see it
     # dropped - how many lines were left out
@@ -91,9 +94,15 @@ module Reanimator
     # @return [Filtered]
     def filter_git(text)
       lines = lines_of(text)
-      stripped = lines.map { |line| line.gsub(USERINFO, '\1') }
+      stripped = lines.map { |line| line.gsub(USERINFO) { "#{$1}#{address_user($1, $2)}" } }
       kept = stripped.reject { |line| line.match?(/extraheader/i) }
       Filtered.new(kept.join, (stripped.size - kept.size) + lines.zip(stripped).count { |line, after| line != after })
+    end
+
+    # The user in `ssh://git@host` is part of the address; whatever stands
+    # there in any other URL may be a token.
+    def address_user(scheme, userinfo)
+      scheme.match?(/\A(git\+)?ssh:/i) ? "#{userinfo[/\A[^:]*/]}@" : ""
     end
 
     # The config with each path setting that names a place inside `from`
@@ -119,17 +128,25 @@ module Reanimator
       (moved == path) ? line : "#{key}: #{value.sub(path) { moved }}\n"
     end
 
-    # The directories a config has Bundler install and cache into, when it
-    # names them in full. Bundler before 4 quotes every value; 4 does not.
+    # The directories a config has Bundler install and cache into. Bundler
+    # before 4 quotes every value; 4 does not. A relative one is read from
+    # each directory given: the one with the Gemfile.
     # @param text [String, nil] a config's contents
     # @return [Array<String>]
-    def install_paths(text)
-      lines_of(text.to_s).filter_map do |line|
+    def install_paths(text, roots: [])
+      lines_of(text.to_s).flat_map do |line|
         key, value = line.chomp.match(SETTING)&.captures
-        next unless %w[BUNDLE_PATH BUNDLE_CACHE_PATH].include?(key)
+        next [] unless %w[BUNDLE_PATH BUNDLE_CACHE_PATH].include?(key)
 
-        unquoted(value).then { |path| path if path.start_with?("/") }
+        path = unquoted(value)
+        path.start_with?("/") ? [path] : roots.filter_map { |root| expanded(path, root) }
       end
+    end
+
+    def expanded(path, root)
+      File.expand_path(path, root)
+    rescue ArgumentError # a ~user who does not exist
+      nil
     end
 
     def unquoted(value) = value[/\A(["'])(.*)\1\z/, 2] || value
@@ -175,7 +192,8 @@ module Reanimator
     # @return [Array<String>] absolute paths
     def under(root, app_config: nil)
       patterns = ["**/.bundle/config"]
-      patterns << "**/#{app_config.delete_suffix("/").gsub(/[*?\[\]{}\\]/) { |c| "\\#{c}" }}/config" if relative?(app_config)
+      app_config = Pathname.new(app_config).cleanpath.to_s if relative?(app_config)
+      patterns << "**/#{app_config.gsub(/[*?\[\]{}\\]/) { |c| "\\#{c}" }}/config" if relative?(app_config) && !app_config.start_with?("..")
       (in_tree(root, patterns) + in_tree(root, ["**/config"]).select { |path| written_by_bundler?(path) }).uniq
     end
 
@@ -195,7 +213,7 @@ module Reanimator
     # leaves a token in its `extraheader`.
     def git_caches_under(root)
       in_tree(root, ["**/cache/bundler/git/*/config"]) +
-        in_tree(root, ["**/config"], git: true).select { |path| File.file?(File.join(File.dirname(path), "HEAD")) }
+        in_tree(root, ["**/config", "**/config.worktree"], git: true).select { |path| File.file?(File.join(File.dirname(path), "HEAD")) }
     end
 
     # Every cached git source's config Bundler keeps directly under an

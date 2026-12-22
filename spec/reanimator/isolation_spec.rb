@@ -100,7 +100,8 @@ RSpec.describe Reanimator::Isolation do
     described_class.copy(root, app_config: "ci-bundle") do |copy|
       tokens = Dir.glob("**/*", File::FNM_DOTMATCH, base: copy).select { |path| File.file?(File.join(copy, path)) }
         .select { |path| File.read(File.join(copy, path)).include?("APPTOKEN") }
-      expect(tokens).to eq(["shared/bundle.yml"]) # what the link pointed at, which Bundler no longer reads
+      expect(tokens).to be_empty # what the link pointed at included
+      expect(File.read(File.join(copy, "shared/bundle.yml"))).to eq(%(---\nBUNDLE_PATH: "vendor/bundle"\n))
       expect(File.symlink?(File.join(copy, "linked/.bundle/config"))).to be(false)
       expect(File.read(File.join(copy, "linked/.bundle/config"))).to eq(%(---\nBUNDLE_PATH: "vendor/bundle"\n))
       expect(File.read(File.join(copy, "ci-bundle/config"))).to eq(%(---\nBUNDLE_PATH: "vendor/bundle"\n))

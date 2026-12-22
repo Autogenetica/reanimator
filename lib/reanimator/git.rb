@@ -109,16 +109,44 @@ module Reanimator
       out ? out.split("\n") : []
     end
 
-    # The user's git, by its full path, but never one a repository supplies:
-    # a relative PATH entry (`bin`) resolves against the directory Reanimator
-    # runs in, and an absolute one can name the repository's own (direnv's
-    # `PATH_add bin`).
+    # The user's PATH without what a repository could supply: a relative
+    # entry (`bin`), which resolves against the directory Reanimator runs in,
+    # and a directory in the repository's work tree, by the name given or the
+    # real one (direnv's `PATH_add bin`, in a monorepo at its top). Git gets
+    # it as its PATH too, for the helpers it runs.
+    # @return [Array<String>]
+    def trusted_path(root)
+      trees = [root.to_s, File.realpath(root.to_s)].map { |dir| work_tree(File.expand_path(dir)) }.uniq
+      ENV["PATH"].to_s.split(File::PATH_SEPARATOR).select do |dir|
+        dir.start_with?("/") && [File.expand_path(dir), real(dir)].compact.none? { |place| trees.any? { |tree| within?(place, tree) } }
+      end
+    rescue SystemCallError
+      []
+    end
+
+    # The user's git, or nil. A `git` that is itself a link into the
+    # repository is the repository's.
     # @return [String, nil]
     def executable(root)
-      top = File.realpath(root.to_s)
-      ENV["PATH"].to_s.split(File::PATH_SEPARATOR).select { |dir| dir.start_with?("/") }
-        .map { |dir| File.join(dir, "git") }
-        .find { |path| File.file?(path) && File.executable?(path) && !File.realpath(path).start_with?("#{top}/") }
+      top = work_tree(File.realpath(root.to_s))
+      trusted_path(root).map { |dir| File.join(dir, "git") }
+        .find { |path| File.file?(path) && File.executable?(path) && !within?(real(path), top) }
+    rescue SystemCallError
+      nil
+    end
+
+    # The nearest directory at or above this one that holds a .git, or this
+    # one when none does.
+    def work_tree(dir)
+      top = dir
+      top = File.dirname(top) until File.exist?(File.join(top, ".git")) || top == "/"
+      (top == "/") ? dir : top
+    end
+
+    def within?(path, dir) = path == dir || path.to_s.start_with?("#{dir}/")
+
+    def real(path)
+      File.realpath(path)
     rescue SystemCallError
       nil
     end
@@ -128,7 +156,9 @@ module Reanimator
     def capture(root, *args)
       require "time"
       program = executable(root) or return
-      stdout, _stderr, status = Open3.capture3(program, "-C", root.to_s, *args)
+      # A user who has log show signatures would have it run gpg here.
+      stdout, _stderr, status = Open3.capture3({"PATH" => trusted_path(root).join(File::PATH_SEPARATOR)}, program,
+        "-c", "log.showSignature=false", "-C", root.to_s, *args)
       return nil unless status.success?
       value = stdout.strip
       value.empty? ? nil : value

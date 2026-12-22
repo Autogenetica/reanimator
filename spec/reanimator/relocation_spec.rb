@@ -29,6 +29,26 @@ RSpec.describe Reanimator::Relocation do
     expect(through.path("#{root}/a")).to eq("/copy/a")
   end
 
+  # Review of #36, round 4: a link out is left out of the copy, so a shared
+  # vendor/bundle moved there named nothing.
+  it "names what a link out of the checkout leads to, and moves one that stays inside" do
+    shared = File.realpath(make_repo(files: {"ruby/x" => ""}))
+    File.symlink(shared, File.join(root, "shared"))
+    File.symlink("#{root}/vendor", File.join(root, "inside")) # absolute, so the copy has no such link
+
+    expect(relocation.path("#{root}/shared/ruby")).to eq("#{shared}/ruby")
+    expect(relocation.path("#{root}/shared/later")).to eq("#{shared}/later")
+    expect(relocation.path("#{root}/inside/bundle")).to eq("/copy/vendor/bundle")
+  end
+
+  it "takes a path that is not text, and keeps each string's encoding" do
+    odd = "#{root}/caf\xE9"
+    expect(relocation.path(odd)).to eq("/copy/caf\xE9")
+    moved = relocation.environment("RUBYOPT" => "-I#{odd}:#{root}/b -W0", "PATH" => "#{odd}:/bin")
+    expect(moved).to eq("RUBYOPT" => "-I/copy/caf\xE9:/copy/b -W0", "PATH" => "/copy/caf\xE9:/bin")
+    expect(moved.values.map(&:encoding)).to all(eq(Encoding::UTF_8))
+  end
+
   it "moves each path in a list or an option, and nothing else in the environment" do
     moved = relocation.environment("PATH" => "#{root}/bin:/usr/bin::bin", "GEM_HOME" => "#{root}/.direnv/ruby",
       "GEM_PATH" => "/gems:#{root}/g", "RUBYLIB" => "/x:#{root}/lib", "RUBYOPT" => "-W0 -I#{root}/lib -r #{root}/x -rset",

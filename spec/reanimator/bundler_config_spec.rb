@@ -73,8 +73,8 @@ RSpec.describe Reanimator::BundlerConfig do
     filtered = described_class.filter_git(%([remote "origin"]\n\turl = https://x:GITTOKEN@gems.example/foo.git\n) +  # trufflehog:ignore - fake credential fixture
       %(\tpushurl = ssh://git@gems.example/foo.git\n[http]\n\textraheader = AUTHORIZATION: basic GITTOKEN\n))
 
-    expect(filtered.text).to eq(%([remote "origin"]\n\turl = https://gems.example/foo.git\n\tpushurl = ssh://gems.example/foo.git\n[http]\n))
-    expect(filtered.dropped).to eq(3)
+    expect(filtered.text).to eq(%([remote "origin"]\n\turl = https://gems.example/foo.git\n\tpushurl = ssh://git@gems.example/foo.git\n[http]\n))
+    expect(filtered.dropped).to eq(2)
   end
 
   # Review of #36: `**/.bundle/config` skipped hidden directories (.tools,
@@ -109,11 +109,40 @@ RSpec.describe Reanimator::BundlerConfig do
       .to eq(%(BUNDLE_PATH: /copy/v\nBUNDLE_BIN: "/copy/b"\n))
   end
 
+  it "reads a relative path from each directory that may hold the Gemfile" do
+    expect(described_class.install_paths(%(BUNDLE_PATH: "../shared"\n), roots: ["/app", "/other/x"])).to eq(["/shared", "/other/shared"])
+    expect(described_class.install_paths("BUNDLE_PATH: ~nosuchuser/x\n", roots: ["/app"])).to eq([])
+  end
+
+  it "takes a whole password, @ and all, and keeps the user that is part of an ssh address" do
+    text = "url = https://u:p@TOKEN@h/x\nurl = https://TOKEN@h/x\nurl = ssh://git@h/x\nurl = ssh://git:TOKEN@h/x\nurl = https://h/a@b\n" # trufflehog:ignore - fake credential fixture
+    expect(described_class.filter_git(text).text)
+      .to eq("url = https://h/x\nurl = https://h/x\nurl = ssh://git@h/x\nurl = ssh://git@h/x\nurl = https://h/a@b\n")
+  end
+
+  # Review of #36, round 4: Bundler 4 had settings this list did not.
+  it "keeps every setting the running Bundler names" do
+    require "bundler"
+    named = %i[BOOL_KEYS NUMBER_KEYS ARRAY_KEYS STRING_KEYS].flat_map { |list| Bundler::Settings.const_get(list) }
+    expect(named - described_class::SETTINGS).to be_empty
+    four = %(BUNDLE_LOCKFILE: "alt.lock"\nBUNDLE_SIMULATE_VERSION: "4.0.0"\nBUNDLE_COOLDOWN: "7"\n) # whatever version runs here
+    expect(described_class.filter(four).text).to eq(four)
+    expect(described_class.relocate("BUNDLE_LOCKFILE: /nowhere/alt.lock\n", from: "/nowhere", to: "/copy")).to eq("BUNDLE_LOCKFILE: /copy/alt.lock\n")
+  end
+
+  it "finds a relative app config however it is written" do
+    root = make_repo(files: {"a/.ci/config" => "# Bundler's\n", "b/config" => "x"})
+    %w[.ci ./.ci .ci/ x/../.ci].each do |spelling|
+      expect(described_class.under(root, app_config: spelling)).to eq([File.join(root, "a/.ci/config")])
+    end
+    expect(described_class.under(root, app_config: "../b")).to eq([])
+  end
+
   it "finds every git repository in a tree, a nested checkout's included" do
     root = make_repo(files: {"vendor/cache/foo-abc/config" => "x", "vendor/cache/foo-abc/HEAD" => "ref", "docs/config" => "x",
-                             "other/.git/config" => "x", "other/.git/HEAD" => "ref", "v/cache/bundler/git/a-1/config" => "x"})
+                             "other/.git/config" => "x", "other/.git/HEAD" => "ref", "other/.git/config.worktree" => "x", "v/cache/bundler/git/a-1/config" => "x"})
     expect(described_class.git_caches_under(root).map { |path| path.delete_prefix("#{root}/") })
-      .to contain_exactly("vendor/cache/foo-abc/config", "other/.git/config", "v/cache/bundler/git/a-1/config")
+      .to contain_exactly("vendor/cache/foo-abc/config", "other/.git/config", "other/.git/config.worktree", "v/cache/bundler/git/a-1/config")
   end
 
   it "takes a file name that is not text for a name" do

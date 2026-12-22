@@ -426,7 +426,10 @@ failure.
       directory, so projects that ran on main no longer did. `Relocation`
       now moves every path into the checkout to the copy, in configs and in
       the check's environment alike, resolving links as far as the path
-      exists.
+      exists. Round 4 found it moved too much: a `vendor/bundle` linked to a
+      shared directory was moved to the copy, which leaves such links out,
+      so the path named nothing. A path is judged by where it leads, and one
+      that leads out is named by its real path.
     - **The copy is filtered as it is made** (`Isolation.copy`), for every
       check, confined or not. That covers every `.bundle/config`, in hidden
       directories too (never inside `.git`), and
@@ -468,6 +471,13 @@ failure.
         clones `cache_all` left in `vendor/cache` before Bundler 2.6, and
         each of these files where the environment names it inside the
         checkout.
+      - Round 4 added a relative `path` (what `bundle config set --local path
+        ../shared` writes), read from the directory with the Gemfile; a
+        `vendor/bundle` that is a link; the target of a linked config; and
+        the configs of the repository around the checkout, a monorepo's top
+        or a linked worktree's origin. Hiding that whole repository was
+        rejected: packages use what stands beside them, such as a shared
+        `bin/`.
     - **Bounded input, and nothing in the argument list.** A file over
       64 KiB or 1000 lines, or holding a NUL byte, is not read: it is hidden
       whole, or emptied in the copy. Filtered copies are written to a
@@ -561,7 +571,11 @@ failure.
     system `PATH` and nothing that loads code (`RUBYOPT`, `RUBYLIB`). `git`,
     which Reanimator runs to read a repository, may live anywhere the user
     installed it, so it is found through `PATH`, but never by a relative
-    entry or inside the repository.
+    entry or inside the repository. Round 4 got past that with a committed
+    `bin/git -> /usr/bin/env`, whose real path is the system's, with a
+    monorepo's top `bin/`, and with `bin/gpg` run by git itself. An entry is
+    judged by its name and its real path against the whole work tree, git
+    gets the `PATH` that is left, and is told not to check signatures.
 
 ### Not built in this slice
 

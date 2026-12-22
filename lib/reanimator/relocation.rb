@@ -15,18 +15,21 @@ module Reanimator
     # @param from [String] the checkout
     # @param to [String] the copy
     def initialize(from:, to:)
-      @roots = [File.expand_path(from), real(from)].compact.uniq
-      @to = to
+      @roots = [File.expand_path(from), real(from)].compact.uniq.map(&:b)
+      @to = to.b
     end
 
-    # The path moved, or as given when it is relative or lies elsewhere. The
-    # checkout is known by its name as given and by its real one; a path that
-    # reaches it through some other link is resolved as far as it exists.
+    # Where a path leads once the check runs in the copy: a place in the
+    # checkout moves with it, and one the checkout only links to (a shared
+    # `vendor/bundle`) is named by its real path, since the link is left out
+    # of the copy. A relative path, or one that lies elsewhere, is as given.
+    # Compared as bytes, since a path need not be text.
     def path(given)
-      return given unless given.start_with?("/")
+      return given unless given.b.start_with?("/")
 
-      expanded = File.expand_path(given)
-      inside(expanded) || inside(resolved(expanded)) || given
+      expanded = File.expand_path(given.b)
+      found = resolved(expanded)
+      (inside(found) || (inside(expanded) && found) || given).dup.force_encoding(given.encoding)
     end
 
     # The environment with every path into the checkout moved.
@@ -37,15 +40,19 @@ module Reanimator
     private
 
     def variable(name, value)
-      return value.split(File::PATH_SEPARATOR, -1).map { |entry| path(entry) }.join(File::PATH_SEPARATOR) if LISTS.include?(name)
-      return value.gsub(%r{(?<=\A|\s)(-[Ir]\s*)?(/\S+)}) { "#{$1}#{path($2)}" } if OPTIONS.include?(name)
+      return list(value) if LISTS.include?(name)
+      return value.b.gsub(%r{(?<=\A|\s)(-[Ir]\s*)?(/\S+)}n) { "#{$1}#{list($2)}" }.force_encoding(value.encoding) if OPTIONS.include?(name)
 
       path(value)
     end
 
+    def list(value)
+      value.b.split(File::PATH_SEPARATOR, -1).map { |entry| path(entry) }.join(File::PATH_SEPARATOR).force_encoding(value.encoding)
+    end
+
     def inside(path)
-      root = @roots.find { |dir| path == dir || path.start_with?("#{dir}/") }
-      root && "#{@to}#{path.delete_prefix(root)}"
+      root = @roots.find { |dir| path == dir || path.start_with?("#{dir}/".b) }
+      root && "#{@to}#{path.delete_prefix(root)}".b
     end
 
     # The real path of the part that exists, with the rest as written.
@@ -55,7 +62,7 @@ module Reanimator
         path, name = File.split(path)
         missing.unshift(name)
       end
-      File.join(found, *missing)
+      File.join(found.b, *missing.map(&:b))
     end
 
     def real(path)
