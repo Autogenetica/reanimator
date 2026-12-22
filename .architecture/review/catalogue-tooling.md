@@ -20,7 +20,7 @@ list. Sources name the pull request and round that first found an instance.
   real repository before and after. (#35 r8)
 - **A short ref name means something else.** Test: fetch a fork carrying a
   tag named `origin/main`, and make a local branch of that name; see whose
-  copy of each tool runs. (#35 r9)
+  copy of each tool runs. Do the same with a replace ref. (#35 r9, r12)
 - **What is tested is older or shorter than it says.** Test: a clone that
   fetches one branch, after main moved; a shallow clone. (#35 r10)
 - **A variable quietly changes what is reviewed.** Test: set each variable
@@ -101,6 +101,6 @@ list. Sources name the pull request and round that first found an instance.
   while the tree is running; nothing may be left. (#35 r11)
 - **Cleanup deletes what a variable names.** Test: set each variable the
   tool uses internally to a directory you made, and see if it survives.
-  (#35 r8)
+  Name a checkout like the tool's own temporary directory. (#35 r8, r12)
 - **An interrupted or failed run says less than a finished one.** Test:
   interrupt at every stage and read the last line. (#35 r5, r8)

@@ -65,7 +65,7 @@ do not trust, start main's copy rather than the checkout's:
 # from the checkout under test; the copy goes outside it, never into tmp/,
 # where the change under test controls every path. The ref is given in full:
 # a fork's tag named origin/main would win over the short name
-(d="$(mktemp -d)" && trap 'rm -rf "$d"' EXIT && git fetch -q origin +refs/heads/main:refs/remotes/origin/main && git show refs/remotes/origin/main:bin/ci >"$d/ci" && bash "$d/ci")
+(d="$(mktemp -d)" && trap 'rm -rf "$d"' EXIT && git fetch -q origin +refs/heads/main:refs/remotes/origin/main && git --no-replace-objects show refs/remotes/origin/main:bin/ci >"$d/ci" && bash "$d/ci")
 ```
 
 and run `script/review/linux` and `script/review/mutate` from a checkout of
@@ -110,6 +110,11 @@ These are limits, recorded so that a review does not have to find them again:
   rest, here as on hosted CI.
 - **Starting the pull request's own copy of a tool runs the pull request.**
   So does `--self`, and so does `mutate` without `--linux`.
+- **The secret scan has the network, and the tree can aim it.** TruffleHog
+  tries a candidate secret against the host written beside it, so a committed
+  string can make it contact any address, a service on the maintainer's own
+  machine included, with credentials the tree chose. It runs none of the
+  tree, and has nothing of the maintainer's to send.
 - **Container disk is not limited**, and neither is what `script/review/linux`
   prints: it passes COMMAND's output through as it is.
 - **`--root`, `--network` and `--online-setup` give the tree what they say.**

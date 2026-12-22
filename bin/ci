@@ -42,7 +42,8 @@
 # every new main). Secret scanning keeps the network: TruffleHog verifies a
 # candidate secret by trying it against its provider, which is how it tells
 # a live secret from a dead one; it reads the tree as data and runs none of
-# it, but a verifier can be pointed at a host named in a committed string.
+# it, but a verifier can be pointed at a host named in a committed string,
+# this machine's own services (host.docker.internal) included.
 #
 # Lines starting "  | " are what a container, or git reading the tree,
 # printed, with control characters
@@ -60,7 +61,10 @@ trap 'exit 141' PIPE
 # Git exports GIT_DIR and the like to hooks, and they override `git -C`: run
 # from a hook, everything meant for the throwaway clone would happen in the
 # real repository instead.
-for name in $(git rev-parse --local-env-vars); do unset "$name"; done
+names="$(git rev-parse --local-env-vars)" # on its own, so that a failure ends the run
+for name in $names; do unset "$name"; done
+# A replace ref would swap main's files for another commit's, full name or not.
+export GIT_NO_REPLACE_OBJECTS=1
 unset CDPATH # it makes cd print, and go elsewhere
 
 # In full: a tag or a branch named origin/main, which fetching a fork can
@@ -71,6 +75,7 @@ MAIN=refs/remotes/origin/main
 # Not from this script's path: a trusted copy runs from outside the
 # checkout, and a path inside it is the commit under test's to redirect.
 ROOT="${REANIMATOR_CI_ROOT:-$(git rev-parse --show-toplevel)}"
+ROOT="$(cd "$ROOT" && pwd)"
 
 self=0
 jobs=()
@@ -303,8 +308,8 @@ build_tree() {
   printf '%s\n' "$SECCOMP" >"$TREE/seccomp.json"
   NAMESPACES+=(--security-opt "seccomp=$TREE/seccomp.json")
 
-  if [ "$(git -C "$ROOT" rev-parse --is-shallow-repository)" = true ]; then
-    echo "bin/ci: this is a shallow clone, whose missing history could not be scanned or merged; run git fetch --unshallow first." >&2
+  if [ "$(git -C "$ROOT" rev-parse --is-shallow-repository)" != false ]; then
+    echo "bin/ci: this is a shallow clone, or git could not say; its missing history could not be scanned or merged. Run git fetch --unshallow first." >&2
     exit 1
   fi
 

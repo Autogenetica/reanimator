@@ -142,7 +142,10 @@ trap 'exit 129' HUP
 trap 'exit 141' PIPE # its output was closed, as by | head
 
 # Git exports GIT_DIR and the like to hooks, and they override `git -C`.
-for var in $(git rev-parse --local-env-vars); do unset "$var"; done
+vars="$(git rev-parse --local-env-vars)" # on its own, so that a failure ends the run
+for var in $vars; do unset "$var"; done
+# A replace ref would swap main's files for another commit's, full name or not.
+export GIT_NO_REPLACE_OBJECTS=1
 unset CDPATH # it makes cd print, and go elsewhere
 
 # In full: a tag or a branch named origin/main, which fetching a fork can
@@ -168,7 +171,8 @@ cleanup() {
   # A container still being created cannot be removed yet, and its client
   # would create it after the removal: let it finish first.
   if [ -n "$creating" ] && wait "$!"; then owned=1; fi
-  [ -z "$owned" ] || docker rm -f "$name" >/dev/null 2>&1 || true
+  [ -z "$owned" ] || docker rm -f "$name" >/dev/null 2>&1 ||
+    echo "script/review/linux: warning: could not remove the container $name; it may still be running." >&2
   [ -z "$staged" ] || rm -rf "$staged"
   # The directory a trusted copy runs from. It is recognised by where this
   # script is, never by a variable, which could name anything.

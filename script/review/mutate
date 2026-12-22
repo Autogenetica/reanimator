@@ -129,12 +129,18 @@ module Review
 
     # Git exports GIT_DIR and the like to hooks, and they override `git -C`.
     def forget_git_environment
-      IO.popen(%w[git rev-parse --local-env-vars], &:readlines).each { |name| ENV.delete(name.chomp) }
+      names = IO.popen(%w[git rev-parse --local-env-vars], &:readlines)
+      abort "mutate: git could not list the variables that redirect it" unless $?.success?
+      names.each { |name| ENV.delete(name.chomp) }
+      # A replace ref would swap main's files for another commit's.
+      ENV["GIT_NO_REPLACE_OBJECTS"] = "1"
     end
 
+    # Only a directory that holds nothing else: a checkout can have any name.
     def remove_own_copy
       dir = File.expand_path("../..", __dir__)
-      FileUtils.rm_rf(dir) if File.basename(dir).start_with?(COPY_PREFIX)
+      return unless File.basename(dir).start_with?(COPY_PREFIX)
+      FileUtils.rm_rf(dir) if Dir.children(dir) == ["script"]
     end
 
     # @return [String] the checkout this was started from
@@ -249,7 +255,7 @@ module Review
       @command = command
       @timeout = timeout
       @linux = linux
-      @linux_args = [*("--self" if untrusted), *Shellwords.split(linux_args.to_s)]
+      @linux_args = [*("--self" if untrusted), *split(linux_args)]
       @runs = 0
     end
 
@@ -280,6 +286,12 @@ module Review
     end
 
     private
+
+    def split(arguments)
+      Shellwords.split(arguments.to_s)
+    rescue ArgumentError => e
+      raise PlanError, "--linux-args: #{e.message}"
+    end
 
     def argv(container, copy)
       return ["bash", "-c", @command] unless @linux
@@ -414,7 +426,7 @@ module Review
         FileUtils.mkdir_p(File.dirname(to))
         File.symlink?(from) ? File.symlink(File.readlink(from), to) : FileUtils.cp(from, to, preserve: true)
       end
-    rescue SystemCallError => e
+    rescue SystemCallError, ArgumentError => e # "same file", where case is ignored
       raise PlanError, "could not copy the tracked files: #{e.message.dump}"
     end
 
@@ -439,12 +451,20 @@ module Review
         next [:not_applied, refusal] if refusal
         original = File.binread(path)
         from, to = mutation.from.b, mutation.to.b
-        count = original.scan(from).size
+        count = occurrences(original, from)
         next [:not_applied, "`from` not found in #{mutation.file}"] if count.zero?
         next [:not_applied, "`from` occurs #{count} times in #{mutation.file}; add context so it is unique"] if count > 1
         File.binwrite(path, original.sub(from) { to })
         judge(runner.call(copy))
       end
+    end
+
+    # Overlapping ones included, which String#scan would skip.
+    def occurrences(text, from)
+      count = 0
+      at = -1
+      count += 1 while (at = text.index(from, at + 1))
+      count
     end
 
     # Why a mutation's file cannot be written in the copy, if it cannot: a

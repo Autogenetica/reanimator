@@ -53,7 +53,8 @@ RSpec.describe "the tools that judge a tree" do
         git -C "$tree" log --all --format=%s >"$here/tree.log" 2>/dev/null ;;
       start) [ -z "${FAKE_BYTES:-}" ] || head -c "$FAKE_BYTES" /dev/zero | tr '\\0' x
         printf "${FAKE_OUTPUT:-}"; [ "$2" != -a ] || exit "${FAKE_STATUS:-0}" ;;
-      rm) rm -f "$here/containers/$3" ;;
+      rm) [ -z "${RM_FAILS:-}" ] || exit 1
+        rm -f "$here/containers/$3" ;;
       container) [ -n "${NAME_TAKEN:-}" ] || exit 1 ;;
       volume) [ "$2" != inspect ] || { [ -n "${SEED_LABEL:-}" ] && echo "$SEED_LABEL"; } || exit 1 ;;
       network) echo gone >"$here/offline" ;;
@@ -186,6 +187,32 @@ RSpec.describe "the tools that judge a tree" do
       expect(status).to be_success, err
       expect(err).to include("running origin/main's bin/ci")
       expect(File).not_to exist("#{@dir}/ran")
+    end
+
+    it "runs main's own copy when a replace ref stands in for main" do
+      git("checkout", "-q", "-b", "pr")
+      shadow_main
+      git("update-ref", "refs/replace/#{git("rev-parse", "main")}", "origin/main^{commit}")
+      git("tag", "-d", "origin/main")
+      git("checkout", "-q", "main")
+      [%w[bin/ci secrets], %w[script/review/linux true]].each { |command| run_tool(*command) }
+      write("one.rb", {command: "true", mutations: [{name: "a", file: "lib/a.rb", from: "true", to: "x"}]}.inspect)
+      run_tool("ruby", "script/review/mutate", "#{@dir}/one.rb")
+      expect(File).not_to exist("#{@dir}/ran")
+    end
+
+    it "accepts a relative repository, and stops when git cannot answer" do
+      _, err, status = run_tool("bin/ci", "--self", "secrets", REANIMATOR_CI_ROOT: ".")
+      expect(status).to be_success, err
+      %w[--is-shallow-repository --local-env-vars].each do |question|
+        write("bin/git", <<~SH, mode: 0o755)
+          #!/bin/sh
+          case "$*" in *#{question}*) exit 1 ;; esac
+          PATH="${PATH#*:}" exec git "$@"
+        SH
+        _, _, status = run_tool("bin/ci", "--self", "secrets")
+        expect(status).not_to be_success, question
+      end
     end
 
     it "runs origin/main's copy when this one was edited, and removes it afterwards" do
@@ -439,6 +466,11 @@ RSpec.describe "the tools that judge a tree" do
       end
     end
 
+    it "says so when it cannot remove its container" do
+      _, err, = run_tool("script/review/linux", "--self", "--name", "stuck", "true", RM_FAILS: "1")
+      expect(err).to include("could not remove the container stuck")
+    end
+
     it "leaves a container of the same name alone" do
       write("containers/theirs", "")
       _, _, status = run_tool("script/review/linux", "--self", "--name", "theirs", "true", NAME_TAKEN: "1")
@@ -507,15 +539,16 @@ RSpec.describe "the tools that judge a tree" do
 
     it "says which mutations did not apply, and why" do
       write("repo/twice.rb", "a a")
+      write("repo/overlap.rb", "end\nend\nend\n")
       File.symlink("lib/a.rb", "#{@dir}/repo/link.rb")
       write("outside/a.rb", "true")
       File.symlink("#{@dir}/outside", "#{@dir}/repo/dir")
       commit("shapes")
-      files = {"twice.rb" => "a", "lib/a.rb" => "absent", "link.rb" => "true", "dir/a.rb" => "true", "none.rb" => "true"}
+      files = {"twice.rb" => "a", "overlap.rb" => "end\nend\n", "lib/a.rb" => "absent", "link.rb" => "true", "dir/a.rb" => "true", "none.rb" => "true"}
       write("shapes.rb", {command: "true", mutations: files.map { |file, from| {name: file, file: file, from: from, to: "z"} }}.inspect)
       out, _, status = run_tool("ruby", "script/review/mutate", "#{@dir}/shapes.rb", "--self", "--skip-baseline")
       expect(out).to include("occurs 2 times", "not found in lib/a.rb", "link.rb is a symbolic link",
-        "dir/a.rb resolves outside the copy", "no such file none.rb", "5 did not apply")
+        "dir/a.rb resolves outside the copy", "no such file none.rb", "occurs 2 times in overlap.rb", "6 did not apply")
       expect(status.exitstatus).to eq(1)
     end
 
@@ -528,6 +561,17 @@ RSpec.describe "the tools that judge a tree" do
         _, err, status = run_tool("ruby", "script/review/mutate", "#{@dir}/refused.rb", "--self")
         expect([status.exitstatus, err]).to match([2, message])
       end
+    end
+
+    it "refuses harness options it cannot split" do
+      _, err, status = mutate("true", "--linux", "--linux-args", "'")
+      expect([status.exitstatus, err]).to match([2, /--linux-args: /])
+    end
+
+    it "does not take a checkout for its own temporary copy" do
+      capture("git", "clone", "-q", "#{@dir}/origin.git", "#{@dir}/reanimator-review-main.2")
+      Open3.capture3(env, "ruby", "#{@dir}/reanimator-review-main.2/script/review/mutate", "none.yml")
+      expect(File).to exist("#{@dir}/reanimator-review-main.2/lib/a.rb")
     end
 
     it "pins one seed for the session, and removes the container it named" do
