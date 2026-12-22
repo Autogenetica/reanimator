@@ -30,6 +30,34 @@ RSpec.describe Reanimator::SystemTools do
     expect(described_class.path("reanimator-no-such-tool")).to be_nil
   end
 
+  # A confined check's user namespace maps only the invoking user, so the
+  # host's root is shown as the overflow number there, and nowhere else.
+  describe "the owner it takes for the system" do
+    def unmapped(map, overflow: "65534\n")
+      dir = make_repo(files: {"map" => map, "overflow" => overflow})
+      described_class.unmapped_uid(map: File.join(dir, "map"), overflow: File.join(dir, "overflow"))
+    end
+
+    it "is an unmapped user only where root is not mapped" do
+      expect(unmapped("      1000       1000          1\n")).to eq(65_534)
+      expect(unmapped("         0          0 4294967295\n")).to be_nil
+      expect(unmapped("         0       1000          1\n")).to be_nil
+      expect(unmapped("1000 1000 1\n0 100000 65536\n")).to be_nil
+    end
+
+    it "is never a number the namespace maps, nor one it cannot read" do
+      expect(unmapped("     65534       1000          1\n")).to be_nil
+      expect(unmapped("1000 1000 1\n", overflow: "")).to be_nil
+      expect(unmapped("")).to be_nil
+      expect(described_class.unmapped_uid(map: "/no/such/map")).to be_nil
+    end
+
+    it "is never the invoking user, unless that is root" do
+      skip "running as root" if Process.uid.zero?
+      expect(described_class.system_owner?(Process.uid)).to be(false)
+    end
+  end
+
   def with_path(path)
     saved = ENV["PATH"]
     ENV["PATH"] = path
