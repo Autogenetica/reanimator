@@ -35,6 +35,41 @@ RSpec.describe Reanimator::ExecutionBoundary do
     allow(Reanimator::EgressControl).to receive(:namespace_prefix).and_return(prefix)
   end
 
+  # Review of #36, round 5: the checks of a run share one copy, and one moved
+  # a masked secret's directory for the next to read.
+  it "keeps a declared secret in the checkout from every check of a run" do
+    confine_with
+    root = make_repo(files: {"config/master.key" => "K"})
+    File.write(File.join(root, ".reanimator.yml"), <<~YAML)
+      version: 1
+      intent: maintain
+      profile: generic
+      security:
+        secrets:
+          paths: [#{root}/config/master.key]
+      acceptance:
+        checks:
+          - {id: move, claim: "a", run: "mkdir -p config && mv config moved && mkdir config && echo decoy > config/master.key", required: true}
+          - {id: read, claim: "b", run: "grep -rqx K .", required: true}
+    YAML
+    contract = Reanimator::EffectivePolicyResolver.new(Reanimator::Repository.at(root)).resolve
+    result = Reanimator::BaselineRunner.new(contract, execute: true).run
+
+    expect(result.result_for(:move)).to be_verified
+    expect(result.result_for(:read).status).to eq(:failed)
+  end
+
+  it "tells the confinement the checkout's full path, however it was given" do
+    backend = confine_with
+    root = File.realpath(make_repo(files: {"a" => ""}))
+    Dir.chdir(root) do
+      boundary = described_class.new(egress: Reanimator::EgressControl.for(Reanimator::SecurityPosture[:balanced]),
+        confinement: Reanimator::Confinement.for(Reanimator::SecurityPosture[:balanced], secrets: Reanimator::Secrets.none, net: false))
+      Reanimator::Isolation.copy(".") { |copy| boundary.run("true", workspace: copy, origin: ".", timeout: 20) }
+    end
+    expect(backend.calls.first[:origin]).to eq(root)
+  end
+
   # Review of #36, round 3: the checkout is hidden, so a GEM_HOME in it named
   # nothing, and a project using direnv could not run confined.
   it "gives a check the copy's place for a variable that names one in the checkout" do

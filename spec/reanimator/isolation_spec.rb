@@ -174,13 +174,15 @@ RSpec.describe Reanimator::Isolation do
     {".venv/bin/python3" => "/bin/sh", ".venv/bin/python" => "python3", ".venv/bin/hosts" => "/etc/hosts", ".venv/bin/gone" => "/no/such",
      ".venv/bin/own" => "#{root}/shims/ruby", "docs/sh" => "/bin/sh"}.each { |name, target| File.symlink(target, "#{root}/#{name}") }
 
-    described_class.copy(root, env: {"PATH" => "#{root}/.venv/bin:/usr/bin:#{root}/shims:#{root}/bin:#{root}/none"}) do |copy|
+    tools = make_repo(files: {"mine" => "#!/bin/sh\nexec #{root}/bin/data\n"}) # the user's own, outside the checkout
+    described_class.copy(root, env: {"PATH" => "#{tools}:#{root}/.venv/bin:/usr/bin:#{root}/shims:#{root}/bin:#{root}/none"}) do |copy|
       expect(links_in(copy)).to contain_exactly(".venv/bin/python3", ".venv/bin/python", ".venv/bin/own")
       expect(File.realpath("#{copy}/.venv/bin/python")).to eq(File.realpath("/bin/sh"))
       expect(File.readlink("#{copy}/.venv/bin/own")).to eq("#{copy}/shims/ruby")
       expect(File.read("#{copy}/.venv/bin/pytest")).to eq("#!#{copy}/.venv/bin/python3\nimport x\n")
       expect(File.read("#{copy}/shims/ruby")).to include("exec \"#{copy}/libexec/rbenv\"")
       expect(File.executable?("#{copy}/shims/ruby")).to be(true)
+      expect(File.read("#{tools}/mine")).to include("exec #{root}/bin/data")
     end
   end
 

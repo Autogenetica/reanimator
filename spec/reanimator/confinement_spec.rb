@@ -270,6 +270,8 @@ RSpec.describe Reanimator::Confinement do
         filtered = ->(origin) { described_class.layout(workspace: workspace, secrets: Reanimator::Secrets.none, keep: [], origin: origin, host: env)[:filtered].to_h }
 
         expect(filtered.call("#{top}/trees/w")).to include("#{top}/.git/config" => "[http]\n", "#{top}/.bundle/config" => "", "#{top}/trees/.bundle/config" => "")
+        beside = make_repo(files: {".git" => "gitdir: #{top}/.git/worktrees/w\n"})
+        expect(filtered.call(beside)).to include("#{top}/.git/config" => "[http]\n", "#{top}/.bundle/config" => "")
         expect(filtered.call("#{top}/libs/s")).to include("#{top}/.git/config" => "[http]\n", "#{top}/.git/modules/s/config" => "[http]\n", "#{top}/.bundle/config" => "")
       end
 

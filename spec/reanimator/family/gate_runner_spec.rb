@@ -51,6 +51,16 @@ RSpec.describe Reanimator::Family::GateRunner do
     expect(backend.calls.first[:origin]).to eq(downstream)
   end
 
+  it "leaves a member's declared secret out of the copy its check runs in" do
+    confine_with
+    _upstream, downstream = make_portfolio({"widget" => {}, "widget-examples" => {"master.key" => "K"}})
+    File.write(File.join(downstream, ".reanimator.yml"), "version: 1\nintent: maintain\nprofile: generic\n" \
+      "security:\n  secrets:\n    paths: [#{downstream}/master.key]\n")
+
+    expect(described_class.new(family_with(check: "test ! -e master.key", downstream_path: downstream), execute: true).run.first).to be_verified
+    expect(File.exist?(File.join(downstream, "master.key"))).to be(true)
+  end
+
   it "refuses to run a strict member's check when egress cannot be enforced" do
     allow(Reanimator::EgressControl).to receive(:namespace_prefix).and_return(nil)
     strict = "version: 1\nintent: maintain\nprofile: generic\nsecurity:\n  posture: strict\n"
