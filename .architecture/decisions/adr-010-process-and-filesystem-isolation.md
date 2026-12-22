@@ -433,7 +433,11 @@ failure.
       Python venv on `PATH`: its `python3` is a link out, and its scripts
       record the checkout. In a `PATH` directory of the checkout, and only
       there, a program linked from outside is linked again and a script's
-      mentions of the checkout name the copy (`Isolation.keep_path_tools`).
+      mentions of the checkout name the copy (`Isolation.keep_tools`). Round
+      6 narrowed and widened that: a venv counts wherever it is, since its
+      tools are also called by path, and in any other script only the `#!`
+      is changed. With a checkout at `/app`, rewriting every mention had
+      turned `#{root}/app/models` into something else.
       Not covered: a toolchain in the checkout that records its location
       elsewhere, such as a Ruby built with its prefix there.
     - **The copy is filtered as it is made** (`Isolation.copy`), for every
@@ -488,6 +492,16 @@ failure.
         lies in, and a submodule to its superproject. A `local.<gem>` is
         kept when its directory exists on the host, which tells a check
         whether that one path exists.
+    - **Nothing outside the copy is changed while making it.** Round 6 had a
+      committed link that dangled in the checkout and resolved in the copy,
+      which stands at another depth, delete a directory of the user's as a
+      "declared secret", and `bin/config`, linked to a user's program, empty
+      it as a git config. This runs on the host, unconfined, on names the
+      repository chooses. Links that lead out now go first, links to tools
+      outside are made last, and every removal or rewrite goes through
+      `Isolation.remove` or `replace`, which refuse an entry whose directory
+      is not really in the copy. A spec puts each kind of link in each place
+      that is changed and compares everything outside before and after.
     - **A declared secret in the checkout is left out of the copy**, not
       masked there as round 4 had it. The checks of a run share the copy, so
       one could move the masked file's directory, leave a decoy at its path,

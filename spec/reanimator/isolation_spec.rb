@@ -162,27 +162,88 @@ RSpec.describe Reanimator::Isolation do
       expect(files).to eq(["keep"])
     end
     expect(Reanimator.logger).to have_received(:warn).with(%r{Left the declared secret\(s\) config/master.key, certs, real.key, home/.token out})
+    expect(Reanimator.logger).not_to have_received(:warn).with(/Rewrote/)
     expect(File.read("#{root}/config/master.key")).to eq("K")
   end
 
   it "keeps the tools on a PATH directory in the checkout working from the copy" do
     allow(Reanimator.logger).to receive(:warn)
-    root = File.realpath(make_repo(files: {".venv/bin/pytest" => "", "shims/ruby" => "", "docs/x" => "", "bin/data" => "plain\n"}))
+    root = File.realpath(make_repo(files: {".venv/bin/pytest" => "", "shims/ruby" => "", "docs/x" => "", "bin/data" => "plain\n",
+                                           ".venv/pyvenv.cfg" => "", "off/venv/pyvenv.cfg" => "", "off/venv/bin/tool" => "", "bin/own" => ""}))
+    File.write("#{root}/off/venv/bin/tool", "#!#{root}/off/venv/bin/python\nhome = '#{root}/off'\n")
+    File.write("#{root}/bin/own", "#!#{root}/.venv/bin/python3\nputs '#{root}/data'\n")
     File.write("#{root}/.venv/bin/pytest", "#!#{root}/.venv/bin/python3\nimport x\n")
     File.write("#{root}/shims/ruby", "#!/bin/sh\nexec \"#{root}/libexec/rbenv\" exec \"$@\"\n")
     File.chmod(0o755, "#{root}/.venv/bin/pytest", "#{root}/shims/ruby")
     {".venv/bin/python3" => "/bin/sh", ".venv/bin/python" => "python3", ".venv/bin/hosts" => "/etc/hosts", ".venv/bin/gone" => "/no/such",
-     ".venv/bin/own" => "#{root}/shims/ruby", "docs/sh" => "/bin/sh"}.each { |name, target| File.symlink(target, "#{root}/#{name}") }
+     ".venv/bin/own" => "#{root}/shims/ruby", "docs/sh" => "/bin/sh", "off/venv/bin/python" => "/bin/sh"}.each { |name, target| File.symlink(target, "#{root}/#{name}") }
 
     tools = make_repo(files: {"mine" => "#!/bin/sh\nexec #{root}/bin/data\n"}) # the user's own, outside the checkout
     described_class.copy(root, env: {"PATH" => "#{tools}:#{root}/.venv/bin:/usr/bin:#{root}/shims:#{root}/bin:#{root}/none"}) do |copy|
-      expect(links_in(copy)).to contain_exactly(".venv/bin/python3", ".venv/bin/python", ".venv/bin/own")
+      expect(links_in(copy)).to contain_exactly(".venv/bin/python3", ".venv/bin/python", ".venv/bin/own", "off/venv/bin/python")
+      expect(File.read("#{copy}/off/venv/bin/tool")).to eq("#!#{copy}/off/venv/bin/python\nhome = '#{copy}/off'\n") # not on PATH
+      expect(File.read("#{copy}/bin/own")).to eq("#!#{copy}/.venv/bin/python3\nputs '#{root}/data'\n") # its body is the repository's code
       expect(File.realpath("#{copy}/.venv/bin/python")).to eq(File.realpath("/bin/sh"))
       expect(File.readlink("#{copy}/.venv/bin/own")).to eq("#{copy}/shims/ruby")
       expect(File.read("#{copy}/.venv/bin/pytest")).to eq("#!#{copy}/.venv/bin/python3\nimport x\n")
       expect(File.read("#{copy}/shims/ruby")).to include("exec \"#{copy}/libexec/rbenv\"")
       expect(File.executable?("#{copy}/shims/ruby")).to be(true)
       expect(File.read("#{tools}/mine")).to include("exec #{root}/bin/data")
+    end
+  end
+
+  # Review of #36, round 6: a link that dangled in the checkout and resolved
+  # in the copy had a directory of the user's deleted as a declared secret,
+  # and `bin/config` linked to a user's program had it emptied as a git
+  # config. All of this runs on the host, before any confinement.
+  it "changes nothing outside the copy, whatever the repository's links lead to" do
+    allow(Reanimator.logger).to receive(:warn)
+    outside = File.realpath(make_repo(files: {"dir/deep/file" => "mine", "program" => "BUNDLE_X__COM: \"T\"\n\0", "text" => "#!/bin/sh\n# url = https://u:p@h/\n", # trufflehog:ignore - fake credential fixture
+                                              "config" => %(BUNDLE_X__COM: "x:T"\n), "HEAD" => "ref"}))
+    File.chmod(0o755, "#{outside}/program", "#{outside}/text")
+    from_copy = File.realpath(Dir.tmpdir).split("/").drop(1).map { ".." }.join("/") # out of the copy to /, one level at a time
+    targets = [outside, "#{outside}/dir", "#{outside}/program", "#{outside}/text", "#{outside}/config"]
+    ways = targets.flat_map { |target| [target, "../#{from_copy}#{target}", "../../#{from_copy}#{target}", "../../../#{from_copy}#{target}"] }
+    places = ["bin/config", "bin/tool", "venv/bin/config", "venv/bin/python", ".bundle/config", "n/.bundle", "vendor/cache/g/config", "esc", "a/esc", "gems", "rc", ".netrc"]
+
+    snapshot = -> { Dir.glob("**/*", base: outside).to_h { |path| [path, [File.stat("#{outside}/#{path}").mode, File.file?("#{outside}/#{path}") && File.binread("#{outside}/#{path}")]] } }
+    before = snapshot.call
+    ways.each do |target|
+      root = File.realpath(make_repo(files: {"bin/HEAD" => "", "vendor/cache/g/HEAD" => "", "venv/pyvenv.cfg" => "", "venv/bin/HEAD" => "", "keep" => ""}))
+      places.each do |place|
+        FileUtils.mkdir_p(File.dirname("#{root}/#{place}"))
+        File.symlink(target, "#{root}/#{place}")
+      end
+      secrets = places.flat_map { |place| [place, "#{place}/dir", "#{place}/deep", "#{place}/file"] }.map { |path| "#{root}/#{path}" }
+      env = {"PATH" => "#{root}/bin:#{root}/esc:#{root}/venv/bin", "HOME" => root, "GEM_HOME" => "#{root}/gems", "GEMRC" => "#{root}/rc:#{root}/esc/text",
+             "BUNDLE_APP_CONFIG" => "#{root}/esc", "BUNDLE_USER_CONFIG" => "#{root}/a/esc/config", "XDG_DATA_HOME" => "#{root}/esc"}
+      described_class.copy(root, env: env, secrets: Reanimator::Secrets.new(paths: secrets)) do |copy|
+        expect(File.exist?("#{copy}/keep")).to be(true)
+        contents = Dir.glob("**/*", File::FNM_DOTMATCH, base: copy).map { |path| "#{copy}/#{path}" }.select { |path| File.file?(path) && !File.symlink?(path) }
+        expect(contents.map { |path| File.binread(path) }.join).not_to include("T\"", "mine") # nor is any of it copied in
+      end
+      expect(snapshot.call).to eq(before), "changed by #{target}"
+    end
+  end
+
+  it "refuses to remove or replace anything outside the copy" do
+    copy = make_repo(files: {"in" => "x"})
+    outside = make_repo(files: {"file" => "mine"})
+    File.symlink(outside, "#{copy}/out")
+
+    [["#{outside}/file"], ["#{copy}/out/file"], [copy], ["#{copy}/../x"]].flatten.each do |path|
+      expect { described_class.remove(path, copy) }.to raise_error(Reanimator::PolicyViolation)
+      expect { described_class.replace(path, "", copy) }.to raise_error(Reanimator::PolicyViolation)
+    end
+    described_class.remove("#{copy}/out", copy) # the link itself is in the copy
+    expect(File.read("#{outside}/file")).to eq("mine")
+  end
+
+  it "takes environment values that are not text, or name nobody's home" do
+    root = File.realpath(make_repo(files: {"a" => ""}))
+    env = {"PATH" => "/caf\xE9:#{root}/bin", "BUNDLE_APP_CONFIG" => "caf\xE9", "GEMRC" => "~nosuchuser/x:/caf\xE9", "BUNDLE_USER_CONFIG" => "~nosuchuser/y"}
+    [env, env.merge("BUNDLE_APP_CONFIG" => "~nosuchuser/z")].each do |odd|
+      described_class.copy(root, env: odd) { |copy| expect(File.exist?("#{copy}/a")).to be(true) }
     end
   end
 

@@ -269,6 +269,10 @@ RSpec.describe Reanimator::Confinement do
                                               "trees/w/.git" => "gitdir: ../../.git/worktrees/w\n", "libs/s/.git" => "gitdir: ../../.git/modules/s\n"}))
         filtered = ->(origin) { described_class.layout(workspace: workspace, secrets: Reanimator::Secrets.none, keep: [], origin: origin, host: env)[:filtered].to_h }
 
+        FileUtils.mkdir_p(["#{top}/.git/modules/a/modules/b", "#{top}/pkg"]) # siblings, seen from a package beside them
+        ["#{top}/.git/modules/s", "#{top}/.git/modules/a/modules/b"].each { |dir| File.write("#{dir}/HEAD", "ref") }
+        File.write("#{top}/.git/modules/a/modules/b/config", config)
+        expect(filtered.call("#{top}/pkg")).to include("#{top}/.git/modules/s/config" => "[http]\n", "#{top}/.git/modules/a/modules/b/config" => "[http]\n")
         expect(filtered.call("#{top}/trees/w")).to include("#{top}/.git/config" => "[http]\n", "#{top}/.bundle/config" => "", "#{top}/trees/.bundle/config" => "")
         beside = make_repo(files: {".git" => "gitdir: #{top}/.git/worktrees/w\n"})
         expect(filtered.call(beside)).to include("#{top}/.git/config" => "[http]\n", "#{top}/.bundle/config" => "")

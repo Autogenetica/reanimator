@@ -391,14 +391,14 @@ module Reanimator
       # as ~/bin, stay hidden. Known credential files inside these are masked
       # again ({credential_files}).
       def toolchain(env)
-        [RbConfig::CONFIG["prefix"], *Gem.path, env["GEM_HOME"], *env["GEM_PATH"].to_s.split(File::PATH_SEPARATOR),
+        [RbConfig::CONFIG["prefix"], *Gem.path, env["GEM_HOME"], *CheckEnvironment.entries(env["GEM_PATH"]),
           env["BUNDLE_PATH"], env["RUBY_ROOT"], *manager_roots(env)].compact.reject(&:empty?)
       end
 
       # The roots of version managers: RBENV_ROOT, and what stands above a
       # `shims` PATH entry.
       def manager_roots(env)
-        shims = env["PATH"].to_s.split(File::PATH_SEPARATOR).select { |dir| File.basename(dir) == "shims" }
+        shims = CheckEnvironment.entries(env["PATH"]).select { |dir| File.basename(dir) == "shims" }
         [env["RBENV_ROOT"], *shims.map { |dir| File.dirname(dir) }].reject { |dir| dir.to_s.empty? }.uniq
       end
 
@@ -447,7 +447,7 @@ module Reanimator
       # ({Isolation.copy}), and the original checkout is hidden whole.
       def bundler_configs(env, homes = homes(env), origin: nil)
         listed = []
-        listed << File.join(File.expand_path(env["BUNDLE_APP_CONFIG"]), "config") unless env["BUNDLE_APP_CONFIG"].to_s.empty?
+        listed << File.join(expanded(env["BUNDLE_APP_CONFIG"]), "config") if expanded(env["BUNDLE_APP_CONFIG"])
         listed.concat(%w[BUNDLE_CONFIG BUNDLE_USER_CONFIG].filter_map { |name| expanded(env[name]) })
         listed << File.join(expanded(env["BUNDLE_USER_HOME"]), "config") if expanded(env["BUNDLE_USER_HOME"])
         listed.concat(homes.map { |home| File.join(home, ".bundle/config") })
@@ -469,12 +469,16 @@ module Reanimator
       end
 
       # The config of each repository a checkout belongs to, including the
-      # one that linked worktrees share.
+      # one that linked worktrees share, and of every submodule and worktree
+      # it holds: actions/checkout writes its token into each.
       def repository_configs(origin)
         Git.work_trees(origin).filter_map { |tree| Git.git_directory(tree) }.flat_map do |git|
           common = File.join(git, "commondir")
           shared = File.file?(common) ? File.expand_path(File.read(common, 4096).strip, git) : git
-          [git, shared].uniq.product(%w[config config.worktree]).map { |dir, name| File.join(dir, name) }
+          [git, shared].uniq.flat_map do |dir|
+            %w[config config.worktree].map { |name| File.join(dir, name) } + Dir.glob("worktrees/*/config.worktree", base: dir).map { |path| File.join(dir, path) } +
+              BundlerConfig.git_caches_under(File.join(dir, "modules"))
+          end
         end.select { |path| File.file?(path) }.uniq
       rescue SystemCallError
         []
@@ -488,7 +492,7 @@ module Reanimator
       # Gem::ConfigFile finds them.
       def gemrc_files(env, homes = homes(env))
         listed = [Gem::ConfigFile::SYSTEM_WIDE_CONFIG_FILE, "/etc/gemrc"]
-        listed.concat(env["GEMRC"].to_s.split(File::PATH_SEPARATOR).filter_map { |path| expanded(path) })
+        listed.concat(CheckEnvironment.entries(env["GEMRC"]).filter_map { |path| expanded(path) })
         listed << File.join(expanded(env["XDG_CONFIG_HOME"]), "gem", "gemrc") if expanded(env["XDG_CONFIG_HOME"])
         listed.concat(homes.flat_map { |home| [File.join(home, ".gemrc"), File.join(home, ".config/gem/gemrc")] })
         listed.concat(installed_rubies(env).map { |ruby| File.join(ruby, "etc/gemrc") })
@@ -507,7 +511,7 @@ module Reanimator
       # GEM_HOME, the gem path, BUNDLE_PATH, and the gem directories of
       # every Ruby of a version manager whose root is bound back.
       def gem_dirs(env)
-        [env["GEM_HOME"], *Gem.path, *env["GEM_PATH"].to_s.split(File::PATH_SEPARATOR), expanded(env["BUNDLE_PATH"]),
+        [env["GEM_HOME"], *Gem.path, *CheckEnvironment.entries(env["GEM_PATH"]), expanded(env["BUNDLE_PATH"]),
           *installed_rubies(env).flat_map { |ruby| Dir.glob("lib/ruby/gems/*", base: ruby).map { |dir| File.join(ruby, dir) } }]
       end
 
@@ -574,7 +578,13 @@ module Reanimator
         BundlerConfig.relocate(text, from: moved[0], to: moved[1])
       end
 
-      def expanded(path) = path.to_s.empty? ? nil : File.expand_path(path)
+      # Nil for one that is unset, or starts with the ~ of a user who does
+      # not exist.
+      def expanded(path)
+        path.to_s.empty? ? nil : File.expand_path(path)
+      rescue ArgumentError
+        nil
+      end
 
       def absolute?(path) = path.to_s.start_with?("/")
 

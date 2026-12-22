@@ -50,7 +50,13 @@ module Reanimator
     # move a masked file's directory for the next to read.
     #
     # The tools on PATH that live in the checkout (a Python venv's, rbenv's
-    # shims) go on working from the copy: see {keep_path_tools}.
+    # shims) go on working from the copy: see {keep_tools}.
+    #
+    # The order matters. Links out go first, so nothing after them can be led
+    # out of the copy; links to tools outside are made last, so nothing
+    # rewrites what they lead to. And every change is made by {remove} or
+    # {replace}, which refuse a place outside the copy: what is changed here
+    # is named by the repository, and runs before any confinement.
     # @param env [Hash] Reanimator's own environment
     # @param secrets [Secrets]
     def copy(root, env: CheckEnvironment.base, app_config: env["BUNDLE_APP_CONFIG"], secrets: Secrets.none)
@@ -62,11 +68,11 @@ module Reanimator
 
           FileUtils.cp_r(File.join(root, child), File.join(destination, child), dereference_root: false)
         end
-        report_left_out(leave_out_secrets(destination, root, secrets, env))
         dropped = drop_links_out(destination) + drop_git_files(destination)
-        kept = keep_path_tools(destination, root, env)
-        report_dropped(dropped - kept)
+        report_left_out(leave_out_secrets(destination, root, secrets, env), "the declared secret(s)")
+        report_left_out(leave_out_credentials(destination, root, env), "the credential file(s)")
         report_filtered(filter_bundler_files(destination, app_config, origin: root) + filter_named_files(destination, root, env))
+        report_dropped(dropped - keep_tools(destination, root, env))
       rescue Exception # standard:disable Lint/RescueException - nothing may leave the copy behind
         FileUtils.remove_entry(destination, true)
         raise
@@ -86,55 +92,107 @@ module Reanimator
       Dir.tmpdir.then { |dir| Git.within?(File.realpath(dir), File.realpath(root)) ? "/tmp" : dir }
     end
 
+    # Whether an entry's directory, through every link, is in the copy.
+    # The entry itself may be a link: it is what gets removed or replaced.
+    def in_copy?(path, destination)
+      path.b != destination.b && Git.within?(File.realpath(File.dirname(path)), File.realpath(destination))
+    rescue SystemCallError
+      false
+    end
+
+    # @raise [PolicyViolation] when the entry is not in the copy
+    def remove(path, destination)
+      refuse_outside(path, destination)
+      FileUtils.remove_entry(path)
+    end
+
+    # Replaced rather than written into: the file may be a link, or one its
+    # owner made read-only.
+    # @raise [PolicyViolation] when the entry is not in the copy
+    def replace(path, text, destination)
+      refuse_outside(path, destination)
+      mode = File.stat(path).mode & 0o777
+      File.delete(path)
+      File.open(path, File::WRONLY | File::CREAT | File::EXCL, mode) { |file| file.write(text) }
+    end
+
+    def refuse_outside(path, destination)
+      return if in_copy?(path, destination)
+
+      raise PolicyViolation, "Refused to change #{names([path])}, which is outside the disposable copy."
+    end
+
     # Removes the copy of each declared secret in the checkout.
     # @return [Array<String>] the copy-relative paths removed
     def leave_out_secrets(destination, root, secrets, env)
-      moved = Relocation.new(from: root, to: destination)
       home = env["HOME"] || Confinement::Linux.homes(env).first
-      secrets.expanded_paths(home).map { |path| moved.path(path) }.uniq
-        .select { |path| path.start_with?("#{destination}/") && (File.exist?(path) || File.symlink?(path)) }
-        .each { |path| FileUtils.remove_entry(path) }
-        .map { |path| path.delete_prefix("#{destination}/") }
+      leave_out(secrets.expanded_paths(home), destination, root)
     end
 
-    # Makes a PATH directory in the checkout work from the copy, where the
-    # check finds it. A program linked from outside (a venv's python) is
-    # linked again, by its real path, though other links out are left out:
-    # the user put it on PATH, and it is only run. A script that records where
-    # the checkout is (a venv's `#!`, a shim's `exec`) records the copy.
-    # @return [Array<String>] the copy-relative paths linked again
-    def keep_path_tools(destination, root, env)
-      moved = Relocation.new(from: root, to: destination)
-      env["PATH"].to_s.split(File::PATH_SEPARATOR).flat_map do |dir|
-        copied = moved.path(dir)
-        next [] unless copied.start_with?("#{destination}/") && File.directory?(copied)
+    # Removes the copy of each credential file the environment names in the
+    # checkout.
+    # @return [Array<String>] the copy-relative paths removed
+    def leave_out_credentials(destination, root, env)
+      leave_out(Confinement::Linux.located(env, origin: root)[:credentials], destination, root)
+    end
 
-        Dir.children(dir).select { |name| keep_tool(File.join(dir, name), File.join(copied, name), moved) }
-          .map { |name| File.join(copied, name).delete_prefix("#{destination}/") }
+    def leave_out(paths, destination, root)
+      moved = Relocation.new(from: root, to: destination)
+      paths.map { |path| moved.path(path) }.uniq
+        .select { |path| (File.exist?(path) || File.symlink?(path)) && in_copy?(path, destination) }
+        .each { |path| remove(path, destination) }
+        .map { |path| relative(path, destination) }
+    end
+
+    def relative(path, destination) = path.b.delete_prefix("#{destination}/".b).force_encoding(path.encoding)
+
+    # Makes the checkout's tool directories work from the copy, where the
+    # check finds them: those on PATH, and each Python venv's. A program
+    # linked from outside (a venv's python) is linked again, by its real
+    # path, though other links out are left out: it is only run. A script's
+    # `#!` that names the checkout names the copy, and so do the paths in the
+    # body of a venv's scripts or a version manager's shims, which are
+    # written to record where they are installed. Any other script is the
+    # repository's own code, and its body is left alone.
+    # @return [Array<String>] the copy-relative paths linked again
+    def keep_tools(destination, root, env)
+      moved = Relocation.new(from: root, to: destination)
+      venvs = venv_directories(destination)
+      on_path = CheckEnvironment.entries(env["PATH"]).map { |dir| [dir, moved.path(dir)] }
+      (on_path + venvs.map { |copied| [File.join(root, relative(copied, destination)), copied] }).uniq(&:last).flat_map do |dir, copied|
+        next [] unless File.directory?(dir) && File.directory?(copied) && in_copy?(File.join(copied, "x"), destination)
+
+        installed = venvs.include?(copied) || File.basename(copied) == "shims"
+        Dir.children(dir).select { |name| keep_tool(File.join(dir, name), File.join(copied, name), moved, destination, installed) }
+          .map { |name| relative(File.join(copied, name), destination) }
       end
     end
 
+    def venv_directories(destination)
+      Dir.glob("**/pyvenv.cfg", File::FNM_DOTMATCH, base: destination).map { |path| File.join(destination, File.dirname(path), "bin") }
+    end
+
     # @return [Boolean] whether the tool was linked again
-    def keep_tool(original, copy, moved)
-      if File.symlink?(original) && !File.symlink?(copy)
+    def keep_tool(original, copy, moved, destination, installed)
+      if File.symlink?(original) && !File.symlink?(copy) && !File.exist?(copy)
         program = File.realpath(original)
         return false unless File.file?(program) && File.executable?(program)
 
         File.symlink(moved.path(program), copy)
         return true
       end
-      relocate_script(copy, moved) if File.file?(copy) && !File.symlink?(copy)
+      relocate_script(copy, moved, destination, installed) if File.file?(copy) && !File.symlink?(copy)
       false
     rescue SystemCallError # a link that leads nowhere
       false
     end
 
-    def relocate_script(path, moved)
+    def relocate_script(path, moved, destination, installed)
       text = File.binread(path, BundlerConfig::MAX_BYTES + 1).to_s
       return unless text.start_with?("#!") && text.bytesize <= BundlerConfig::MAX_BYTES
 
-      changed = moved.text(text)
-      replace(path, changed) unless changed == text
+      changed = moved.script(text, body: installed)
+      replace(path, changed, destination) unless changed == text
     end
 
     # Removes every link in the copy that leads out of it: an absolute
@@ -201,59 +259,46 @@ module Reanimator
       configs = BundlerConfig.under(destination, app_config: app_config).map { |path| [path, :config] }
       caches = BundlerConfig.git_caches_under(destination).map { |path| [path, :git] }
       (configs + caches).uniq(&:first).filter_map do |path, kind|
-        next unless filter_in_place(path, kind, origin && [origin, destination])
+        next unless filter_in_place(path, kind, destination, origin)
 
-        path.delete_prefix("#{destination}/")
+        relative(path, destination)
       end
     end
 
-    # Treats the copy of each file the environment names in the checkout.
-    # @return [Array<String>] the copy-relative paths rewritten or removed
+    # Treats the copy of each config the environment names in the checkout.
+    # @return [Array<String>] the copy-relative paths rewritten
     def filter_named_files(destination, root, env)
       moved = Relocation.new(from: root, to: destination)
-      located = Confinement::Linux.located(env, origin: root)
-      located.flat_map { |kind, paths| paths.map { |path| [moved.path(path), kind] } }
-        .select { |path, _| path.start_with?("#{destination}/") && File.file?(path) }.uniq
-        .select { |path, kind| filter_named(path, kind, [root, destination]) }
-        .map { |path, _| path.delete_prefix("#{destination}/") }
+      Confinement::Linux.located(env, origin: root).except(:credentials)
+        .flat_map { |kind, paths| paths.map { |path| [moved.path(path), kind] } }.uniq
+        .select { |path, _| File.file?(path) && in_copy?(path, destination) }
+        .select { |path, kind| filter_in_place(path, kind, destination, root) }
+        .map { |path, _| relative(path, destination) }
     end
 
-    def filter_named(path, kind, moved)
-      case kind
-      when :credentials then File.delete(path)
-      when :gemrc then replace(path, Confinement::Linux::EMPTY_GEMRC)
-      else return filter_in_place(path, kind, moved)
-      end
-      true
-    end
-
-    # Whether the file was rewritten. Its real path lies inside the copy:
-    # every link that led out is gone by now.
-    def filter_in_place(path, kind, moved)
-      link = File.symlink?(path)
-      return false if link && !File.file?(path)
+    # Whether the file was rewritten. Where it is a link, what it leads to is
+    # rewritten too. A place outside the copy is never read or written.
+    def filter_in_place(path, kind, destination, origin)
+      target = File.realpath(path)
+      return false unless File.file?(target) && in_copy?(path, destination) && in_copy?(target, destination)
 
       filtered = filtered_copy(path, kind)
       text = filtered ? filtered.text : ""
-      text = BundlerConfig.relocate(text, from: moved[0], to: moved[1]) if moved && kind == :config
+      text = BundlerConfig.relocate(text, from: origin, to: destination) if origin && kind == :config
+      link = File.symlink?(path)
       return false if filtered&.dropped&.zero? && !link && text == filtered.text
 
-      replace(File.realpath(path), text) if link
-      replace(path, text)
+      replace(target, text, destination) if link
+      replace(path, text, destination)
       true
-    end
-
-    # Replaced rather than written into: the file may be a link, or one its
-    # owner made read-only.
-    def replace(path, text)
-      mode = File.stat(path).mode & 0o777
-      File.delete(path)
-      File.write(path, text, perm: mode)
+    rescue Errno::ENOENT, Errno::ELOOP # a link that leads nowhere
+      false
     end
 
     # A git cache's config loses its URLs' userinfo; a config file keeps its
     # settings, reading a relative local override from beside its .bundle.
     def filtered_copy(path, kind)
+      return BundlerConfig::Filtered.new(Confinement::Linux::EMPTY_GEMRC, 1) if kind == :gemrc
       return BundlerConfig.read_git(path) if kind == :git
 
       BundlerConfig.read(path, root: File.dirname(path, 2))
@@ -278,10 +323,10 @@ module Reanimator
       )
     end
 
-    def report_left_out(secrets)
-      return if secrets.empty?
+    def report_left_out(paths, what)
+      return if paths.empty?
 
-      Reanimator.logger.warn("Left the declared secret(s) #{names(secrets)} out of the disposable copy")
+      Reanimator.logger.warn("Left #{what} #{names(paths)} out of the disposable copy")
     end
 
     # File names are the repository's, and may hold escape sequences.

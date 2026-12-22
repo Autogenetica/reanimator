@@ -66,6 +66,20 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   original checkout are reachable.** Test: `find / -xdev -readable` and
   `-writable` from the check, outside its copy. (#33 r1)
 
+- **Reanimator itself changes something outside the copy.** Preparing the
+  copy runs on the host, before confinement, on names the repository
+  chooses. Test: give every path it removes, rewrites or links (declared
+  secrets, configs, credentials, tools) as a link out, absolute and relative
+  at each depth, so that it dangles in the checkout and resolves in the copy;
+  compare contents and modes outside, before and after. Throwaway files in a
+  container only. (#36 r6)
+- **A rewrite changes the repository's own code.** Test: a checkout at a
+  short path such as `/app`, with scripts that mention it inside longer
+  paths. (#36 r6)
+- **An early check prepares the ground for a later one.** The checks of a run
+  share one writable copy. Test: move, replace and link what a later check's
+  confinement is planned from. (#36 r5)
+
 ## Devices, groups and identity
 
 - **Host device nodes are usable through supplementary groups.** Test: run

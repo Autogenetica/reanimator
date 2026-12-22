@@ -40,16 +40,29 @@ module Reanimator
     # @return [Hash{String=>String}]
     def environment(env) = env.to_h { |name, value| [name, value && variable(name, value)] }
 
-    # A script's text with every mention of the checkout, or of a place in
-    # it, naming the copy.
+    # A script's text with its `#!` naming the copy where it named the
+    # checkout and, when the body is to be moved too, each path there that
+    # begins a word. Anything less certain - `"$ROOT"/app`, `#{root}/app`,
+    # where /app only ends a longer path - is left as it is: the checkout may
+    # be somewhere as short as /app.
     # @param text [String] bytes
-    def text(text)
-      @roots.sort_by { |root| -root.bytesize }.reduce(text.b) do |moved, root|
-        moved.gsub(/(?<![\w.\/-])#{Regexp.escape(root)}(?=[\/"'`\s:;,)]|\z)/n) { @to }
-      end
+    def script(text, body:)
+      line, rest = text.b.split("\n", 2)
+      moved = line.sub(/\A(#![ \t]*(?:\/usr\/bin\/env[ \t]+)?)(\S+)/n) { "#{$1}#{as_written($2)}" }
+      [moved, *(body ? words(rest.to_s) : rest)].join("\n").then { |out| rest ? out : moved }
     end
 
     private
+
+    # A `#!` names its interpreter by where it stands, not by what that links
+    # to: a venv's python knows its venv by it.
+    def as_written(given) = (given.start_with?("/") && inside(File.expand_path(given))) || path(given)
+
+    def words(text)
+      @roots.sort_by { |root| -root.bytesize }.reduce(text) do |moved, root|
+        moved.gsub(/(^|[\s=:(,\[])(["'`]?)#{Regexp.escape(root)}(?=[\/"'`\s:;,)]|\z)/n) { "#{$1}#{$2}#{@to}" }
+      end
+    end
 
     def variable(name, value)
       return list(value) if LISTS.include?(name)

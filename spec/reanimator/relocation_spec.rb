@@ -46,9 +46,27 @@ RSpec.describe Reanimator::Relocation do
     expect(relocation.path(long)).to eq(long)
   end
 
-  it "moves every mention of the checkout in a script, and nothing that only begins like one" do
-    text = "#!#{root}/.venv/bin/python\nexec \"#{root}/x\" #{root}; cd #{root}-other /y#{root}\n"
-    expect(relocation.text(text)).to eq("#!/copy/.venv/bin/python\nexec \"/copy/x\" /copy; cd #{root}-other /y#{root}\n")
+  describe "a script" do
+    it "names the copy in its #!, by where the interpreter stands" do
+      File.symlink("/bin/sh", File.join(root, "python"))
+      expect(relocation.script("#!#{root}/python -u\nputs '#{root}/x'\n", body: false)).to eq("#!/copy/python -u\nputs '#{root}/x'\n")
+      expect(relocation.script("#!/usr/bin/env #{root}/python\n", body: false)).to eq("#!/usr/bin/env /copy/python\n")
+      expect(relocation.script("#!/bin/sh", body: true)).to eq("#!/bin/sh")
+    end
+
+    it "names the copy where an installed script records its place" do
+      body = "exec \"#{root}/x\" exec\nexport A=#{root}/y B=\"#{root}\"; cd #{root}\n#{root}/z (#{root}/w)\n"
+      expect(relocation.script("#!/bin/sh\n#{body}", body: true))
+        .to eq("#!/bin/sh\nexec \"/copy/x\" exec\nexport A=/copy/y B=\"/copy\"; cd /copy\n/copy/z (/copy/w)\n")
+    end
+
+    # Review of #36, round 6: with a checkout at /app, `#{root}/app/models`
+    # was rewritten in the middle.
+    it "leaves a path alone where the checkout's name only ends a longer one" do
+      app = described_class.new(from: "/app", to: "/copy")
+      body = %(\#{root}/app/models "${ROOT}/app/x" "$ROOT"/app/x ~/app/y ./app /srv/app /app-other /application\n)
+      expect(app.script("#!/bin/sh\n#{body}", body: true)).to eq("#!/bin/sh\n#{body}")
+    end
   end
 
   it "takes a path that is not text, and keeps each string's encoding" do

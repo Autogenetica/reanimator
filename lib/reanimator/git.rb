@@ -120,7 +120,7 @@ module Reanimator
     # @return [Array<String>]
     def trusted_path(root)
       trees = work_trees(root)
-      ENV.fetch("PATH", SystemTools.search_path).split(File::PATH_SEPARATOR).select do |dir|
+      CheckEnvironment.entries(ENV.fetch("PATH", SystemTools.search_path)).select do |dir|
         dir.start_with?("/") && [File.expand_path(dir), real(dir)].compact.none? { |place| trees.any? { |tree| within?(place, tree) } }
       end
     rescue SystemCallError
@@ -180,7 +180,8 @@ module Reanimator
       (top == "/") ? dir : top
     end
 
-    def within?(path, dir) = path == dir || path.to_s.start_with?("#{dir}/")
+    # As bytes, since a path need not be text.
+    def within?(path, dir) = path.to_s.b == dir.b || path.to_s.b.start_with?("#{dir}/".b)
 
     def real(path)
       File.realpath(path)

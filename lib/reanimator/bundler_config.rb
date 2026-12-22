@@ -192,7 +192,7 @@ module Reanimator
     # @return [Array<String>] absolute paths
     def under(root, app_config: nil)
       patterns = ["**/.bundle/config"]
-      app_config = Pathname.new(app_config).cleanpath.to_s if relative?(app_config)
+      app_config = Pathname.new(app_config.b).cleanpath.to_s if relative?(app_config)
       patterns << "**/#{app_config.gsub(/[*?\[\]{}\\]/) { |c| "\\#{c}" }}/config" if relative?(app_config) && !app_config.start_with?("..")
       (in_tree(root, patterns) + in_tree(root, ["**/config"]).select { |path| written_by_bundler?(path) }).uniq
     end
