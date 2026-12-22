@@ -23,7 +23,9 @@
 # What is copied: a git work tree contributes its tracked files only, as they
 # are in the working tree (uncommitted edits to tracked files included;
 # untracked and ignored files such as .env, .claude/ or tmp/ never). A
-# directory that is not a git work tree (mutate's copies) is copied whole.
+# directory that is not in a git work tree (mutate's copies) is copied whole.
+# A subdirectory of a work tree, or one whose .git git cannot read, is
+# refused, since copying it whole would take the untracked files too.
 #
 # How it runs, in one container:
 #   1. With --packages, apt-get installs them as root, with the network on.
@@ -132,7 +134,8 @@ fail() {
   exit "$SETUP_FAILED"
 }
 # Each option that takes a value checks that it got one.
-value() { [ $# -ge 2 ] || die "$1 needs a value (see --help)"; }
+value() { [ -n "${2:-}" ] || die "$1 needs a value (see --help)"; }
+directory() { (cd "$2" 2>/dev/null && pwd) || die "$1: no such directory: $2"; }
 
 # The checkout this was started from: a trusted copy is told it by the copy
 # that started it.
@@ -164,8 +167,8 @@ while [ $# -gt 0 ]; do
     --default-seccomp) namespaces=() ;;
     --packages) value "$@"; packages="$2"; shift ;;
     --ruby) value "$@"; ruby="$2"; shift ;;
-    --src) value "$@"; src="$(cd "$2" && pwd)"; shift ;;
-    --fixtures) value "$@"; fixtures="$(cd "$2" && pwd)"; shift ;;
+    --src) value "$@"; src="$(directory "$@")"; shift ;;
+    --fixtures) value "$@"; fixtures="$(directory "$@")"; shift ;;
     --name) value "$@"; name="$2"; shift ;;
     --env)
       value "$@"
@@ -226,8 +229,11 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# A git work tree contributes its tracked files only.
-if [ "$(git -C "$src" rev-parse --show-toplevel 2>/dev/null)" = "$src" ]; then
+# A git work tree contributes its tracked files only. Git is asked where in
+# the tree $src is, rather than for a path to compare with $src: the same
+# directory has other spellings (a symbolic link, another case on macOS).
+if prefix="$(git -C "$src" rev-parse --show-prefix 2>/dev/null)"; then
+  [ -z "$prefix" ] || die "--src $src is inside a git work tree but is not its top; give the top, so that only tracked files are copied"
   staged="$(mktemp -d "${TMPDIR:-/tmp}/reanimator-review-src.XXXXXX")"
   git -C "$src" ls-files -z | (
     cd "$src"
@@ -236,6 +242,8 @@ if [ "$(git -C "$src" rev-parse --show-toplevel 2>/dev/null)" = "$src" ]; then
     done
   ) | tar -C "$src" --null -T - -cf - | tar -xf - -C "$staged" || fail "could not copy the tracked files of $src"
   src="$staged"
+elif [ -e "$src/.git" ] || [ -L "$src/.git" ]; then
+  fail "git cannot read the work tree $src, so its tracked files cannot be told from the rest"
 fi
 
 mounts=(-v "$src:/src:ro")

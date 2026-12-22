@@ -57,6 +57,11 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   declare a secret that contains the workspace, sits inside it, or equals
   `/usr`, `/dev/null`, `/tmp`, and compare what the Mode line claims with
   what the check can read. (#33 r1, r3)
+- **A guard compares the spelling of a path, and the same place has
+  another.** Test: give every path the change takes as a symbolic link, in
+  another case on macOS, with `..` or a trailing slash, and as a
+  subdirectory of what it expects; the guard must still hold or refuse.
+  (#35 r7)
 - **Other users' homes, `/root`, `/etc` secrets, `/tmp`, `/dev/shm` and the
   original checkout are reachable.** Test: `find / -xdev -readable` and
   `-writable` from the check, outside its copy. (#33 r1)
