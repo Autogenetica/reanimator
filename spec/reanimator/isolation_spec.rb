@@ -112,6 +112,25 @@ RSpec.describe Reanimator::Isolation do
     end
   end
 
+  # Review of #36, round 12: such a link was judged to lead outside when it
+  # was dropped, and inside when it was put back, and its end not filtered.
+  it "leaves the credential out of what a link that leaves the checkout and comes back leads to" do
+    allow(Reanimator.logger).to receive(:warn)
+    config = %(BUNDLE_JOBS: "4"\nBUNDLE_X__COM: "x:APPTOKEN"\n)
+    git = "[remote \"o\"]\n\turl = https://x:APPTOKEN@h/foo.git\n" # trufflehog:ignore - fake credential fixture
+    root = File.realpath(make_repo(files: {"settings" => config, "other" => config, "ci-settings" => config, "remote" => git, ".bundle/x" => "", "a/.bundle/x" => "", "ci/x" => "", "clone/HEAD" => "ref"}))
+    {".bundle/config" => "../../#{File.basename(root)}/settings", "a/.bundle/config" => "#{root}/other", "ci/config" => "#{root}/ci-settings", "clone/config" => "#{root}/remote"}
+      .each { |link, target| File.symlink(target, "#{root}/#{link}") }
+
+    [nil, ->(_) { true }].each do |links_out|
+      described_class.copy(root, app_config: "ci", links_out: links_out) do |copy|
+        expect(%w[settings other ci-settings].map { |name| File.read("#{copy}/#{name}") }).to all(eq(%(BUNDLE_JOBS: "4"\n)))
+        expect(File.read("#{copy}/remote")).to eq("[remote \"o\"]\n\turl = https://h/foo.git\n")
+      end
+    end
+    expect(File.read("#{root}/settings")).to eq(config)
+  end
+
   # Review of #36, round 3: these kept a token, or stopped every run.
   it "leaves the credential out of a bare clone in vendor/cache, a nested checkout and a read-only config" do
     allow(Reanimator.logger).to receive(:warn)

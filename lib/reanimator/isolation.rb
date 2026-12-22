@@ -74,7 +74,7 @@ module Reanimator
         git_files = drop_git_files(destination)
         report_left_out(leave_out_secrets(destination, root, secrets, env), "the declared secret(s)")
         report_left_out(leave_out_credentials(destination, root, env), "the credential file(s)")
-        report_filtered(filter_bundler_files(destination, app_config) + filter_named_files(destination, root, env))
+        report_filtered(filter_bundler_files(destination, app_config) + filter_named_files(destination, root, env, app_config))
         source = links_of || root
         links = links_missing(root, source) if links_of
         back = links_out ? put_back(links, destination, source, links_out) : []
@@ -276,10 +276,14 @@ module Reanimator
       end
     end
 
-    # Treats the copy of each config the environment names in the checkout.
+    # Treats the copy of each config the environment names in the checkout,
+    # and of what each of the checkout's own really is. A link that leaves
+    # the checkout and comes back is not in the copy yet, so only the
+    # checkout says which of its files Bundler writes a credential to.
     # @return [Array<String>] the copy-relative paths rewritten
-    def filter_named_files(destination, root, env)
-      Confinement::Linux.located(env, origin: root).except(:credentials)
+    def filter_named_files(destination, root, env, app_config)
+      own = {config: BundlerConfig.under(root, app_config: app_config), git: BundlerConfig.git_caches_under(root)}
+      Confinement::Linux.located(env, origin: root).except(:credentials).merge(own) { |_, named, held| named + held }
         .flat_map { |kind, paths| copies(paths, destination, root).map { |path| [path, kind] } }.uniq
         .select { |path, kind| filter_in_place(path, kind, destination) }
         .map { |path, _| relative(path, destination) }

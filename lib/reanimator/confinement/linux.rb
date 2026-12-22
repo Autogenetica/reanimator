@@ -232,21 +232,17 @@ module Reanimator
         holding = (origin && inside?(workspace, origin)) ? origin : nil
         # A checkout that holds the workspace stops the check, so it is not
         # searched (it could be all of /tmp).
-        filtered, unreadable = credential_masks(host, homes, (origin unless holding))
-        located = credential_files(host, homes).filter_map { |path| real(path) } + unreadable
+        filtered, unreadable = credential_masks(host, (origin unless holding))
+        located = files(credential_files(host)) + unreadable
         # The copy stands in the checkout's place, filtered as it was made:
         # what was located in the checkout is not there to be masked, and how
         # much of it there is would be the repository's to choose.
-        # Nor is a system program or library ever a credential file, though a
-        # link can say so; masking one would break the setup.
-        filtered, located = [filtered, located].map do |list|
-          list.reject { |path, _| (origin && inside?(path, origin)) || system?(path) }
-        end
+        filtered, located = [filtered, located].map { |list| list.reject { |path, _| origin && inside?(path, origin) } }
         {
           workspace: workspace,
           place: place,
           covering: covering,
-          around: around,
+          around: outermost(around),
           needed: needed.map { |path| [path, needs(path)] },
           scratch: ["/tmp", "/var/tmp"].select { |dir| File.directory?(dir) },
           homes: homes,
@@ -539,7 +535,7 @@ module Reanimator
       # `shims` PATH entry.
       def manager_roots(env)
         shims = CheckEnvironment.entries(env["PATH"]).select { |dir| File.basename(dir) == "shims" }
-        [env["RBENV_ROOT"], *shims.map { |dir| File.dirname(dir) }].reject { |dir| dir.to_s.empty? }.uniq
+        [env["RBENV_ROOT"], *shims.map { |dir| File.dirname(dir) }].filter_map { |dir| expanded(dir) }.uniq
       end
 
       # Every home a check could find the user's files in: $HOME, and the
@@ -558,6 +554,18 @@ module Reanimator
 
       def home_of(env) = homes(env).first
 
+      # The homes searched for credential files. None for the proof: a file
+      # there may be the user's own link into a repository of dotfiles, or the
+      # home may be one, and what it leads to is then the repository's to
+      # choose. {Probe} plants its own.
+      def searched_homes(env) = env.key?(PROOF) ? [] : homes(env)
+
+      # Those of these names that can be a file with a credential in it: not
+      # a directory, nor a system program or library, though a link can lead
+      # to one. Masking either would take from the setup what it needs.
+      # @return [Array<String>] real paths
+      def files(paths) = paths.filter_map { |path| real(path) }.uniq.reject { |path| File.directory?(path) || system?(path) }
+
       def runtime_dir
         dir = "/run/user/#{Process.uid}"
         dir if File.directory?(dir)
@@ -566,10 +574,9 @@ module Reanimator
       def sockets = SOCKETS.filter_map { |path| real(path) }.uniq
 
       # Where each home and Rubygems keep credentials.
-      def credential_files(env, homes = homes(env))
+      def credential_files(env, homes = searched_homes(env))
         listed = homes.flat_map { |home| CREDENTIAL_FILES.map { |file| File.join(home, file) } }
-        gem_home = env["GEM_HOME"].to_s
-        listed << File.join(gem_home, "credentials") unless gem_home.empty?
+        listed << File.join(expanded(env["GEM_HOME"]), "credentials") if expanded(env["GEM_HOME"])
         listed << File.join(expanded(env["XDG_DATA_HOME"]), "gem", "credentials") if expanded(env["XDG_DATA_HOME"])
         listed.uniq
       end
@@ -585,15 +592,15 @@ module Reanimator
       # BUNDLE_APP_CONFIG points, so it is covered even with that unset. The
       # copy's own were filtered as it was made
       # ({Isolation.copy}), and the original checkout is hidden whole.
-      def bundler_configs(env, homes = homes(env), origin: nil)
+      def bundler_configs(env, homes = searched_homes(env), origin: nil)
         listed = []
         listed << File.join(expanded(env["BUNDLE_APP_CONFIG"]), "config") if expanded(env["BUNDLE_APP_CONFIG"])
         listed.concat(%w[BUNDLE_CONFIG BUNDLE_USER_CONFIG].filter_map { |name| expanded(env[name]) })
         listed << File.join(expanded(env["BUNDLE_USER_HOME"]), "config") if expanded(env["BUNDLE_USER_HOME"])
         listed.concat(homes.map { |home| File.join(home, ".bundle/config") })
-        listed << File.join(env["GEM_HOME"], "config") if absolute?(env["GEM_HOME"])
+        listed << File.join(expanded(env["GEM_HOME"]), "config") if expanded(env["GEM_HOME"])
         listed.concat(enclosing(origin).map { |dir| File.join(dir, ".bundle/config") } + linked_configs(origin, env)) if origin
-        listed.filter_map { |path| real(path) }.uniq
+        files(listed)
       end
 
       # The checkout's own configs that are really outside it, whether the
@@ -644,23 +651,23 @@ module Reanimator
       # distribution's Ruby reads), those
       # GEMRC lists, and the user's under each home and XDG_CONFIG_HOME, as
       # Gem::ConfigFile finds them.
-      def gemrc_files(env, homes = homes(env))
+      def gemrc_files(env, homes = searched_homes(env))
         listed = [Gem::ConfigFile::SYSTEM_WIDE_CONFIG_FILE, "/etc/gemrc"]
         listed.concat(CheckEnvironment.entries(env["GEMRC"]).filter_map { |path| expanded(path) })
         listed << File.join(expanded(env["XDG_CONFIG_HOME"]), "gem", "gemrc") if expanded(env["XDG_CONFIG_HOME"])
         listed.concat(homes.flat_map { |home| [File.join(home, ".gemrc"), File.join(home, ".config/gem/gemrc")] })
         listed.concat(installed_rubies(env).map { |ruby| File.join(ruby, "etc/gemrc") })
-        listed.filter_map { |path| real(path) }.uniq
+        files(listed)
       end
 
       # The config of every git source Bundler cached where Reanimator can
       # tell it installs or caches. The bare clone's `url` holds the
       # credential Bundler fetched it with.
-      def git_caches(env, homes = homes(env), origin: nil)
+      def git_caches(env, homes = searched_homes(env), origin: nil)
         dirs = gem_dirs(env) + configured_dirs(env, homes, origin) + user_cache_dirs(env, homes)
         cached = dirs.filter_map { |dir| real(dir.to_s) }.uniq.flat_map { |dir| BundlerConfig.git_caches_in(dir) }
         around = origin ? repository_configs(origin) + links_out(origin).flat_map { |dir| BundlerConfig.repositories_in(dir) } : []
-        (cached + around).filter_map { |path| real(path) }.uniq
+        files(cached + around)
       end
 
       # The gem path, BUNDLE_PATH, and the gem directories of
@@ -705,12 +712,11 @@ module Reanimator
       # Every file located from the environment, by what must be done with it.
       # @return [Hash{Symbol=>Array<String>}] real paths
       def located(env, origin: nil)
-        homes = homes(env)
         {
-          credentials: credential_files(env, homes).filter_map { |path| real(path) },
-          gemrc: gemrc_files(env, homes),
-          config: bundler_configs(env, homes, origin: origin),
-          git: git_caches(env, homes, origin: origin)
+          credentials: files(credential_files(env)),
+          gemrc: gemrc_files(env),
+          config: bundler_configs(env, origin: origin),
+          git: git_caches(env, origin: origin)
         }
       end
 
@@ -720,10 +726,10 @@ module Reanimator
       # needs no gem source of the user's, and RubyGems reads an empty hash
       # without a warning.
       # @return [Array(Array<Array(String, String)>, Array<String>)]
-      def credential_masks(env, homes, origin = nil)
-        planned = bundler_configs(env, homes, origin: origin).map { |path| [path, BundlerConfig.read(path)&.text] } +
-          git_caches(env, homes, origin: origin).map { |path| [path, BundlerConfig.read_git(path)&.text] } +
-          gemrc_files(env, homes).map { |path| [path, File.file?(path) ? EMPTY_GEMRC : nil] }
+      def credential_masks(env, origin = nil)
+        planned = bundler_configs(env, origin: origin).map { |path| [path, BundlerConfig.read(path)&.text] } +
+          git_caches(env, origin: origin).map { |path| [path, BundlerConfig.read_git(path)&.text] } +
+          gemrc_files(env).map { |path| [path, File.file?(path) ? EMPTY_GEMRC : nil] }
         filtered, unreadable = planned.uniq(&:first).partition { |_, text| text }
         [filtered, unreadable.map(&:first)]
       end
@@ -735,8 +741,6 @@ module Reanimator
       rescue ArgumentError
         nil
       end
-
-      def absolute?(path) = path.to_s.start_with?("/")
 
       def real(path)
         return unless path.start_with?("/")

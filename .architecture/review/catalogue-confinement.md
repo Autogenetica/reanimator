@@ -148,7 +148,12 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   file, and run the check and the proof. (#36 r9, r11)
 - **Two places decide the same question apart.** Test: where one part says a
   check can reach a path and another mounts it, find a path they disagree
-  on. (#36 r11)
+  on: a link that leaves the checkout and comes back, a relative path made
+  absolute in one of them. (#36 r11, r12)
+- **A file in the user's home is really the repository's.** Test: make
+  `~/.gemrc`, `~/.netrc` and `~/.bundle/config` links into the checkout, and
+  the files there links to `/tmp`, a system program and the running Ruby; the
+  proof must still hold. (#36 r12)
 - **A command runs checks and does not say how they were held.** Test: run
   every command that takes `--execute`, and `repair`, on a host that cannot
   confine, and look for the statement. (#36 r11)

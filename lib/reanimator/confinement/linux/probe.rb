@@ -22,19 +22,16 @@ module Reanimator
       #   tmpfs, and an entry of $HOME outside the
       #   toolchain is not visible (a home under /tmp would be hidden by the
       #   private /tmp alone, so a fake home could not prove the mask);
-      # - each credential file in the account's home is unreadable;
       # - the copy stands in the checkout's place, by its own file, the
       #   absence of the original's, and a mount exactly there (under /tmp
       #   alone, the private /tmp would hide the original too);
       # - no credential planted where Bundler and RubyGems keep one reaches
       #   the check: a `.bundle/config` in a hidden directory and a relative
       #   BUNDLE_APP_CONFIG in the copy, a cached git source's URL under its
-      #   vendor/bundle, and a user config file, a user git cache and a gemrc
-      #   named by Reanimator's environment - while each config keeps the
+      #   vendor/bundle, and a user config file, a user git cache, a gemrc and
+      #   RubyGems' credentials named by Reanimator's environment - while each config keeps the
       #   setting `bundle exec` needs;
-      # - each such file the system or the account's home has, as the check
-      #   sees it, holds only kept settings, no URL with a password, and an
-      #   empty gemrc;
+      # - a gemrc of the system's shows the check nothing;
       # - the running Ruby is usable, and its directory read-only;
       # - no terminal can be opened, and no terminal of the user's is there;
       # - a descriptor Reanimator holds open without close-on-exec is closed;
@@ -55,7 +52,9 @@ module Reanimator
       #
       # The proof is of the host, so nothing a repository can choose may
       # change it: `balanced` runs unconfined where it fails. It is planned
-      # from the account's home and what it plants itself, never from the
+      # from where the account's home is and what it plants itself, never from
+      # the files in that home, which may be links into a repository of
+      # dotfiles (a run masks those), nor from the
       # variables a run is planned from (GEM_HOME, GEMRC, ...), which may name
       # places in the checkout. What those lead to can stop a check's own
       # setup, and then the check is an error.
@@ -159,18 +158,19 @@ module Reanimator
         def git_config = "[remote \"origin\"]\n\turl = https://x:#{CREDENTIAL}@probe.invalid/probe.git\n"
 
         # Files Reanimator's environment names: a user config, a user git
-        # cache and a gemrc, each holding the credential.
+        # cache, a gemrc and RubyGems' credentials, each holding the credential.
         # @return [Hash] the environment the prefix is planned from
         def plant_host(workspace)
           files = {"user-config" => "---\n#{KEPT_SETTING}\nBUNDLE_PROBE__EXAMPLE: \"x:#{CREDENTIAL}\"\n",
                    "user-cache/git/probe-0/config" => git_config,
+                   "data/gem/credentials" => ":rubygems_api_key: #{CREDENTIAL}\n",
                    "gemrc" => ":sources:\n- https://x:#{CREDENTIAL}@probe.invalid/\n"}
           files.each do |path, text|
             FileUtils.mkdir_p(File.dirname(File.join(workspace, path)))
             File.write(File.join(workspace, path), text)
           end
           own_environment.merge("BUNDLE_USER_CONFIG" => File.join(workspace, "user-config"),
-            "BUNDLE_USER_CACHE" => File.join(workspace, "user-cache"), "GEMRC" => File.join(workspace, "gemrc"))
+            "BUNDLE_USER_CACHE" => File.join(workspace, "user-cache"), "GEMRC" => File.join(workspace, "gemrc"), "XDG_DATA_HOME" => File.join(workspace, "data"))
         end
 
         def environment
@@ -215,7 +215,7 @@ module Reanimator
           own_keyring = own_keyring_check(ruby)
           masked = homes.map { |home| "[ \"$(fs_at #{Linux.q(home)})\" = tmpfs ] || no #{Linux.q("the home directory #{home} was not masked")}" }
           devices = (Linux::DEVICES + %w[pts shm ptmx fd stdin stdout stderr]).join(" ")
-          credentials = Linux.credential_files(environment).select { |path| File.exist?(path) }
+          credentials = Linux.credential_files(layout[:host]).select { |path| File.exist?(path) }
             .map { |path| "cat #{Linux.q(path)} >/dev/null 2>&1 && no #{Linux.q("the credential file #{path} was readable")}" }
           bundler = bundler_checks(layout)
           <<~SH

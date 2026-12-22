@@ -288,6 +288,43 @@ RSpec.describe Reanimator::Confinement do
         expect(plan[:filtered].to_h).to include("#{here}/c/gem/gemrc" => described_class::EMPTY_GEMRC)
       end
 
+      # Review of #36, round 12: the directory was bound back, being made
+      # absolute, and the files in it not found, being looked for as written.
+      it "masks the credentials in a toolchain directory named by a relative path" do
+        here = File.realpath(make_repo(files: {"gems/credentials" => "T", "gems/config" => %(BUNDLE_X__COM: "T"\n), "rbenv/versions/3.3.0/etc/gemrc" => "T"}))
+        plan = Dir.chdir(here) do
+          described_class.layout(workspace: workspace, host: env.merge("GEM_HOME" => "gems", "RBENV_ROOT" => "rbenv"), secrets: Reanimator::Secrets.none, keep: [])
+        end
+        expect(plan[:hidden]).to include("#{here}/gems/credentials")
+        expect(plan[:filtered].to_h).to include("#{here}/gems/config" => "", "#{here}/rbenv/versions/3.3.0/etc/gemrc" => described_class::EMPTY_GEMRC)
+      end
+
+      it "filters the git sources of Bundler's plugins where BUNDLE_USER_PLUGIN says" do
+        plugins = File.realpath(make_repo(files: {"cache/bundler/git/p-1/config" => "[http]\n\textraheader = T\n"}))
+        plan = described_class.layout(workspace: workspace, host: env.merge("BUNDLE_USER_PLUGIN" => plugins), secrets: Reanimator::Secrets.none, keep: [])
+        expect(plan[:filtered].to_h).to include("#{plugins}/cache/bundler/git/p-1/config" => "[http]\n")
+      end
+
+      it "takes no directory for a credential file, and searches no home for the proof" do
+        File.symlink("/tmp", File.join(home, ".netrc"))
+        File.symlink("/tmp", File.join(home, ".gemrc"))
+        FileUtils.mkdir_p("#{home}/.bundle")
+        File.symlink("/usr", "#{home}/.bundle/config")
+        masked = ->(host) { described_class.layout(workspace: workspace, host: host, secrets: Reanimator::Secrets.none, keep: []).then { |plan| plan[:hidden] + plan[:filtered].map(&:first) } }
+        expect(masked.call(env)).not_to include(File.realpath("/tmp"), "/usr")
+
+        [".netrc", ".gemrc", ".bundle/config"].each { |name| File.delete("#{home}/#{name}") && File.write("#{home}/#{name}", "x") }
+        found = ->(host) { masked.call(host).grep(/\A#{Regexp.escape(File.realpath(home))}/).size }
+        expect(found.call(env)).to be >= 3
+        expect(found.call(env.merge(described_class::PROOF => "1"))).to eq(0)
+      end
+
+      it "seals only the outermost of the declared secrets around a checkout, in whatever order" do
+        top = File.realpath(make_repo(files: {"a/b/app/x" => ""}))
+        around = ->(*paths) { described_class.layout(workspace: workspace, host: env, secrets: Reanimator::Secrets.new(paths: paths), keep: [], origin: "#{top}/a/b/app")[:around] }
+        expect(around.call("#{top}/a/b", "#{top}/a")).to eq(["#{top}/a"])
+      end
+
       it "masks nothing located in the checkout, whose copy stands there, and any number of files elsewhere" do
         files = (1..500).to_h { |n| ["vendor/bundle/cache/bundler/git/g-#{n}/config", "\0"] }
         origin = File.realpath(make_repo(files: files))
@@ -751,6 +788,16 @@ RSpec.describe Reanimator::Confinement do
       expect(planned.size).to eq(2)
       expect(planned.map(&:values).flatten.grep(/\A#{Regexp.escape(repo)}/)).to be_empty
       expect(planned).to all(include(Reanimator::Confinement::Linux::PROOF))
+    end
+
+    # Review of #36, round 12: files in home may be links into a repository
+    # of dotfiles, or home may be the checkout.
+    it "is not changed by where the files in the account's home lead" do
+      home = File.realpath(make_repo(files: {"other" => ""}))
+      FileUtils.mkdir_p("#{home}/.bundle")
+      {".gemrc" => "/usr/bin/mount", ".netrc" => "/tmp", ".bundle/config" => RbConfig.ruby}.each { |link, target| File.symlink(target, "#{home}/#{link}") }
+      allow(Reanimator::Confinement::Linux).to receive(:homes).and_return([home])
+      expect(failure_of(Reanimator::Confinement::Linux)).to be_nil
     end
 
     it "is proven with more cached git sources than one argument holds" do

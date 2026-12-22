@@ -457,6 +457,13 @@ failure.
         `linked_dirs` layout), a linked `vendor/cache` and a nested linked
         `vendor/bundle` led the check to unfiltered files. What each link
         that leads out of the checkout leads to is searched.
+      - Round 12 committed `.bundle/config -> ../../app/settings`, a link out
+        of the checkout and back in. It was dropped as leading out, before
+        anything was filtered, and put back as leading in, with the token
+        Bundler had written through it. The checkout's own configs are
+        followed there now, and the copy of what each really is is filtered.
+        A relative `GEM_HOME` was bound back but its credentials looked for
+        as written; both are made absolute.
       - Round 7 added Bundler's plugins, which it caches beside a config, and
         repositories whose name starts with a dot.
     - **Nothing outside the copy is changed while making it.** Round 6 had a
@@ -492,7 +499,11 @@ failure.
       unconfined where it fails. TMPDIR was one more (round 9): the proof's
       files, and the setup's, are made in `/tmp`. RubyGems' default path was
       another (round 11), read from Reanimator's own process whatever the
-      proof was given: the proof takes only this Ruby's own gem directory. What a repository puts in the way of a
+      proof was given: the proof takes only this Ruby's own gem directory.
+      Files in home were the last (round 12): `~/.gemrc` is often a link into
+      a repository of dotfiles, whose own link then chose what was masked.
+      The proof masks only what it plants. A run still masks the home's, and
+      never a directory or a system program in place of a file. What a repository puts in the way of a
       check's own setup makes that check an error. Every path goes through
       the manifests, whatever bytes it holds, and no system program or
       library is taken for a credential file.

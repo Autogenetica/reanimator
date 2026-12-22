@@ -126,7 +126,8 @@ disclosure timeline.
       `<dir>/<BUNDLE_APP_CONFIG>/config` for a relative one, and any file
       named `config` that starts as Bundler writes one, filtered the same
       way; a link to one is replaced by the filtered file, and what it
-      linked to is filtered too; and each
+      linked to is filtered too, even through a link that leaves the
+      checkout and comes back; and each
       git repository under the copy (a `vendor/bundle`'s or
       `vendor/cache`'s bare clones, a nested checkout's `.git`) loses the
       password in its URLs and any `extraheader`. Where Reanimator's
@@ -187,8 +188,9 @@ disclosure timeline.
     shortened `PATH`. It is told to run no `core.fsmonitor` and no signature
     check, and to ignore a bare repository committed inside another, so
     neither it nor a helper it runs is the repository's.
-  - The proof is of the host alone. It is planned from the account's home and
-    what it plants itself, in `/tmp`, not from variables that may name places
+  - The proof is of the host alone. It hides the account's home and masks
+    what it plants itself, in `/tmp`. It is planned neither from the files in
+    that home, which may be links into a repository of dotfiles, nor from variables that may name places
     in the checkout (`TMPDIR` among them), so a repository cannot make it fail and so have `balanced` run
     unconfined.
 - **Confinement follows the posture.**
