@@ -266,13 +266,13 @@ module Reanimator
 
       # Whether a toolchain path is one the repository could have pointed
       # elsewhere: it passes through the checkout, whose links are the
-      # repository's, or through the repository around it and out again. The
-      # checkout's own directories are in the copy, so nothing is lost.
+      # repository's, or through another repository of this run (around it, or
+      # beside it in a portfolio) and out again. The checkout's own directories are in the copy, so nothing is lost.
       def chosen_by_repository?(path, origin)
         steps = steps(File.expand_path(path))
         return true if steps.any? { |step| inside?(step, origin) }
 
-        Git.work_trees(origin).any? { |tree| steps.any? { |step| inside?(step, tree) } && !inside?(steps.last, tree) }
+        Git.repositories(origin).any? { |tree| steps.any? { |step| inside?(step, tree) } && !inside?(steps.last, tree) }
       rescue SystemCallError, ArgumentError
         true
       end
@@ -581,14 +581,12 @@ module Reanimator
       # in the copy, and what they lead to is masked as a located file is.
       def linked_configs(origin, env)
         BundlerConfig.under(origin, app_config: env["BUNDLE_APP_CONFIG"]).reject { |path| inside?(real(path) || origin, origin) } +
-          links_out(origin).flat_map { |dir| [File.join(dir, "config"), File.join(dir, ".bundle/config")] }
-            .select { |path| BundlerConfig.written_by_bundler?(path) }
+          links_out(origin).flat_map { |dir| BundlerConfig.configs_in(dir) }
       end
 
       # The directories outside the checkout that its links lead to.
       def links_out(origin)
-        Dir.glob("**/*", File::FNM_DOTMATCH, base: origin).map { |path| File.join(origin, path) }
-          .select { |path| File.symlink?(path) }.filter_map { |path| real(path) }.uniq
+        Isolation.links_in(origin).filter_map { |path| real(File.join(origin.b, path.b)) }.uniq
           .select { |path| File.directory?(path) && !inside?(path, origin) }
       end
 
@@ -728,7 +726,8 @@ module Reanimator
         nil
       end
 
-      def inside?(path, dir) = path == dir || path.start_with?(dir.end_with?("/") ? dir : "#{dir}/")
+      # As bytes, since a path need not be text.
+      def inside?(path, dir) = path.b == dir.b || path.b.start_with?((dir.end_with?("/") ? dir : "#{dir}/").b)
 
       # Drops a directory already covered by another in the list.
       def outermost(paths)

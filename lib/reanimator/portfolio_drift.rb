@@ -67,6 +67,7 @@ module Reanimator
     # @param intent [Symbol, nil] override the inferred lifecycle intent
     # @return [PortfolioDrift]
     def self.scan(paths, store: SnapshotStore.new, record: false, intent: nil, name: "portfolio")
+      Git.distrust(Array(paths))
       entries = Array(paths).map { |path| Entry.for(path, store: store, record: record, intent: intent) }
       new(entries: entries, name: name, store: store)
     end

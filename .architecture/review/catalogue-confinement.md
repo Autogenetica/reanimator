@@ -79,6 +79,12 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   repository around it; list the home from the check. Go through the CLI, so
   that whatever resolves the variable on the way does. Then the same with
   `repair`. (#36 r7, r9)
+- **Trust is decided from one directory, and the environment leads to
+  another.** Test: for a run over several repositories, and for each copy a
+  run makes, let PATH and every toolchain variable name a place in a
+  different repository of the run, in one around it, and in the one it was
+  started in; log what runs on the host and what the check can read.
+  (#36 r10)
 - **The repository makes the proof fail, and `balanced` runs unconfined.**
   Test: under every variable that is searched while planning, commit
   hundreds of unreadable files, a loop of links, odd names, and links to

@@ -138,6 +138,52 @@ RSpec.describe Reanimator::Git do
     expect(described_class.trusted_path(beside)).to eq(["/usr/bin"])
   end
 
+  # Review of #36, round 10: a superproject was known only by the shape of a
+  # submodule's pointer, and other repositories of the run not at all.
+  describe "the repositories of a run" do
+    before { allow(described_class).to receive(:distrusted).and_return([]) }
+
+    it "include a superproject whatever the submodule's .git looks like" do
+      top = File.realpath(make_repo(files: {"main/.git/worktrees/wt/modules/sub/HEAD" => "", "wt/.git" => "gitdir: ../main/.git/worktrees/wt\n",
+                                            "wt/sub/.git" => "gitdir: ../../main/.git/worktrees/wt/modules/sub\n", "main/own/.git/HEAD" => ""}))
+      expect(described_class.work_trees("#{top}/wt/sub")).to contain_exactly("#{top}/wt/sub", "#{top}/wt", "#{top}/main")
+      expect(described_class.work_trees("#{top}/main/own")).to eq(["#{top}/main/own", "#{top}/main"])
+    end
+
+    it "do not include a home that is a repository of its own" do
+      home = File.realpath(make_repo(files: {".git/HEAD" => "", "src/app/.git/HEAD" => ""}))
+      stub_const("ENV", ENV.to_h.merge("HOME" => home, "PATH" => "#{home}/bin:/usr/bin"))
+      expect(described_class.work_trees("#{home}/src/app")).to eq(["#{home}/src/app"])
+      expect(described_class.trusted_path("#{home}/src/app")).to eq(["#{home}/bin", "/usr/bin"])
+      expect(described_class.work_trees(home)).to eq([home])
+    end
+
+    it "include the one Reanimator was started in, and each one named, for every git it runs" do
+      here, named, asked = 3.times.map { File.realpath(make_repo(files: {".git/HEAD" => "", "bin/x" => ""})) }
+      stub_const("ENV", ENV.to_h.merge("PATH" => "#{here}/bin:#{named}/bin:/usr/bin"))
+      described_class.distrust(named, "#{named}/missing", nil)
+      Dir.chdir("#{here}/bin") { expect(described_class.trusted_path(asked)).to eq(["/usr/bin"]) }
+      Dir.chdir("/") { expect(described_class.trusted_path(asked)).to eq(["#{here}/bin", "/usr/bin"]) }
+    end
+
+    it "are all named before the first is read" do
+      ran = File.join(make_repo, "ran")
+      first, second = 2.times.map { File.realpath(make_repo(files: {"a" => "", "bin/git" => "#!/bin/sh\necho \"$*\" >> #{ran}\nexec /usr/bin/git \"$@\"\n"})) }
+      [first, second].each do |root|
+        File.chmod(0o755, "#{root}/bin/git")
+        system("git", "init", "-q", "--template=", root)
+      end
+      stub_const("ENV", ENV.to_h.merge("PATH" => "#{second}/bin:#{first}/bin:#{ENV["PATH"]}"))
+
+      Reanimator.inventory([first, second])
+      described_class.distrusted.clear
+      Reanimator.portfolio_drift([first, second])
+      described_class.distrusted.clear
+      Reanimator::CLI.start(["portfolio", first, second], shell: Thor::Shell::Basic.new) rescue SystemExit # standard:disable Style/RescueModifier
+      expect(File.exist?(ran)).to be(false)
+    end
+  end
+
   it "runs nothing a directory committed as a bare repository configures" do
     ran = File.join(make_repo, "ran")
     root = File.realpath(make_repo(files: {"pkg/HEAD" => "ref: refs/heads/main\n", "pkg/objects/.keep" => "", "pkg/refs/.keep" => "",

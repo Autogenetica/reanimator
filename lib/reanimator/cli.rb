@@ -88,6 +88,7 @@ module Reanimator
       guard do
         paths = [Dir.pwd] if paths.empty?
         unreadable = []
+        Git.distrust(paths)
         baselines = paths.filter_map do |path|
           Reanimator.baseline(path, execute: options[:execute])
         rescue RepositoryError => e

@@ -448,6 +448,11 @@ failure.
         lies in, and a submodule to its superproject. A `local.<gem>` is
         kept when its directory exists on the host, which tells a check
         whether that one path exists.
+      - Round 10 found the same one level down, behind a linked `vendor` and a
+        linked directory of projects, and a superproject that a submodule's
+        pointer does not name (its own `.git` directory, or a superproject
+        that is itself a linked worktree). Any repository around the checkout
+        counts now, except a home that is one.
       - Round 8 found that a `.bundle` that is itself a link (a shared
         `linked_dirs` layout), a linked `vendor/cache` and a nested linked
         `vendor/bundle` led the check to unfiltered files. What each link
@@ -576,6 +581,14 @@ failure.
     5 committed a directory in the shape of a bare repository, whose own
     config names a program as `core.fsmonitor`: git is told to ignore such
     repositories (`safe.bareRepository=explicit`) and to run no fsmonitor.
+    Round 10 found the question asked of the wrong thing. What a repository
+    could have supplied was worked out from the one directory git was asked
+    about, while the user's PATH led into another: `repair` asks about its
+    disposable copies, and a portfolio about each of its members, so the
+    checkout's `bin/git` ran. It is asked of the run now (`Git.distrust`):
+    every repository named to the command, before any is read, the one
+    Reanimator was started in, and every one that owns or contains them. The
+    rule for what is bound back asks the same.
 
 25. **A confined check runs in the copy, mounted at the checkout's path.**
     The setup moves the copy over the checkout and starts the check there,

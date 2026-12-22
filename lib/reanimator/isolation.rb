@@ -63,7 +63,7 @@ module Reanimator
     #   from, without its links out, whose links are put back instead
     def copy(root, env: CheckEnvironment.base, app_config: env["BUNDLE_APP_CONFIG"], secrets: Secrets.none, links_out: nil, links_of: nil)
       root = File.expand_path(root)
-      destination = Dir.mktmpdir("reanimator-iso", temporary_directory(root))
+      destination = Dir.mktmpdir("reanimator-iso", temporary_directory(root, *links_of))
       begin
         Dir.children(root).each do |child|
           next if child == ".git"
@@ -119,9 +119,9 @@ module Reanimator
 
     # Never inside the checkout, where the copy would be copied into itself,
     # nor under /dev, which confinement replaces.
-    def temporary_directory(root)
+    def temporary_directory(*checkouts)
       dir = File.realpath(Dir.tmpdir)
-      ([File.realpath(root), "/dev"].any? { |place| Git.within?(dir, place) }) ? "/tmp" : Dir.tmpdir
+      ([*checkouts.map { |root| File.realpath(root) }, "/dev"].any? { |place| Git.within?(dir, place) }) ? "/tmp" : Dir.tmpdir
     end
 
     # Whether an entry's directory, through every link, is in the copy.
@@ -214,7 +214,7 @@ module Reanimator
         .to_h { |relative| [relative, File.readlink(File.join(checkout, relative))] }
     end
 
-    def links_in(tree) = Dir.glob("**/*", File::FNM_DOTMATCH, base: tree).select { |relative| File.symlink?(File.join(tree, relative)) }
+    def links_in(tree) = Dir.glob("**/*", File::FNM_DOTMATCH, base: tree).select { |relative| File.symlink?(File.join(tree.b, relative.b)) }
 
     # Judged as written first - with File.absolute_path, which keeps a ~ as
     # the name it is - then by its real path through every other link, which

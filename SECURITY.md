@@ -126,14 +126,17 @@ disclosure timeline.
       `<dir>/<BUNDLE_APP_CONFIG>/config` for a relative one, and any file
       named `config` that starts as Bundler writes one, filtered the same
       way; a link to one is replaced by the filtered file, and what it
-      linked to is filtered too, in the checkout or, for a confined check,
-      behind a link that leads out of it; and each
+      linked to is filtered too; and each
       git repository under the copy (a `vendor/bundle`'s or
       `vendor/cache`'s bare clones, a nested checkout's `.git`) loses the
       password in its URLs and any `extraheader`. Where Reanimator's
       environment names one of the files above inside the checkout
       (`GEMRC=$PWD/.gemrc`), its copy is treated the same way, and
       credential files are left out.
+    - For a confined check, behind each link that leads out of the checkout:
+      the same configs and git repositories where the directory it leads to,
+      or one directly in it, is a project, a `vendor`, a `vendor/cache` or a
+      `vendor/bundle`. No deeper.
     - A file too large (over 64 KiB or 1000 lines), holding a NUL byte, or
       unreadable is hidden whole, or emptied in the copy.
 
@@ -150,7 +153,8 @@ disclosure timeline.
     gem directories, `BUNDLE_PATH`, `RBENV_ROOT`/`RUBY_ROOT` and the root
     behind a `shims` PATH entry. One that passes through the checkout is not:
     the copy holds what is really in it, and a link committed there could
-    otherwise name any directory of yours. Other PATH directories, such as
+    otherwise name any directory of yours. Nor is one that passes through
+    another repository of the run and out again. Other PATH directories, such as
     `~/bin`, stay hidden.
   - The check gets a `/dev` of its own with only `null`, `zero`, `full`,
     `random`, `urandom`, `tty`, its own terminals and `/dev/shm`, so no
@@ -175,8 +179,11 @@ disclosure timeline.
     could change what they run.
   - Reanimator runs one other program itself, `git`, on the host and even
     for read-only commands. It is found through your `PATH`, skipping
-    relative entries and any inside the repository (its work tree, a linked
-    worktree's main one, a submodule's superproject), and gets the same
+    relative entries and any inside a repository of the run: each one named to
+    the command, the one it was started in, and those around them (a linked
+    worktree's main one, a submodule's superproject), whichever of them, or
+    copy of them, git is asked about. A home that is itself a repository is
+    not one of these, being yours. It gets the same
     shortened `PATH`. It is told to run no `core.fsmonitor` and no signature
     check, and to ignore a bare repository committed inside another, so
     neither it nor a helper it runs is the repository's.

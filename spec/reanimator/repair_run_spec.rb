@@ -43,6 +43,21 @@ RSpec.describe Reanimator::RepairRun do
     expect(run.reason).to include("Repair is not enabled")
   end
 
+  # Review of #36, round 10: asked about a disposable copy, git was looked
+  # for in PATH without the checkout it was copied from being ruled out.
+  it "never runs the checkout's own git, about any of its copies" do
+    path = broken_repo(repair: :allowed)
+    ran = File.join(make_repo, "ran")
+    FileUtils.mkdir_p(File.join(path, "bin"))
+    File.write(File.join(path, "bin/git"), "#!/bin/sh\necho \"$*\" >> #{ran}\nexec /usr/bin/git \"$@\"\n")
+    File.chmod(0o755, File.join(path, "bin/git"))
+    allow(Reanimator::Git).to receive(:distrusted).and_return([])
+    stub_const("ENV", ENV.to_h.merge("PATH" => "#{path}/bin:#{ENV["PATH"]}"))
+
+    expect(run_for(path).outcome).to eq(:draft_pr)
+    expect(File.exist?(ran) ? File.read(ran) : "").to eq("")
+  end
+
   # The agent's workspace is a copy too, and no confinement holds the agent.
   # Review of #36, round 9: the grading knew only its own copy, so the
   # checkout stayed readable, and a link in it could choose a mount.

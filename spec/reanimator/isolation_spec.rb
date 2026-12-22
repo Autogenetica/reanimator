@@ -225,8 +225,12 @@ RSpec.describe Reanimator::Isolation do
   end
 
   it "makes no copy under /dev, which confinement replaces" do
+    checkout, copied = make_repo(files: {"tmp/x" => ""}), make_repo(files: {"a" => ""})
     allow(Dir).to receive(:tmpdir).and_return("/dev")
     expect(described_class.temporary_directory(Dir.pwd)).to eq("/tmp")
+
+    allow(Dir).to receive(:tmpdir).and_return("#{checkout}/tmp") # nor in the checkout a copy was copied from
+    described_class.copy(copied, links_of: checkout) { |copy| expect(copy).to start_with("/tmp/") }
   end
 
   it "names files in a warning whatever their encodings" do

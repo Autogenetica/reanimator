@@ -201,12 +201,31 @@ module Reanimator
       end
     end
 
-    # The config of each git repository a directory outside the checkout is
-    # or holds, a link's target such as a shared `vendor/cache`, and of those
-    # Bundler caches there. Only what stands directly in it: it may be /.
+    # Where a directory outside the checkout that a link leads to may keep
+    # what Bundler installed: as a shared `vendor`, `vendor/cache` or
+    # `vendor/bundle`, as a project, or as a directory of projects. No deeper,
+    # since a link may lead to /.
+    SHARED = ["", "*/"].product(["", "cache/", "bundle/", "vendor/", "vendor/cache/", "vendor/bundle/"]).map(&:join).freeze
+
+    # The config of each git repository at one of those places, and of those
+    # Bundler caches there.
     def repositories_in(dir)
-      git_caches_in(dir) + Dir.glob("{,*/}config", File::FNM_DOTMATCH, base: dir).map { |path| File.join(dir, path) }
-        .select { |path| File.file?(path) && File.file?(File.join(File.dirname(path), "HEAD")) }
+      directories_in(dir, SHARED).flat_map do |place|
+        git_caches_in(place) + glob(place, "{,*/}config").select { |path| File.file?(path) && File.file?(File.join(File.dirname(path), "HEAD")) }
+      end.uniq
+    end
+
+    # Each Bundler config in such a directory.
+    def configs_in(dir)
+      directories_in(dir, ["", "*/"]).flat_map { |place| glob(place, "{,.bundle/}config") }.uniq.select { |path| written_by_bundler?(path) }
+    end
+
+    def directories_in(dir, patterns)
+      patterns.flat_map { |pattern| pattern.empty? ? [dir] : glob(dir, pattern).map { |path| path.delete_suffix("/") } }
+    end
+
+    def glob(dir, pattern)
+      Dir.glob(pattern, File::FNM_DOTMATCH, base: dir).map { |path| File.join(dir.b, path.b) }
     rescue SystemCallError
       []
     end
@@ -215,7 +234,7 @@ module Reanimator
     def in_tree(root, patterns, git: false)
       patterns.flat_map { |pattern| Dir.glob(pattern, File::FNM_DOTMATCH, base: root) }.uniq
         .reject { |relative| !git && relative.b.split("/").include?(".git") }
-        .map { |relative| File.join(root, relative) }
+        .map { |relative| File.join(root.b, relative.b) }
         .select { |path| File.symlink?(path) || File.file?(path) }
     end
 

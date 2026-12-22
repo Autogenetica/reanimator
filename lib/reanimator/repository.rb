@@ -24,6 +24,7 @@ module Reanimator
         raise RepositoryError, "#{path.inspect} is not a directory."
       end
 
+      Git.distrust(root)
       declared = ContractFile.load(root)
       new(
         path: root,

@@ -337,10 +337,31 @@ RSpec.describe Reanimator::Confinement do
         end
       end
 
+      it "binds back nothing another repository of the run, or a superproject, leads to" do
+        real_home = File.realpath(home)
+        FileUtils.mkdir_p(%w[.ssh up/.git up/gems down super/.git super/sub/.git].map { |dir| "#{real_home}/#{dir}" })
+        %w[up super].each { |repo| File.symlink("../.ssh", "#{real_home}/#{repo}/link") }
+        allow(Reanimator::Git).to receive(:distrusted).and_return([])
+        Reanimator::Git.distrust("#{real_home}/up")
+        kept = ->(origin, path) { described_class.layout(workspace: workspace, host: env, secrets: Reanimator::Secrets.none, origin: "#{real_home}/#{origin}", keep: ["#{real_home}/#{path}"])[:keep] }
+
+        expect(kept.call("down", "up/link")).to eq([])
+        expect(kept.call("super/sub", "super/link")).to eq([])
+        expect(kept.call("down", "up/gems")).to eq(["#{real_home}/up/gems"]) # what is really there
+      end
+
       it "takes a distribution's gems in /usr/lib for no system file, and its programs and libraries for one" do
         allow(File).to receive(:executable?) { |path| path == "/usr/lib/x/tool" }
         expect(described_class.system?("/usr/lib/ruby/gems/3.4.0/cache/bundler/git/x-1/config")).to be(false)
         %w[/usr/lib/x/tool /usr/lib/libc.so /usr/lib/libc.so.6 /dev/null /proc/self/maps].each { |path| expect(described_class.system?(path)).to be(true), path }
+      end
+
+      it "reads names that are not in the locale's encoding, in a checkout whose name is not either" do
+        origin = "#{File.realpath(make_repo)}/caf\u00e9"
+        FileUtils.mkdir_p("#{origin}/\u00fc")
+        File.symlink("/usr", "#{origin}/\u00fc/l\u00efnk")
+        allow(Dir).to receive(:glob).and_wrap_original { |glob, *args, **options| glob.call(*args, **options).map { |path| path.dup.force_encoding(Encoding::US_ASCII) } }
+        expect(described_class.links_out(origin)).to eq([File.realpath("/usr")])
       end
 
       it "says a link is worth putting back only where the check finds what it leads to" do
@@ -401,15 +422,19 @@ RSpec.describe Reanimator::Confinement do
         git = "[remote \"o\"]\n\turl = https://x:GITTOKEN@h/foo.git\n" # trufflehog:ignore - fake credential fixture
         outside = File.realpath(make_repo(files: {"bundle/config" => %(BUNDLE_X__COM: "T"\n), "cache/foo-1/config" => git, "cache/foo-1/HEAD" => "ref", "cache/other/config" => "mine",
                                                   "gems/ruby/3.4.0/cache/bundler/git/a-1/config" => git, "clone/config" => git, "clone/HEAD" => "ref",
-                                                  "engine/.bundle/config" => %(BUNDLE_X__COM: "T"\n), "noted/config" => %(# ours\nBUNDLE_X__COM: "T"\n)}))
+                                                  "engine/.bundle/config" => %(BUNDLE_X__COM: "T"\n), "noted/config" => %(# ours\nBUNDLE_X__COM: "T"\n),
+                                                  "vendor/cache/g-1/config" => git, "vendor/cache/g-1/HEAD" => "ref", "vendor/bundle/ruby/3.4.0/cache/bundler/git/b-1/config" => git,
+                                                  "projects/foo/vendor/bundle/ruby/3.4.0/cache/bundler/git/c-1/config" => git, "projects/foo/.bundle/config" => %(BUNDLE_X__COM: "T"\n)}))
         origin = File.realpath(make_repo(files: {"engines/a/vendor/x" => "", "vendor/x" => "", "sub/x" => ""}))
         {".bundle" => "bundle", "vendor/cache" => "cache", "engines/a/vendor/bundle" => "gems", "vendor/clone" => "clone",
-         "engines/b" => "engine", "sub/.bundle" => "noted"}.each { |link, target| File.symlink("#{outside}/#{target}", "#{origin}/#{link}") }
+         "engines/b" => "engine", "sub/.bundle" => "noted", "sub/vendor" => "vendor", "all" => "projects"}.each { |link, target| File.symlink("#{outside}/#{target}", "#{origin}/#{link}") }
         plan = described_class.layout(workspace: workspace, host: env, secrets: Reanimator::Secrets.none, keep: [], origin: origin)[:filtered].to_h
 
         clean = "[remote \"o\"]\n\turl = https://h/foo.git\n"
         expect(plan).to include("#{outside}/bundle/config" => "", "#{outside}/cache/foo-1/config" => clean, "#{outside}/clone/config" => clean,
           "#{outside}/engine/.bundle/config" => "", "#{outside}/noted/config" => "",
+          "#{outside}/vendor/cache/g-1/config" => clean, "#{outside}/vendor/bundle/ruby/3.4.0/cache/bundler/git/b-1/config" => clean,
+          "#{outside}/projects/foo/vendor/bundle/ruby/3.4.0/cache/bundler/git/c-1/config" => clean, "#{outside}/projects/foo/.bundle/config" => "",
           "#{outside}/gems/ruby/3.4.0/cache/bundler/git/a-1/config" => clean)
         expect(plan).not_to include("#{outside}/cache/other/config")
       end
