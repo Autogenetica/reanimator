@@ -393,7 +393,7 @@ RSpec.describe Reanimator::Confinement do
         expect(reaches.call("#{real_home}/.ssh", "#{real_home}/co/ruby")).to be(false)
         host = env.merge("GEM_HOME" => "#{real_home}/co/ruby", "BUNDLE_PATH" => "#{real_home}/.ssh")
         expect(described_class.reaches?("#{real_home}/.ssh", "#{real_home}/co", host)).to be(false)
-        secrets = Reanimator::Secrets.new(paths: ["~/gems/private", "/usr/bin"])
+        secrets = Reanimator::Secrets.new(paths: ["~/gems/private", "/usr"])
         expect(reaches.call("#{real_home}/gems/private", "#{real_home}/gems", secrets: secrets)).to be(false)
         expect(reaches.call(File.realpath("/usr/bin/env"), "#{real_home}/gems", secrets: secrets)).to be(false)
         expect(reaches.call("#{real_home}/gems", "#{real_home}/gems", secrets: secrets)).to be(true)
@@ -736,8 +736,10 @@ RSpec.describe Reanimator::Confinement do
         "GEM_HOME" => "#{repo}/gems", "GEM_PATH" => "#{repo}/gems", "BUNDLE_PATH" => "#{repo}/gems", "GEMRC" => "#{repo}/rc", "RBENV_ROOT" => "#{repo}/rbenv", "HOME" => "#{repo}/home"))
       # What this process's own environment leads RubyGems to, whatever the
       # probe is given (round 11): a file in home, which cannot be bound back.
+      # A confined run of this suite has an empty home, and nothing to link to.
       account = Reanimator::Confinement::Linux.homes({}).first
-      File.symlink(Dir.children(account).sort.map { |name| File.join(account, name) }.find { |path| File.file?(path) }, "#{repo}/user-gems")
+      file = Dir.children(account).sort.map { |name| File.join(account, name) }.find { |path| File.file?(path) }
+      File.symlink(file, "#{repo}/user-gems") if file
       allow(Gem).to receive(:user_dir).and_return("#{repo}/user-gems")
       File.symlink("/dev/shm", "#{repo}/tmp")
       allow(Dir).to receive(:tmpdir).and_return("#{repo}/tmp")
