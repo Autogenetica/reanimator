@@ -75,7 +75,9 @@
 #   --default-seccomp   keep Docker's default seccomp, AppArmor and /proc
 #                       masking; without this they are lifted, as in bin/ci,
 #                       because Linux confinement needs unprivileged user
-#                       namespaces and a mountable /proc
+#                       namespaces and a mountable /proc. Docker's profile
+#                       does not reliably refuse AF_VSOCK, as the usual one
+#                       here does
 #   --packages "A B"    apt-get install these first (keyutils, socat,
 #                       python3...)
 #   --ruby VERSION      the ruby:VERSION image (default 3.4)
@@ -136,6 +138,8 @@ set -euo pipefail
 # a command that survives it (git, say) is running, and carries on.
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
+trap 'exit 141' PIPE # its output was closed, as by | head
 
 # Git exports GIT_DIR and the like to hooks, and they override `git -C`.
 for var in $(git rev-parse --local-env-vars); do unset "$var"; done
@@ -160,10 +164,10 @@ copy_prefix=reanimator-review-main
 # shellcheck disable=SC2329 # invoked by the trap below
 cleanup() {
   local status=$? dir
-  trap '' INT TERM
+  trap '' INT TERM HUP PIPE
   # A container still being created cannot be removed yet, and its client
   # would create it after the removal: let it finish first.
-  [ -z "$creating" ] || wait "$!" || true
+  if [ -n "$creating" ] && wait "$!"; then owned=1; fi
   [ -z "$owned" ] || docker rm -f "$name" >/dev/null 2>&1 || true
   [ -z "$staged" ] || rm -rf "$staged"
   # The directory a trusted copy runs from. It is recognised by where this
@@ -171,7 +175,7 @@ cleanup() {
   dir="$(cd "$(dirname "$0")" && pwd)"
   case "$(basename "$dir")" in "$copy_prefix".*) rm -rf "$dir" ;; esac
   [ -z "$started" ] || return 0
-  case "$status" in 0 | 64 | 129 | 130 | 143) ;; *) exit "$SETUP_FAILED" ;; esac
+  case "$status" in 0 | 64 | 129 | 130 | 141 | 143) ;; *) exit "$SETUP_FAILED" ;; esac
 }
 trap cleanup EXIT
 
@@ -205,9 +209,10 @@ tty=()
 secrets=1
 envs=()
 # As in bin/ci, seccomp allows all but AF_VSOCK sockets, which --network none
-# does not cover, and io_uring, which can open them.
+# does not cover, and io_uring, which can open them. The kernel reads 32
+# bits of the family, so the rule compares only those.
 seccomp='{"defaultAction": "SCMP_ACT_ALLOW", "syscalls": [
-  {"names": ["socket"], "action": "SCMP_ACT_ERRNO", "args": [{"index": 0, "value": 40, "op": "SCMP_CMP_EQ"}]},
+  {"names": ["socket"], "action": "SCMP_ACT_ERRNO", "args": [{"index": 0, "value": 4294967295, "valueTwo": 40, "op": "SCMP_CMP_MASKED_EQ"}]},
   {"names": ["io_uring_setup"], "action": "SCMP_ACT_ERRNO"}]}'
 namespaces=(--security-opt apparmor=unconfined --security-opt systempaths=unconfined)
 # A maintainer's proxy, which Docker's client passes into every container,
@@ -250,7 +255,8 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ $# -gt 0 ] || die "give a command to run (see --help)"
+command="$*"
+[ -n "${command//[[:space:]]/}" ] || die "give a command to run (see --help)"
 
 # Run origin/main's copy of this script unless this one is it (or --self).
 if [ -z "${REANIMATOR_REVIEW_SEED_KEY:-}" ]; then
@@ -304,12 +310,23 @@ if prefix="$(git -C "$src" rev-parse --show-prefix 2>/dev/null)"; then
       case "$entry" in
         160000\ *) echo "script/review/linux: warning: leaving out the submodule $(printf '%q' "$f")." >&2; continue ;;
       esac
+      case "$f" in
+        # tar on macOS takes the x: for a drive, and would write lib/a.rb.
+        [A-Za-z]:*) echo "script/review/linux: cannot copy a path that starts like a drive letter: $(printf '%q' "$f")" >&2; exit 1 ;;
+      esac
       if [ -f "$f" ] || [ -L "$f" ]; then printf '%s\0' "$f"; fi
     done
   ) | tar -C "$src" --no-recursion --null -T - -cf - | tar -xf - -C "$staged/tree" || fail "could not copy the tracked files of $src"
   src="$staged/tree"
-elif [ -e "$src/.git" ] || [ -L "$src/.git" ]; then
-  fail "git cannot read the work tree $src, so its tracked files cannot be told from the rest"
+else
+  dir="$src"
+  while :; do
+    if [ -e "$dir/.git" ] || [ -L "$dir/.git" ]; then
+      fail "git cannot read the work tree $dir, so its tracked files cannot be told from the rest"
+    fi
+    [ "$dir" != / ] || break
+    dir="$(dirname "$dir")"
+  done
 fi
 
 mounts=(-v "$src:/src:ro")
@@ -392,9 +409,17 @@ foreground() {
 }
 offline() {
   local net
-  for net in $(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$name"); do
-    [ "$net" = none ] || docker network disconnect "$net" "$name"
+  networks
+  for net in $nets; do
+    [ "$net" = none ] || docker network disconnect "$net" "$name" || fail "could not take the container off the network $net"
   done
+  networks
+  case "$nets" in "" | "none ") ;; *) fail "the container is still on a network: $nets" ;; esac
+}
+nets=""
+networks() {
+  nets="$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$name")" ||
+    fail "could not ask Docker which networks the container is on"
 }
 
 if [ -n "$packages" ] || [ "$online" = 1 ] || [ "$network" = 1 ]; then start_net=(); else start_net=(--network none); fi
@@ -402,12 +427,12 @@ docker image inspect "ruby:$ruby" >/dev/null 2>&1 || foreground docker pull --qu
 # Created in its own process group (set -m), out of Ctrl-C's reach, and
 # started separately: see cleanup.
 creating=1
-owned=1
 set -m
 docker create --name "$name" --init "${caps[@]}" "${no_proxies[@]}" "${start_net[@]+"${start_net[@]}"}" "${namespaces[@]+"${namespaces[@]}"}" "${mounts[@]}" \
   "ruby:$ruby" /usr/bin/sleep infinity >/dev/null &
 set +m
-wait "$!" || fail "could not create the container"
+wait "$!" || { creating=""; fail "could not create the container"; }
+owned=1 # not before: a name someone else took meanwhile is theirs
 creating=""
 foreground docker start "$name" >/dev/null || fail "could not start the container"
 if [ -n "$packages" ]; then
@@ -430,5 +455,5 @@ foreground docker exec -e SECRETS="$secrets" -e PATH=/usr/sbin:/usr/bin:/sbin:/b
 status=0
 started=1
 foreground docker exec "${stdin[@]+"${stdin[@]}"}" "${tty[@]+"${tty[@]}"}" "${identity[@]}" -w "$home/work" \
-  "${planted[@]+"${planted[@]}"}" "${envs[@]+"${envs[@]}"}" "$name" bash -c "$*" || status=$?
+  "${planted[@]+"${planted[@]}"}" "${envs[@]+"${envs[@]}"}" "$name" bash -c "$command" || status=$?
 exit "$status"

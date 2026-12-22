@@ -53,7 +53,9 @@ IFS=$'\n\t'
 
 # From the start: without a trap, bash drops an interrupt that arrives while
 # a command that survives it (git, say) is running, and carries on.
-trap 'exit 130' INT TERM
+# A closed output (bin/ci | head) and a hangup end the run the same way.
+trap 'exit 130' INT TERM HUP
+trap 'exit 141' PIPE
 
 # Git exports GIT_DIR and the like to hooks, and they override `git -C`: run
 # from a hook, everything meant for the throwaway clone would happen in the
@@ -102,7 +104,7 @@ PULLING=""
 INTERRUPTED=""
 cleanup() {
   local name
-  trap '' INT TERM
+  trap '' INT TERM HUP PIPE
   # A container still being created cannot be removed yet, and its client
   # would create it after the removal: let it finish first.
   [ -z "$CREATING" ] || wait "$!" || true
@@ -122,13 +124,13 @@ cleanup() {
   [ -z "$COPY" ] || rm -rf "$COPY"
   name="$(own_copy)"
   [ -z "$name" ] || rm -rf "$name"
-  [ -z "$INTERRUPTED" ] || echo "bin/ci: interrupted$(exposure)"
+  [ -z "$INTERRUPTED" ] || echo "bin/ci: interrupted$(exposure)" || true
 }
 trap cleanup EXIT
 # Docker's PID 1 ignores SIGINT, so without this Ctrl-C would end one
 # container and bash would start the next job. The message waits for the end
 # of cleanup, so that it is the last line whatever was still printing.
-trap 'INTERRUPTED=1; exit 130' INT TERM
+trap 'INTERRUPTED=1; exit 130' INT TERM HUP
 
 # The note every last line carries once --online-install has let a tree's
 # Gemfile run with the network: passed, failed or interrupted alike.
@@ -189,9 +191,10 @@ TRUFFLEHOG="ghcr.io/trufflesecurity/trufflehog:3.99.2"
 # like); systempaths=unconfined leaves /proc as a hosted runner has it. Each
 # flag loosens only the throwaway CI container, never the host. The seccomp
 # profile, written by build_tree, allows everything but AF_VSOCK sockets,
-# which --network none does not cover, and io_uring, which can open them.
+# which --network none does not cover, and io_uring, which can open them. The
+# kernel reads 32 bits of the family, so the rule compares only those.
 SECCOMP='{"defaultAction": "SCMP_ACT_ALLOW", "syscalls": [
-  {"names": ["socket"], "action": "SCMP_ACT_ERRNO", "args": [{"index": 0, "value": 40, "op": "SCMP_CMP_EQ"}]},
+  {"names": ["socket"], "action": "SCMP_ACT_ERRNO", "args": [{"index": 0, "value": 4294967295, "valueTwo": 40, "op": "SCMP_CMP_MASKED_EQ"}]},
   {"names": ["io_uring_setup"], "action": "SCMP_ACT_ERRNO"}]}'
 NAMESPACES=(--security-opt apparmor=unconfined --security-opt systempaths=unconfined)
 
@@ -225,8 +228,9 @@ tree_output() {
       next if $left <= 0;
       $left -= length $in;
       $in = $held . $in;
+      $in =~ s/[\x00-\x08\x0b-\x1f\x7f]//g;
+      $in =~ s/\xc2[\x80-\x9f]/?/g; # replaced, since removing one could make another
       $held = $in =~ s/\xc2\z// ? "\xc2" : "";
-      $in =~ s/[\x00-\x08\x0b-\x1f\x7f]|\xc2[\x80-\x9f]//g;
       next if $in eq "";
       $in =~ s/\n(?=.)/\n  | /gs;
       $in = "  | $in" if $start;
@@ -423,8 +427,8 @@ in_ruby() {
   if [ "$online" = 1 ]; then
     ONLINE_USED=1
     echo "bin/ci: Ruby $ruby: installing gems with the network on (--online-install): the tree's Gemfile and gemspec can reach this machine's services (host.docker.internal) while they install." >&2
-    install_gems "$ruby" "$cache" "" "${seed[@]+"${seed[@]}"}" || return 1
-  elif ! install_gems "$ruby" "$cache" --local --network none "${seed[@]+"${seed[@]}"}"; then
+    install_gems "$ruby" "$cache" "" "${NAMESPACES[@]}" "${seed[@]+"${seed[@]}"}" || return 1
+  elif ! install_gems "$ruby" "$cache" --local --network none "${NAMESPACES[@]}" "${seed[@]+"${seed[@]}"}"; then
     missing="$(grep -o "Could not find gem '[^']*'" "$TREE/output.log" | head -3 | tr '\n' ' ' || true)"
     if [ -z "$SEED" ]; then
       echo "bin/ci: Ruby $ruby: there is no gem seed from origin/main, so the gems cannot be installed offline; this job fails. Pass --online-install to fetch them with the network on." >&2

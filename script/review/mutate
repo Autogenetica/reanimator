@@ -163,6 +163,7 @@ module Review
     end
 
     def exec_trusted(root, argv, trusted)
+      dir = nil
       dir = Dir.mktmpdir(COPY_PREFIX)
       FileUtils.mkdir_p(File.join(dir, "script/review"))
       trusted.each do |tool, text|
@@ -172,6 +173,9 @@ module Review
       warn "mutate: this checkout's copy differs from origin/main's; running origin/main's instead. Pass --self to run this one, untrusted."
       env = {"REANIMATOR_REVIEW_TRUSTED" => "1", "REANIMATOR_REVIEW_ROOT" => root}
       exec(env, RbConfig.ruby, File.join(dir, "script/review/mutate"), *argv)
+    rescue SignalException
+      FileUtils.rm_rf(dir) if dir
+      raise
     end
 
     def show(root, tool)
@@ -365,6 +369,7 @@ module Review
     def call
       command, mutations = Plan.load(@options.fetch(:file))
       command = @options[:command] || command or raise PlanError, "no command; give --command or `command:`"
+      raise PlanError, "the command is empty" if command.strip.empty?
       mutations = select(mutations)
       @files = tracked_files(@options.fetch(:src))
       warn "mutate: the source tree is #{@options.fetch(:src)}."
@@ -531,6 +536,8 @@ if $PROGRAM_NAME == __FILE__
   rescue Review::PlanError, OptionParser::ParseError => e
     warn "mutate: #{e.message}"
     exit 2
+  rescue Errno::EPIPE # its output was closed, as by | head
+    exit 141
   rescue Interrupt
     warn "mutate: interrupted; the command was stopped and the copy removed"
     exit 130

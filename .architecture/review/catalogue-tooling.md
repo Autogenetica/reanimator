@@ -40,7 +40,8 @@ list. Sources name the pull request and round that first found an instance.
 
 - **The tree forges the verdict.** Test: print the tool's own last line, a
   carriage return, and `\e[8m` from a Rakefile or spec, then fail; read
-  standard output alone, its last line, and the exit status. (#35 r8)
+  standard output alone, its last line, and the exit status. Nest one control
+  character in another, so that removing one leaves the other. (#35 r8, r11)
 - **Something other than the container prints about the tree.** Test: put
   escape sequences in a `.gitattributes` line and in a conflicting path, and
   read all the output through `cat -v`. (#35 r10)
@@ -66,7 +67,12 @@ list. Sources name the pull request and round that first found an instance.
   keys in `@u` from one run, then run a clean commit; look for them, and at
   `/proc/key-users`. (#35 r10)
 - **`--network none` leaves a socket family.** Test: from an offline
-  container, `socket(AF_VSOCK)`, and any family the kernel offers. (#35 r10)
+  container, `socket(AF_VSOCK)`, and any family the kernel offers; then the
+  same with a high bit set, which the kernel ignores and a 64-bit comparison
+  does not. (#35 r10, r11)
+- **A guard is skipped when the question it asks fails.** Test: make each
+  `docker` and `git` command fail in turn, and see whether the tool goes on.
+  (#35 r11)
 - **Docker's client adds something of the maintainer's.** Test: run with a
   `DOCKER_CONFIG` that names an authenticated proxy, and print the
   environment. (#35 r10)
@@ -91,6 +97,8 @@ list. Sources name the pull request and round that first found an instance.
   finishes creating it after cleanup removed nothing. Test: signal the
   tool, and its process group, every few hundredths of a second across the
   start; look for containers, volumes and temporary directories. (#35 r8)
+- **The output closes before the end.** Test: pipe each tool into `head`
+  while the tree is running; nothing may be left. (#35 r11)
 - **Cleanup deletes what a variable names.** Test: set each variable the
   tool uses internally to a directory you made, and see if it survives.
   (#35 r8)
