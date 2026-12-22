@@ -230,7 +230,7 @@ RSpec.describe Reanimator::Isolation do
     expect(described_class.temporary_directory(Dir.pwd)).to eq("/tmp")
 
     allow(Dir).to receive(:tmpdir).and_return("#{checkout}/tmp") # nor in the checkout a copy was copied from
-    described_class.copy(copied, links_of: checkout) { |copy| expect(copy).to start_with("/tmp/") }
+    described_class.copy(copied, links_of: checkout) { |copy| expect(File.dirname(copy)).to eq("/tmp") }
   end
 
   it "names files in a warning whatever their encodings" do

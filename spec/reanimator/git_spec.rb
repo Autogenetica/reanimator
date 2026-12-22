@@ -156,6 +156,8 @@ RSpec.describe Reanimator::Git do
       expect(described_class.work_trees("#{home}/src/app")).to eq(["#{home}/src/app"])
       expect(described_class.trusted_path("#{home}/src/app")).to eq(["#{home}/bin", "/usr/bin"])
       expect(described_class.work_trees(home)).to eq([home])
+      asked = make_repo
+      Dir.chdir(home) { expect(described_class.trusted_path(asked)).to eq(["#{home}/bin", "/usr/bin"]) } # nor when started in it
     end
 
     it "include the one Reanimator was started in, and each one named, for every git it runs" do
@@ -178,6 +180,9 @@ RSpec.describe Reanimator::Git do
       Reanimator.inventory([first, second])
       described_class.distrusted.clear
       Reanimator.portfolio_drift([first, second])
+      described_class.distrusted.clear
+      Reanimator::Family.from_declaration({id: "f"}, paths: {"o/first" => first, "o/second" => second})
+      expect(described_class.distrusted).to contain_exactly(first, second)
       described_class.distrusted.clear
       Reanimator::CLI.start(["portfolio", first, second], shell: Thor::Shell::Basic.new) rescue SystemExit # standard:disable Style/RescueModifier
       expect(File.exist?(ran)).to be(false)
