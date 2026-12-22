@@ -72,6 +72,10 @@ module Reanimator
       # asdf and mise.
       RUBY_INSTALLS = %w[versions/* installs/ruby/*].freeze
 
+      # Marks the environment {Probe} plans from, which holds nothing a
+      # repository could have chosen.
+      PROOF = "REANIMATOR_PROOF"
+
       # What a check is shown in place of a gemrc.
       EMPTY_GEMRC = "--- {}\n"
 
@@ -90,6 +94,9 @@ module Reanimator
 
       # /dev and /proc, which the setup mounts over and the check needs.
       SYSTEM = %w[/dev /proc].freeze
+
+      # Where the system keeps programs and what they load.
+      PROGRAMS = %w[/usr/bin /usr/sbin /usr/lib /usr/lib64 /usr/libexec /bin /sbin /lib /lib64].freeze
 
       # The programs the setup runs, found only in root-owned system
       # directories ({SystemTools}), never through the PATH a check is given:
@@ -126,6 +133,7 @@ module Reanimator
         mask_all() {
           tab=$(printf '\\t')
           while IFS=$tab read -r n f; do
+            case "$f" in *\\\\*) f=$(printf '%b.' "$f"); f=${f%.} ;; esac
             [ -e "$f" ] || continue
             if [ "$n" = - ]; then hide_at "$f"; continue; fi
             { mount --bind #{STAGE}/filtered/"$n" "$f" &&
@@ -144,7 +152,7 @@ module Reanimator
 
       def description
         "confined to its workspace by Linux namespaces, proven on this host: read-only system, a copy in the " \
-          "checkout's place, home and declared secrets hidden, the Bundler and RubyGems credentials Reanimator can locate from its " \
+          "checkout's place, the rest of home and declared secrets hidden, the Bundler and RubyGems credentials Reanimator can locate from its " \
           "environment and the repository left out, private /tmp, only basic devices, no terminal, no capabilities, " \
           "no process outlives its check or Reanimator"
       end
@@ -190,9 +198,8 @@ module Reanimator
       # what is masked before the workspace is put in its place, and of what
       # is masked inside it, after. Each says where a filtered copy goes, or
       # that a path is hidden, so neither a file's text nor the number of
-      # files passes through the argument list. A path that holds a tab or
-      # newline, which a manifest cannot carry, is hidden by the script.
-      # @return [Hash] {dir:, hidden: [paths]}
+      # files passes through the argument list.
+      # @return [String] the directory
       def stage(layout, dir)
         dir ||= Dir.mktmpdir("reanimator-filtered").tap { |made| at_exit { FileUtils.remove_entry(made, true) } }
         masks = layout[:filtered].each_with_index.map do |(path, text), index|
@@ -200,13 +207,15 @@ module Reanimator
           [index.to_s, path]
         end
         masks += layout[:hidden].map { |path| ["-", path] }
-        plain, odd = masks.partition { |_, path| !path.b.match?(/[\t\n]/) }
-        inside, before = plain.partition { |_, path| inside?(path, layout[:place]) }
+        inside, before = masks.partition { |_, path| inside?(path, layout[:place]) }
         {"before" => before, "inside" => inside}.each do |name, entries|
-          File.write(File.join(dir, name), entries.map { |kind, path| "#{kind}\t#{path}\n".b }.join)
+          File.write(File.join(dir, name), entries.map { |kind, path| "#{kind}\t#{line(path)}\n".b }.join)
         end
-        {dir: File.realpath(dir), hidden: odd.map(&:last)}
+        File.realpath(dir)
       end
+
+      # A path on one line of a manifest, as `printf %b` reads it back.
+      def line(path) = path.b.gsub(/[\\\t\n]/n) { |byte| format("\\0%03o", byte.ord) }
 
       # Where each mount goes, as real paths (mount follows links).
       def layout(workspace:, host:, secrets:, keep:, origin: nil)
@@ -230,7 +239,11 @@ module Reanimator
         # The copy stands in the checkout's place, filtered as it was made:
         # what was located in the checkout is not there to be masked, and how
         # much of it there is would be the repository's to choose.
-        filtered, located = [filtered, located].map { |list| list.reject { |path, _| origin && inside?(path, origin) } }
+        # Nor is a system program or library ever a credential file, though a
+        # link can say so; masking one would break the setup.
+        filtered, located = [filtered, located].map do |list|
+          list.reject { |path, _| (origin && inside?(path, origin)) || system?(path) }
+        end
         {
           workspace: workspace,
           place: place,
@@ -243,7 +256,7 @@ module Reanimator
           sealed: [runtime_dir].compact,
           filtered: filtered,
           holding: holding,
-          misplaced: (needs(origin) if origin),
+          misplaced: (needs(origin) if origin && !(inside?(origin, STAGE) && origin != STAGE)),
           hidden: (hidden + located + sockets).uniq
         }
       end
@@ -288,6 +301,7 @@ module Reanimator
         place = layout[:place] || layout[:workspace]
         staged = layout[:staged]
         around = layout[:around].to_a
+        in_shm = inside?(place, STAGE) && place != STAGE
         [
           search_path,
           "nonce=#{q nonce}",
@@ -301,7 +315,7 @@ module Reanimator
           "mount -t proc proc /proc || fail 'could not mount /proc for the check'",
           "mount -t tmpfs -o mode=0700,size=1m reanimator-stage #{STAGE} || fail 'could not stage mounts'",
           make_scratch(limits[:memory_mb]),
-          *(staged ? ["mkdir #{STAGE}/filtered && mount --bind #{q staged[:dir]} #{STAGE}/filtered " \
+          *(staged ? ["mkdir #{STAGE}/filtered && mount --bind #{q staged} #{STAGE}/filtered " \
             "|| fail 'could not hold the filtered credential files'"] : []),
           *held.each_with_index.map do |path, index|
             readonly = index.zero? ? "" : " && ro_at #{STAGE}/#{index}"
@@ -322,10 +336,13 @@ module Reanimator
           *held.each_with_index.drop(1).map { |path, index| move(index, path) },
           *(staged ? ["mask_all before"] : []),
           *around.map { |path| tmpfs(path, "mode=0555,size=64k") },
-          move(0, place),
-          *(staged ? ["mask_all inside", *staged[:hidden].map { |path| "[ ! -e #{q path} ] || hide_at #{q path}" }] : []),
+          *(if in_shm
+              []
+            else
+              [move(0, place), *(staged ? ["mask_all inside"] : [])]
+            end),
           *around.map { |path| "mount --options-source disable -o remount,bind,ro #{q path} || fail #{q("could not seal #{path}")}" },
-          *own_devices,
+          *own_devices(in_shm && place),
           "cd #{q place} || fail 'could not enter the workspace'",
           *start_check(limits, nonce)
         ].join("\n")
@@ -383,6 +400,9 @@ module Reanimator
         "fail #{q("the declared secret #{path} holds #{what}, which confinement itself needs, so it cannot be hidden")}"
       end
 
+      # Whether a path is part of what the setup and every program run on.
+      def system?(path) = (SYSTEM + PROGRAMS.filter_map { |dir| real(dir) } + tool_dirs).any? { |dir| inside?(path, dir) }
+
       # What a declared secret would take from the setup, or nil.
       def needs(path)
         SYSTEM.find { |dir| inside?(dir, path) || inside?(path, dir) } ||
@@ -406,8 +426,9 @@ module Reanimator
       # A /dev of the check's own: a small read-only tmpfs with those
       # devices, its own terminals (devpts), /dev/shm from the scratch space,
       # and the usual links. Built in the staging area, then moved over /dev,
-      # which also hides the staging area itself.
-      def own_devices
+      # which also hides the staging area itself. A checkout under /dev/shm
+      # gets its copy there while that is being built.
+      def own_devices(place = nil)
         dev = "#{STAGE}/dev"
         [
           "mkdir #{dev} && mount -t tmpfs -o mode=0755,nosuid,size=64k reanimator-dev #{dev} || fail 'could not make /dev'",
@@ -415,6 +436,7 @@ module Reanimator
           "mkdir #{dev}/pts #{dev}/shm && mount -t devpts -o newinstance,ptmxmode=0666,mode=0620 devpts #{dev}/pts && " \
             "ln -s pts/ptmx #{dev}/ptmx || fail 'could not give the check terminals of its own'",
           "mount --bind #{SCRATCH}/shm #{dev}/shm || fail 'could not give the check /dev/shm'",
+          *(place ? [move(0, "#{dev}#{place.delete_prefix("/dev")}")] : []),
           "ln -s /proc/self/fd #{dev}/fd && ln -s /proc/self/fd/0 #{dev}/stdin && ln -s /proc/self/fd/1 #{dev}/stdout && " \
             "ln -s /proc/self/fd/2 #{dev}/stderr || fail 'could not link /dev/fd'",
           "mount --options-source disable -o remount,bind,ro,nosuid #{dev} && mount --move #{dev} /dev || fail 'could not give the check its own /dev'"
@@ -450,8 +472,16 @@ module Reanimator
       # as ~/bin, stay hidden. Known credential files inside these are masked
       # again ({credential_files}).
       def toolchain(env)
-        [RbConfig::CONFIG["prefix"], *Gem.path, env["GEM_HOME"], *CheckEnvironment.entries(env["GEM_PATH"]),
+        [RbConfig::CONFIG["prefix"], *gem_path(env), env["GEM_HOME"], *CheckEnvironment.entries(env["GEM_PATH"]),
           env["BUNDLE_PATH"], env["RUBY_ROOT"], *manager_roots(env)].compact.reject(&:empty?)
+      end
+
+      # Where RubyGems looks for gems under an environment, and where this
+      # process does, which `bundle exec` may have pointed at the bundle a
+      # check needs too. Not for the proof: that can be the repository's.
+      def gem_path(env)
+        path = Gem::PathSupport.new(env).path
+        env.key?(PROOF) ? path : (path | Gem.path)
       end
 
       # The roots of version managers: RBENV_ROOT, and what stands above a
@@ -515,10 +545,20 @@ module Reanimator
         listed.filter_map { |path| real(path) }.uniq
       end
 
-      # The checkout's own configs that are links: one that leads out is put
-      # back in the copy, and what it leads to is masked as a located file is.
+      # The checkout's own configs that are really outside it, whether the
+      # file is a link or its directory is: links that lead out are put back
+      # in the copy, and what they lead to is masked as a located file is.
       def linked_configs(origin, env)
-        BundlerConfig.under(origin, app_config: env["BUNDLE_APP_CONFIG"]).select { |path| File.symlink?(path) }
+        BundlerConfig.under(origin, app_config: env["BUNDLE_APP_CONFIG"]).reject { |path| inside?(real(path) || origin, origin) } +
+          links_out(origin).flat_map { |dir| [File.join(dir, "config"), File.join(dir, ".bundle/config")] }
+            .select { |path| BundlerConfig.written_by_bundler?(path) }
+      end
+
+      # The directories outside the checkout that its links lead to.
+      def links_out(origin)
+        Dir.glob("**/*", File::FNM_DOTMATCH, base: origin).map { |path| File.join(origin, path) }
+          .select { |path| File.symlink?(path) }.filter_map { |path| real(path) }.uniq
+          .select { |path| File.directory?(path) && !inside?(path, origin) }
       end
 
       # The directories above a checkout, as far as the top of the outermost
@@ -570,13 +610,14 @@ module Reanimator
       def git_caches(env, homes = homes(env), origin: nil)
         dirs = gem_dirs(env) + configured_dirs(env, homes, origin) + user_cache_dirs(env, homes)
         cached = dirs.filter_map { |dir| real(dir.to_s) }.uniq.flat_map { |dir| BundlerConfig.git_caches_in(dir) }
-        (cached + (origin ? repository_configs(origin) : [])).filter_map { |path| real(path) }.uniq
+        around = origin ? repository_configs(origin) + links_out(origin).flat_map { |dir| BundlerConfig.repositories_in(dir) } : []
+        (cached + around).filter_map { |path| real(path) }.uniq
       end
 
       # GEM_HOME, the gem path, BUNDLE_PATH, and the gem directories of
       # every Ruby of a version manager whose root is bound back.
       def gem_dirs(env)
-        [env["GEM_HOME"], *Gem.path, *CheckEnvironment.entries(env["GEM_PATH"]), expanded(env["BUNDLE_PATH"]),
+        [env["GEM_HOME"], *gem_path(env), *CheckEnvironment.entries(env["GEM_PATH"]), expanded(env["BUNDLE_PATH"]),
           *installed_rubies(env).flat_map { |ruby| Dir.glob("lib/ruby/gems/*", base: ruby).map { |dir| File.join(ruby, dir) } }]
       end
 

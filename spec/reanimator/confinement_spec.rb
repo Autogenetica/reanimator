@@ -328,13 +328,49 @@ RSpec.describe Reanimator::Confinement do
         expect(stop.call("/usr")).to match(/the checkout \/usr holds .*so the copy cannot take its place/)
       end
 
-      it "carries a path a manifest cannot hold in the script" do
+      it "lists what is masked in files, whatever a path holds, so the setup stays short" do
+        odd = "/a\tb\nc\\d caf\xE9 $(x)'"
         dir = make_repo
-        staged = described_class.stage({filtered: [["/a\tb", "x"], ["/e", "kept"], ["/co/in", "y"]], hidden: ["/c\nd", "/h", "/co/s"], place: "/co"}, dir)
-        expect(staged[:hidden]).to eq(["/a\tb", "/c\nd"])
-        expect(File.read("#{dir}/before")).to eq("1\t/e\n-\t/h\n")
-        expect(File.read("#{dir}/inside")).to eq("2\t/co/in\n-\t/co/s\n")
-        expect(File.read("#{dir}/1")).to eq("kept")
+        described_class.stage({filtered: [[odd, "x"], ["/co/in", "y"]], hidden: ["/h", "/co/s"], place: "/co"}, dir)
+        expect(File.readlines("#{dir}/before", chomp: true).last).to eq("-\t/h")
+        expect(File.read("#{dir}/inside")).to eq("1\t/co/in\n-\t/co/s\n")
+        read = IO.popen(["/bin/sh", "-c", %q(tab=$(printf '\\t'); IFS=$tab read -r n f < "$1"; f=$(printf '%b.' "$f"); printf '%s' "${f%.}"), "sh", "#{dir}/before"], &:read)
+        expect(read.b).to eq(odd.b)
+
+        secrets = Reanimator::Secrets.new(paths: (1..2000).map { |n| File.join(workspace, "secret-#{n}\t#{"x" * 60}") }.each { |path| File.write(path, "") })
+        argv = described_class.prefix(workspace: workspace, host: env, secrets: secrets, limits: Reanimator::ResourceLimits.default, net: false)
+        expect(argv[-2].bytesize).to be < 16 * 1024
+      end
+
+      it "stops the check, saying why, should its setup still not fit in one argument" do
+        script = described_class.bounded("x" * (described_class::MAX_SCRIPT + 1), "n0nce")
+        expect(script.bytesize).to be < 16 * 1024
+        expect(script.delete("\\")).to include("more than the 122880 one argument can hold")
+      end
+
+      # Review of #36, round 8: a config linked to /usr/bin/mount was masked,
+      # and the setup could not go on.
+      it "takes no system program or library for a credential file" do
+        links = make_repo
+        File.symlink("/bin/sh", "#{links}/rc")
+        File.symlink(File.realpath("/usr/bin/env"), "#{links}/config")
+        plan = described_class.layout(workspace: workspace, secrets: Reanimator::Secrets.none, keep: [],
+          host: env.merge("GEMRC" => "#{links}/rc", "BUNDLE_APP_CONFIG" => links))
+        expect(plan[:filtered].map(&:first) + plan[:hidden]).not_to include(File.realpath("/bin/sh"), File.realpath("/usr/bin/env"))
+      end
+
+      it "finds configs and repositories behind a directory the checkout links to" do
+        git = "[remote \"o\"]\n\turl = https://x:GITTOKEN@h/foo.git\n" # trufflehog:ignore - fake credential fixture
+        outside = File.realpath(make_repo(files: {"bundle/config" => %(BUNDLE_X__COM: "T"\n), "cache/foo-1/config" => git, "cache/foo-1/HEAD" => "ref", "cache/other/config" => "mine",
+                                                  "gems/ruby/3.4.0/cache/bundler/git/a-1/config" => git, "clone/config" => git, "clone/HEAD" => "ref"}))
+        origin = File.realpath(make_repo(files: {"engines/a/vendor/x" => "", "vendor/x" => ""}))
+        {".bundle" => "bundle", "vendor/cache" => "cache", "engines/a/vendor/bundle" => "gems", "vendor/clone" => "clone"}.each { |link, target| File.symlink("#{outside}/#{target}", "#{origin}/#{link}") }
+        plan = described_class.layout(workspace: workspace, host: env, secrets: Reanimator::Secrets.none, keep: [], origin: origin)[:filtered].to_h
+
+        clean = "[remote \"o\"]\n\turl = https://h/foo.git\n"
+        expect(plan).to include("#{outside}/bundle/config" => "", "#{outside}/cache/foo-1/config" => clean, "#{outside}/clone/config" => clean,
+          "#{outside}/gems/ruby/3.4.0/cache/bundler/git/a-1/config" => clean)
+        expect(plan).not_to include("#{outside}/cache/other/config")
       end
 
       it "looks for the gemrc a distribution's Ruby reads" do
@@ -370,20 +406,6 @@ RSpec.describe Reanimator::Confinement do
         manifest = File.readlines(File.join(dir, "before"), chomp: true).to_h { |line| line.split("\t").reverse }
         expect(manifest.size).to be >= 400
         expect(File.read(File.join(dir, manifest.fetch(File.join(File.realpath(configs), "c1"))))).to eq(described_class::EMPTY_GEMRC)
-      end
-
-      it "stops the check, saying why, when its setup would not fit in one argument" do
-        secrets = Reanimator::Secrets.new(paths: (1..2000).map { |n| File.join(workspace, "secret-#{n}\t#{"x" * 60}") }
-          .each { |path| File.write(path, "") })
-        argv = described_class.prefix(workspace: workspace, host: env, secrets: secrets, limits: Reanimator::ResourceLimits.default,
-          net: false, nonce: "n0nce")
-
-        expect(argv[-2].bytesize).to be < 16 * 1024
-        expect(argv[-2].delete("\\")).to include("more than the 122880 one argument can hold")
-
-        plain = Reanimator::Secrets.new(paths: secrets.paths.map { |path| path.tr("\t", "-") }.each { |path| File.write(path, "") })
-        expect(described_class.prefix(workspace: workspace, host: env, secrets: plain, limits: Reanimator::ResourceLimits.default,
-          net: false)[-2]).not_to include("one argument can hold") # a manifest lists any number of them
       end
 
       it "leaves a located config's path into the checkout as it is, since the copy stands there" do
@@ -492,7 +514,7 @@ RSpec.describe Reanimator::Confinement do
     describe ".script" do
       it "drops to the invoking user in a second namespace, so the masks it made are locked" do
         layout = {workspace: "/w", place: "/co", scratch: ["/tmp"], homes: ["/home/u"], keep: [], sealed: [], hidden: [], covering: [], around: [], needed: [],
-                  staged: {dir: "/f", hidden: []}}
+                  staged: "/f"}
         script = described_class.script(layout, Reanimator::ResourceLimits.default, nonce: "n0nce")
 
         expect(script).to match(%r{PATH=\$check_path exec /\S+/prlimit --nproc=512:512 /\S+/unshare --user --mount --map-user=#{Process.uid} --map-group=#{Process.gid} -- /\S+/sh -c})
@@ -596,6 +618,19 @@ RSpec.describe Reanimator::Confinement do
       expect(given.size).to eq(2)
       expect(given).to all(include("PATH" => Reanimator::SystemTools.search_path))
       expect(given.flat_map(&:keys)).not_to include("RUBYOPT", "RUBYLIB")
+    end
+
+    # Review of #36, round 8: a variable that names a place in the checkout
+    # let committed files make the proof fail, and `balanced` ran unconfined.
+    it "is not changed by anything a repository can put under the variables a run is planned from" do
+      repo = make_repo(files: (1..300).to_h { |n| ["gems/cache/bundler/git/r\n#{"x" * 200}#{n}/config", "\0"] }
+        .merge((1..1500).to_h { |n| ["rbenv/versions/v#{n}/etc/gemrc", "x"] }))
+      FileUtils.mkdir_p(["#{repo}/.bundle", "#{repo}/home", "#{repo}/gems/cache/bundler/git/x"])
+      ["#{repo}/.bundle/config", "#{repo}/rc", "#{repo}/gems/cache/bundler/git/x/config", "#{repo}/home/.gemrc", "#{repo}/home/.netrc"].each { |link| File.symlink("/usr/bin/mount", link) }
+      allow(Reanimator::CheckEnvironment).to receive(:base).and_return(Reanimator::CheckEnvironment.base.merge("BUNDLE_APP_CONFIG" => "#{repo}/.bundle",
+        "GEM_HOME" => "#{repo}/gems", "GEM_PATH" => "#{repo}/gems", "BUNDLE_PATH" => "#{repo}/gems", "GEMRC" => "#{repo}/rc", "RBENV_ROOT" => "#{repo}/rbenv", "HOME" => "#{repo}/home"))
+
+      expect(failure_of(Reanimator::Confinement::Linux)).to be_nil
     end
 
     it "is proven with more cached git sources than one argument holds" do
@@ -819,7 +854,8 @@ RSpec.describe Reanimator::Confinement do
       visible_directory do |outside|
         home = "#{outside}/home"
         {"elsewhere" => ["#{outside}/co", {}], "under /tmp" => [File.realpath(make_repo), {}], "home itself" => [home, {"HOME" => home}],
-         "under home" => ["#{home}/work/co", {"HOME" => home}], "with an odd name" => ["#{outside}/a b'c\n$(touch x)\tcaf\xE9", {}]}.each do |name, (origin, host)|
+         "under home" => ["#{home}/work/co", {"HOME" => home}], "under /dev/shm" => ["/dev/shm/reanimator-spec-#{Process.pid}/co", {}],
+         "with an odd name" => ["#{outside}/a b'c\n$(touch x)\tcaf\xE9", {}]}.each do |name, (origin, host)|
           FileUtils.mkdir_p("#{origin}/.git")
           File.write("#{origin}/.git/original", "")
           File.write("#{origin}/file", "content")
@@ -828,6 +864,8 @@ RSpec.describe Reanimator::Confinement do
           expect(left).to contain_exactly("file", "made"), name
           expect(File.exist?("#{origin}/made")).to be(false), name
         end
+      ensure
+        FileUtils.rm_rf("/dev/shm/reanimator-spec-#{Process.pid}")
       end
     end
 

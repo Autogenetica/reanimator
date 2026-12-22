@@ -79,8 +79,9 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   repository around it; list the home from the check. (#36 r7)
 - **The repository makes the proof fail, and `balanced` runs unconfined.**
   Test: under every variable that is searched while planning, commit
-  hundreds of unreadable files, a loop of links, and odd names; the Mode line
-  must still say confined. (#36 r7)
+  hundreds of unreadable files, a loop of links, odd names, and links to
+  system programs such as `mount`; the Mode line must still say confined.
+  (#36 r7, r8)
 - **Something records a path that confinement moved.** Test: run what
   ordinary tools write into a checkout and outside it that names the
   checkout (configs, `activate`, shims, `.pth`, shebangs), and compare with

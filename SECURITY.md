@@ -71,8 +71,9 @@ disclosure timeline.
     `.bundle/config` files, its `.git` and its caches, is out of reach, and
     whatever records the checkout's path (a Bundler config, direnv's
     `GEM_HOME=$PWD/.direnv/ruby`, a Python venv's scripts) leads into the
-    copy. A checkout that holds the workspace, or something the setup needs
-    such as `/usr`, stops the check.
+    copy. Where the checkout is `$HOME` itself, the check sees its copy
+    there, `~/.ssh` and all. A checkout that holds the workspace, or
+    something the setup needs such as `/usr`, stops the check.
   - Links in the checkout that lead outside it (a venv's `python3`, a
     `vendor/bundle` linked to a shared one) lead there for a confined check
     too, and the run says how many there are. They reach only what the check
@@ -122,7 +123,8 @@ disclosure timeline.
       `<dir>/<BUNDLE_APP_CONFIG>/config` for a relative one, and any file
       named `config` that starts as Bundler writes one, filtered the same
       way; a link to one is replaced by the filtered file, and what it
-      linked to is filtered too; and each
+      linked to is filtered too, in the checkout or, for a confined check,
+      behind a link that leads out of it; and each
       git repository under the copy (a `vendor/bundle`'s or
       `vendor/cache`'s bare clones, a nested checkout's `.git`) loses the
       password in its URLs and any `extraheader`. Where Reanimator's
@@ -175,6 +177,10 @@ disclosure timeline.
     shortened `PATH`. It is told to run no `core.fsmonitor` and no signature
     check, and to ignore a bare repository committed inside another, so
     neither it nor a helper it runs is the repository's.
+  - The proof is of the host alone. It is planned from the account's home and
+    what it plants itself, not from variables that may name places in the
+    checkout, so a repository cannot make it fail and so have `balanced` run
+    unconfined.
 - **Confinement follows the posture.**
   - `strict` and `local` require it. Where it cannot be proven (macOS, Linux
     without unprivileged user namespaces, or running as root), Reanimator

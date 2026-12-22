@@ -92,14 +92,15 @@ module Reanimator
     def put_back(links, destination)
       links.each do |place, target|
         path = File.join(destination, place)
-        next if File.exist?(path) || File.symlink?(path)
+        # Its directory may have been left out, with a declared secret.
+        next if File.exist?(path) || File.symlink?(path) || !in_copy?(path, destination)
 
-        refuse_outside(path, destination)
         File.symlink(target, path)
       end
-      return if links.empty?
+      back = links.keys.select { |place| File.symlink?(File.join(destination, place)) }
+      return if back.empty?
 
-      Reanimator.logger.warn("#{links.size} link(s) lead outside the repository, and the check can follow them: #{names(links.keys)}")
+      Reanimator.logger.warn("#{back.size} link(s) lead outside the repository, and the check can follow them: #{names(back)}")
     end
 
     # Never inside the checkout, where the copy would be copied into itself.
@@ -152,9 +153,10 @@ module Reanimator
     end
 
     # The deepest places first, so a file is gone before its directory is.
+    # One may be another by a second name, and gone with it.
     def leave_out(paths, destination, root)
       copies(paths, destination, root).sort_by { |path| -path.count("/") }
-        .each { |path| remove(path, destination) }
+        .each { |path| remove(path, destination) if (File.exist?(path) || File.symlink?(path)) && in_copy?(path, destination) }
         .map { |path| relative(path, destination) }
     end
 

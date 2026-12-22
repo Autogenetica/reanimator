@@ -201,6 +201,16 @@ module Reanimator
       end
     end
 
+    # The config of each git repository a directory outside the checkout is
+    # or holds, a link's target such as a shared `vendor/cache`, and of those
+    # Bundler caches there. Only what stands directly in it: it may be /.
+    def repositories_in(dir)
+      git_caches_in(dir) + Dir.glob("{,*/}config", File::FNM_DOTMATCH, base: dir).map { |path| File.join(dir, path) }
+        .select { |path| File.file?(path) && File.file?(File.join(File.dirname(path), "HEAD")) }
+    rescue SystemCallError
+      []
+    end
+
     # Names are compared as bytes, since a file name need not be text.
     def in_tree(root, patterns, git: false)
       patterns.flat_map { |pattern| Dir.glob(pattern, File::FNM_DOTMATCH, base: root) }.uniq

@@ -192,6 +192,21 @@ RSpec.describe Reanimator::Isolation do
     end
   end
 
+  # Review of #36, round 8.
+  it "leaves out a declared directory that holds a link out, and a secret by both of its names" do
+    allow(Reanimator.logger).to receive(:warn)
+    root = File.realpath(make_repo(files: {"config/secrets/x" => "K", "rel1/key" => "K", "y" => ""}))
+    File.symlink("/etc/hosts", "#{root}/config/secrets/master.key")
+    File.symlink("/etc/hosts", "#{root}/hosts")
+    File.symlink("rel1", "#{root}/cur")
+    described_class.copy(root, links_out: true, secrets: Reanimator::Secrets.new(paths: ["#{root}/config/secrets", "#{root}/cur/key"])) do |copy|
+      expect(Dir.children("#{copy}/config")).to be_empty
+      expect(Dir.children("#{copy}/rel1")).to be_empty
+      expect(links_in(copy)).to contain_exactly("hosts", "cur")
+    end
+    expect(Reanimator.logger).to have_received(:warn).with(/\A1 link\(s\) lead outside .*: hosts\z/)
+  end
+
   it "reads ~/ as the account's home when HOME is set to nothing" do
     allow(Reanimator.logger).to receive(:warn)
     root = File.realpath(make_repo(files: {"home/tok" => "K", "x" => ""}))

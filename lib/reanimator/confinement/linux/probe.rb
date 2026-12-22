@@ -22,7 +22,7 @@ module Reanimator
       #   tmpfs, and an entry of $HOME outside the
       #   toolchain is not visible (a home under /tmp would be hidden by the
       #   private /tmp alone, so a fake home could not prove the mask);
-      # - each credential file this host has is unreadable;
+      # - each credential file in the account's home is unreadable;
       # - the copy stands in the checkout's place, by its own file, the
       #   absence of the original's, and a mount exactly there (under /tmp
       #   alone, the private /tmp would hide the original too);
@@ -32,8 +32,9 @@ module Reanimator
       #   vendor/bundle, and a user config file, a user git cache and a gemrc
       #   named by Reanimator's environment - while each config keeps the
       #   setting `bundle exec` needs;
-      # - each such file this host has, as the check sees it, holds only
-      #   kept settings, no URL with a password, and an empty gemrc;
+      # - each such file the system or the account's home has, as the check
+      #   sees it, holds only kept settings, no URL with a password, and an
+      #   empty gemrc;
       # - the running Ruby is usable, and its directory read-only;
       # - no terminal can be opened, and no terminal of the user's is there;
       # - a descriptor Reanimator holds open without close-on-exec is closed;
@@ -51,6 +52,13 @@ module Reanimator
       # - neither the check nor a namespace it makes can lift a mask;
       # - with denied egress, only loopback exists;
       # - a background process does not outlive the check.
+      #
+      # The proof is of the host, so nothing a repository can choose may
+      # change it: `balanced` runs unconfined where it fails. It is planned
+      # from the account's home and what it plants itself, never from the
+      # variables a run is planned from (GEM_HOME, GEMRC, ...), which may name
+      # places in the checkout. What those lead to can stop a check's own
+      # setup, and then the check is an error.
       class Probe
         PROVEN = "reanimator-probe: proven"
         SURVIVOR_DELAY = 1 # seconds the background process waits before writing
@@ -92,7 +100,7 @@ module Reanimator
           File.write(outside, "host")
           outcome = with_a_terminal_open do
             BoundedCommand.run(command(layout, outside: outside, inside: inside),
-              chdir: layout[:workspace], timeout: TIMEOUT, env: probe_environment, prefix: prefix(layout))
+              chdir: layout[:workspace], timeout: TIMEOUT, env: environment, prefix: prefix(layout))
           end
           return explain(reason(outcome)) unless outcome.success? && outcome.output.include?(PROVEN)
           failure = crowded
@@ -161,19 +169,20 @@ module Reanimator
             FileUtils.mkdir_p(File.dirname(File.join(workspace, path)))
             File.write(File.join(workspace, path), text)
           end
-          CheckEnvironment.base.merge("BUNDLE_USER_CONFIG" => File.join(workspace, "user-config"),
+          own_environment.merge("BUNDLE_USER_CONFIG" => File.join(workspace, "user-config"),
             "BUNDLE_USER_CACHE" => File.join(workspace, "user-cache"), "GEMRC" => File.join(workspace, "gemrc"))
         end
 
         def environment
-          @environment ||= CheckEnvironment.for(CheckEnvironment.base.merge("REANIMATOR_PROBE_SECRET" => "token"))
+          @environment ||= CheckEnvironment.for(own_environment.merge("REANIMATOR_PROBE_SECRET" => "token"))
         end
 
-        # What the probe itself runs with: only system programs, so none of
-        # the repository's (a `$PWD/bin` in PATH, a library RUBYLIB or
-        # RUBYOPT names) can answer for it.
-        def probe_environment
-          environment.except("RUBYOPT", "RUBYLIB").merge("PATH" => SystemTools.search_path)
+        # The account's home, or HOME where the account has none; and only
+        # the system's programs, so none of the repository's (a `$PWD/bin` in
+        # PATH, a library RUBYOPT names) can answer for the probe.
+        def own_environment
+          home = Linux.homes({}).first || Linux.homes(CheckEnvironment.base).first
+          {"PATH" => SystemTools.search_path, "HOME" => home, PROOF => "1"}.compact
         end
 
         # Something in the real home that the mask must hide: an entry that
@@ -298,9 +307,9 @@ module Reanimator
             outcome = BoundedCommand.run(
               "#{in_place(checkout)}\n(for i in $(seq #{PROCESSES * 2}); do sleep 2 & done; set -- /proc/[0-9]*; echo $# > processes) " \
                 ">/dev/null 2>&1; n=0; [ ! -f processes ] || read -r n < processes; echo \"processes=$n\"",
-              chdir: copy, timeout: TIMEOUT, env: probe_environment,
+              chdir: copy, timeout: TIMEOUT, env: environment,
               prefix: backend.prefix(workspace: copy, secrets: Secrets.none, limits: limits, net: net, origin: checkout,
-                filtered_dir: FileUtils.mkdir_p(File.join(dir, "filtered")).first)
+                host: own_environment, filtered_dir: FileUtils.mkdir_p(File.join(dir, "filtered")).first)
             )
             count = outcome.output[/processes=(\d+)/, 1]
             if count.nil?

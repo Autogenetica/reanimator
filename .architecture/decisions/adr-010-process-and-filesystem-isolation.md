@@ -448,6 +448,10 @@ failure.
         lies in, and a submodule to its superproject. A `local.<gem>` is
         kept when its directory exists on the host, which tells a check
         whether that one path exists.
+      - Round 8 found that a `.bundle` that is itself a link (a shared
+        `linked_dirs` layout), a linked `vendor/cache` and a nested linked
+        `vendor/bundle` led the check to unfiltered files. What each link
+        that leads out of the checkout leads to is searched.
       - Round 7 added Bundler's plugins, which it caches beside a config, and
         repositories whose name starts with a dot.
     - **Nothing outside the copy is changed while making it.** Round 6 had a
@@ -476,6 +480,14 @@ failure.
       `vendor/bundle` that `BUNDLE_PATH` named made the setup too long, the
       proof failed, and `balanced` ran the checks unconfined. Nothing located
       in the checkout is masked at all now, since the copy stands there.
+      Round 8 did the same to the *proof*, which knew no checkout: a config
+      linked to `/usr/bin/mount`, names with newlines, 1500 gemrc files. The
+      proof is now planned from the account's home and what it plants, never
+      from the variables a run is planned from, since `balanced` runs
+      unconfined where it fails. What a repository puts in the way of a
+      check's own setup makes that check an error. Every path goes through
+      the manifests, whatever bytes it holds, and no system program or
+      library is taken for a credential file.
     - **What is not covered.** Only these places are filtered. A file
       nothing in Reanimator's environment or the repository names is not
       found, such as another checkout's `.bundle/config` outside
