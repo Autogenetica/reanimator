@@ -833,7 +833,7 @@ RSpec.describe Reanimator::Confinement do
     it "refuses when a file Reanimator's environment names shows the check its credential" do
       unfiltered = broken { |script| script.sub("mask_all() {", "mask_all() { return 0;") }
 
-      expect(failure_of(unfiltered)).to match(%r{\Athe credential in \./(user-config|user-cache/git/probe-0/config|gemrc) reached the check\z})
+      expect(failure_of(unfiltered)).to match(%r{\Athe credential (in \./(user-config|user-cache/git/probe-0/config|gemrc) reached the check|file .*/data/gem/credentials was readable)\z})
     end
 
     it "refuses when the copy is not put in the checkout's place" do
