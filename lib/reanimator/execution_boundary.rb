@@ -49,7 +49,8 @@ module Reanimator
       "#{egress.reason}; #{confinement.reason}; #{limits.describe(confined: confinement.confined?)}"
     end
 
-    # Runs one command inside the boundary.
+    # Runs one command inside the boundary. A variable that names a place in
+    # the checkout names the copy's to the check ({Relocation}).
     # @param workspace [String] the disposable copy the command runs in
     # @param origin [String] the checkout it was copied from, whose Bundler
     #   config files the copy's were filtered from and the confinement
@@ -58,7 +59,7 @@ module Reanimator
     def run(command, workspace:, origin:, timeout:)
       nonce = SecureRandom.hex(16)
       outcome = Dir.mktmpdir("reanimator-filtered") do |filtered|
-        BoundedCommand.run(command, chdir: workspace, timeout: timeout, env: CheckEnvironment.for(drop: secrets.env),
+        BoundedCommand.run(command, chdir: workspace, timeout: timeout, env: environment(workspace, origin),
           prefix: prefix(workspace, origin, nonce, filtered), rlimits: limits.spawn_options)
       end
       confinement.confined? ? started(outcome, nonce) : outcome
@@ -77,6 +78,11 @@ module Reanimator
     end
 
     private
+
+    def environment(workspace, origin)
+      moved = Relocation.new(from: origin, to: workspace).environment(CheckEnvironment.base)
+      CheckEnvironment.for(moved, drop: secrets.env)
+    end
 
     # One prefix does both jobs when confined: the confinement backend adds
     # the network namespace itself when egress is denied.

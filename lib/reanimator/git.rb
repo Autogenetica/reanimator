@@ -109,11 +109,26 @@ module Reanimator
       out ? out.split("\n") : []
     end
 
+    # The user's git, by its full path, but never one a repository supplies:
+    # a relative PATH entry (`bin`) resolves against the directory Reanimator
+    # runs in, and an absolute one can name the repository's own (direnv's
+    # `PATH_add bin`).
+    # @return [String, nil]
+    def executable(root)
+      top = File.realpath(root.to_s)
+      ENV["PATH"].to_s.split(File::PATH_SEPARATOR).select { |dir| dir.start_with?("/") }
+        .map { |dir| File.join(dir, "git") }
+        .find { |path| File.file?(path) && File.executable?(path) && !File.realpath(path).start_with?("#{top}/") }
+    rescue SystemCallError
+      nil
+    end
+
     # Runs a read-only git command, returning trimmed stdout or nil on any
     # failure. stderr is discarded - callers treat "no answer" as the signal.
     def capture(root, *args)
       require "time"
-      stdout, _stderr, status = Open3.capture3("git", "-C", root.to_s, *args)
+      program = executable(root) or return
+      stdout, _stderr, status = Open3.capture3(program, "-C", root.to_s, *args)
       return nil unless status.success?
       value = stdout.strip
       value.empty? ? nil : value

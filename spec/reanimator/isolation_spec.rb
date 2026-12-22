@@ -108,6 +108,59 @@ RSpec.describe Reanimator::Isolation do
     end
   end
 
+  # Review of #36, round 3: these kept a token, or stopped every run.
+  it "leaves the credential out of a bare clone in vendor/cache, a nested checkout and a read-only config" do
+    allow(Reanimator.logger).to receive(:warn)
+    git = "[remote \"o\"]\n\turl = https://x:APPTOKEN@h/foo.git\n\textraheader = AUTHORIZATION: APPTOKEN\n" # trufflehog:ignore - fake credential fixture
+    root = make_repo(files: {"vendor/cache/foo-abc/config" => git, "vendor/cache/foo-abc/HEAD" => "ref: refs/heads/main\n",
+                             "other/.git/config" => git, "other/.git/HEAD" => "ref: refs/heads/main\n",
+                             ".bundle/config" => %(BUNDLE_JOBS: "4"\nBUNDLE_X__COM: "x:APPTOKEN"\n)})
+    File.chmod(0o400, File.join(root, ".bundle/config"))
+
+    described_class.copy(root) do |copy|
+      files = Dir.glob("**/*", File::FNM_DOTMATCH, base: copy).map { |path| File.join(copy, path) }.select { |path| File.file?(path) }
+      expect(files.map { |path| File.read(path) }.join).not_to include("APPTOKEN")
+      expect(File.read(File.join(copy, ".bundle/config"))).to eq(%(BUNDLE_JOBS: "4"\n))
+      expect(File.stat(File.join(copy, ".bundle/config")).mode & 0o777).to eq(0o400)
+    end
+  end
+
+  it "treats a file the environment names in the checkout as it would the file on the host" do
+    allow(Reanimator.logger).to receive(:warn)
+    git = "[remote \"o\"]\n\turl = https://x:APPTOKEN@h/foo.git\n" # trufflehog:ignore - fake credential fixture
+    root = make_repo(files: {
+      "user.yml" => %(BUNDLE_JOBS: "4"\nBUNDLE_X__COM: "x:APPTOKEN"\n), "rc" => ":sources: [APPTOKEN]\n", "xdg/gem/gemrc" => "APPTOKEN",
+      "gems/credentials" => "APPTOKEN", "data/gem/credentials" => "APPTOKEN", "cache/git/foo-1/config" => git,
+      "home/.netrc" => "APPTOKEN", "home/.gem/credentials" => "APPTOKEN", "credentials" => "the repository's own"
+    })
+    env = {"BUNDLE_USER_CONFIG" => "user.yml", "GEMRC" => "rc", "XDG_CONFIG_HOME" => "xdg", "GEM_HOME" => "gems", "XDG_DATA_HOME" => "data",
+           "BUNDLE_USER_CACHE" => "cache", "HOME" => "home"}.transform_values { |path| File.join(root, path) }
+
+    described_class.copy(root, env: env) do |copy|
+      left = Dir.glob("**/*", File::FNM_DOTMATCH, base: copy).select { |path| File.file?(File.join(copy, path)) }
+      expect(left).to contain_exactly("user.yml", "rc", "xdg/gem/gemrc", "cache/git/foo-1/config", "credentials")
+      expect(left.map { |path| File.read(File.join(copy, path)) }.join).not_to include("APPTOKEN")
+      expect(File.read(File.join(copy, "user.yml"))).to eq(%(BUNDLE_JOBS: "4"\n))
+      expect(File.read(File.join(copy, "rc"))).to eq("--- {}\n")
+    end
+    expect(File.read(File.join(root, "home/.netrc"))).to eq("APPTOKEN")
+  end
+
+  it "points the copy's configs at the copy when the checkout is reached through a link" do
+    allow(Reanimator.logger).to receive(:warn)
+    root = make_repo(files: {"vendor/bundle/gem.rb" => ""})
+    link = File.join(make_repo, "link")
+    File.symlink(root, link)
+    FileUtils.mkdir_p(File.join(root, ".bundle"))
+    File.write(File.join(root, ".bundle/config"), %(BUNDLE_PATH: "#{link}/vendor/bundle"\n))
+
+    [root, link].each do |given|
+      described_class.copy(given) do |copy|
+        expect(File.read(File.join(copy, ".bundle/config"))).to eq(%(BUNDLE_PATH: "#{copy}/vendor/bundle"\n))
+      end
+    end
+  end
+
   # Review of #36, round 2: setup-ruby runs `bundle config set --local path
   # $PWD/vendor/bundle`, at the root or in a subdirectory, so the copy's
   # config pointed into the original checkout. It is rewritten to the same

@@ -104,23 +104,35 @@ module Reanimator
     # @param text [String] a filtered config ({filter})
     # @return [String]
     def relocate(text, from:, to:)
-      roots = [from, (File.realpath(from) rescue from)].uniq # standard:disable Style/RescueModifier
-      text.lines.map { |line| relocate_line(line, roots, to) }.join
+      relocation = Relocation.new(from: from, to: to)
+      text.lines.map { |line| relocate_line(line, relocation) }.join
     end
 
-    # One line, moved when it is a path setting naming a place in a root.
-    def relocate_line(line, roots, to)
+    # One line, moved when it is a path setting naming a place in the
+    # checkout.
+    def relocate_line(line, relocation)
       key, value = line.chomp.match(SETTING)&.captures
       return line unless path_setting?(key)
 
-      quoted = value.start_with?('"') && value.end_with?('"')
-      path = quoted ? value[1..-2] : value
-      root = path.start_with?("/") && roots.find { |dir| File.expand_path(path).then { |p| p == dir || p.start_with?("#{dir}/") } }
-      return line unless root
-
-      moved = "#{to}#{File.expand_path(path).delete_prefix(root)}"
-      "#{key}: #{quoted ? %("#{moved}") : moved}\n"
+      path = unquoted(value)
+      moved = relocation.path(path)
+      (moved == path) ? line : "#{key}: #{value.sub(path) { moved }}\n"
     end
+
+    # The directories a config has Bundler install and cache into, when it
+    # names them in full. Bundler before 4 quotes every value; 4 does not.
+    # @param text [String, nil] a config's contents
+    # @return [Array<String>]
+    def install_paths(text)
+      lines_of(text.to_s).filter_map do |line|
+        key, value = line.chomp.match(SETTING)&.captures
+        next unless %w[BUNDLE_PATH BUNDLE_CACHE_PATH].include?(key)
+
+        unquoted(value).then { |path| path if path.start_with?("/") }
+      end
+    end
+
+    def unquoted(value) = value[/\A(["'])(.*)\1\z/, 2] || value
 
     def path_setting?(key) = !key.nil? && (PATHS.include?(key) || key.match?(LOCAL))
 
@@ -132,7 +144,7 @@ module Reanimator
       return false unless key
       return KEPT.include?(key) unless key.match?(LOCAL)
 
-      directory?(value.delete_prefix('"').delete_suffix('"'), root)
+      directory?(unquoted(value), root)
     end
 
     def directory?(value, root)
@@ -176,16 +188,24 @@ module Reanimator
       false
     end
 
-    # Every cached git source's config under a directory tree.
-    def git_caches_under(root) = in_tree(root, ["**/cache/bundler/git/*/config"])
+    # The config of every git repository under a directory tree: the bare
+    # clones Bundler caches, wherever it put them (`cache/bundler/git`, or
+    # `vendor/cache/<gem>-<sha>` with cache_all before 2.6), and any other,
+    # known by the HEAD beside it. A nested .git is one too: actions/checkout
+    # leaves a token in its `extraheader`.
+    def git_caches_under(root)
+      in_tree(root, ["**/cache/bundler/git/*/config"]) +
+        in_tree(root, ["**/config"], git: true).select { |path| File.file?(File.join(File.dirname(path), "HEAD")) }
+    end
 
     # Every cached git source's config Bundler keeps directly under an
     # install or cache directory.
     def git_caches_in(dir) = GIT_CACHES.flat_map { |pattern| Dir.glob(pattern, base: dir).map { |path| File.join(dir, path) } }
 
-    def in_tree(root, patterns)
+    # Names are compared as bytes, since a file name need not be text.
+    def in_tree(root, patterns, git: false)
       patterns.flat_map { |pattern| Dir.glob(pattern, File::FNM_DOTMATCH, base: root) }.uniq
-        .reject { |relative| relative.split("/").include?(".git") }
+        .reject { |relative| !git && relative.b.split("/").include?(".git") }
         .map { |relative| File.join(root, relative) }
         .select { |path| File.symlink?(path) || File.file?(path) }
     end

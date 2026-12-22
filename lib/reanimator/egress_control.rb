@@ -35,8 +35,6 @@ module Reanimator
       %w[--user --map-root-user --net]
     ].freeze
 
-    # Passes only when the namespace really is empty: the sole interface listed
-    # in the process's own /proc/net/dev is loopback.
     # What denied egress holds, and what it does not: a Unix socket on the
     # filesystem is reached through a path, not a network interface, so a
     # listener at /run/*.sock still answers. Confinement masks the system
@@ -45,7 +43,12 @@ module Reanimator
     DENIED = "network egress denied by an empty network namespace, though Unix sockets on the filesystem other " \
       "than the masked system ones stay reachable"
 
-    LOOPBACK_ONLY = %q(test "$(sed -n '3,$p' /proc/net/dev | cut -d: -f1 | tr -d ' ')" = lo)
+    # Passes only when the namespace really is empty: the sole interface listed
+    # in the process's own /proc/net/dev, after its two header lines, is
+    # loopback. Shell builtins only, so no program found through a PATH can
+    # answer for it.
+    LOOPBACK_ONLY = "(n=0; while IFS= read -r line; do n=$((n + 1)); [ $n -gt 2 ] || continue; " \
+      "i=${line%%:*}; [ \"${i##* }\" = lo ] || exit 1; done < /proc/net/dev; [ $n -eq 3 ])"
 
     module_function
 
@@ -78,7 +81,8 @@ module Reanimator
 
     # `unshare` and the probe's `sh` come from root-owned system directories
     # ({SystemTools}), never PATH, where a relative entry leads into the
-    # repository and its own `bin/unshare` could fake the proof.
+    # repository and its own `bin/unshare` could fake the proof. The probe
+    # gets that PATH and nothing else of Reanimator's environment.
     def candidates
       unshare = SystemTools.path("unshare")
       unshare ? NAMESPACE_PREFIXES.map { |args| [unshare, *args] } : []
@@ -86,7 +90,8 @@ module Reanimator
 
     def isolates?(prefix)
       sh = SystemTools.path("sh")
-      sh && system(*prefix, sh, "-c", LOOPBACK_ONLY, out: File::NULL, err: File::NULL) == true
+      sh && system({"PATH" => SystemTools.search_path}, *prefix, sh, "-c", LOOPBACK_ONLY,
+        out: File::NULL, err: File::NULL, unsetenv_others: true) == true
     rescue SystemCallError
       false
     end

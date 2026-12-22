@@ -72,8 +72,10 @@ disclosure timeline.
     copy's Bundler configs that names a place in the checkout (setup-ruby's
     `path $PWD/vendor/bundle`, at any level) is rewritten to name the same
     place in the copy, which holds those gems. A repository's config cannot
-    choose what a confined check sees. A checkout that holds the workspace
-    stops the check.
+    choose what a confined check sees. An environment variable that names a
+    place in the checkout (direnv's `GEM_HOME=$PWD/.direnv/ruby`, a `PATH`
+    entry) names the copy's to the check, too. A checkout that holds the
+    workspace stops the check.
   - Bundler and RubyGems credentials are left out wherever Reanimator can
     locate them from its own environment and the repository. Only these are
     covered:
@@ -87,8 +89,11 @@ disclosure timeline.
       directory. Source credentials (`BUNDLE_GITHUB__COM` and the like),
       mirrors and every unlisted key are left out.
     - Bundler's cached git sources under `GEM_HOME`, the gem path,
-      `BUNDLE_PATH` (from the environment or those config files) and its
-      user cache: the bare clone's `url` loses its `user:password@`.
+      `BUNDLE_PATH` (from the environment, those config files or the
+      checkout's own), every Ruby under `RBENV_ROOT` or the root behind a
+      `shims` PATH entry, and its user cache (`~/.bundle/cache`,
+      `BUNDLE_USER_HOME/cache`, `BUNDLE_USER_CACHE`): the bare clone's `url`
+      loses its `user:password@`.
     - RubyGems' gemrc files (`/etc/gemrc` and this Ruby's own, such as `/usr/local/etc/gemrc`, `GEMRC`,
       `~/.gemrc`, `$XDG_CONFIG_HOME/gem/gemrc`), shown as empty. Its
       credentials (`~/.gem/credentials`, `$XDG_DATA_HOME/gem/credentials`)
@@ -98,8 +103,12 @@ disclosure timeline.
       `<dir>/<BUNDLE_APP_CONFIG>/config` for a relative one, and any file
       named `config` that starts as Bundler writes one, filtered the same
       way; a link to one is replaced by the filtered file; and each
-      git source cached under the copy (a `vendor/bundle`) loses its
-      password.
+      git repository under the copy (a `vendor/bundle`'s or
+      `vendor/cache`'s bare clones, a nested checkout's `.git`) loses the
+      password in its URLs and any `extraheader`. Where Reanimator's
+      environment names one of the files above inside the checkout
+      (`GEMRC=$PWD/.gemrc`), its copy is treated the same way, and
+      credential files are left out.
     - A file too large (over 64 KiB or 1000 lines), holding a NUL byte, or
       unreadable is hidden whole, or emptied in the copy.
 
@@ -134,7 +143,12 @@ disclosure timeline.
     processes than it allows and counts what ran.
   - The programs that confine a check, and prove it, come only from system
     directories that root owns and no one else can write, never from `PATH`,
-    where a relative entry would find the repository's own `bin/sh`.
+    where a relative entry, or direnv's `PATH_add bin`, would find the
+    repository's own `bin/sh`. The proofs get none of your environment that
+    could change what they run.
+  - Reanimator runs one other program itself, `git`, on the host and even
+    for read-only commands. It is found through your `PATH`, skipping
+    relative entries and any inside the repository.
 - **Confinement follows the posture.**
   - `strict` and `local` require it. Where it cannot be proven (macOS, Linux
     without unprivileged user namespaces, or running as root), Reanimator

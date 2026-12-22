@@ -35,6 +35,21 @@ RSpec.describe Reanimator::ExecutionBoundary do
     allow(Reanimator::EgressControl).to receive(:namespace_prefix).and_return(prefix)
   end
 
+  # Review of #36, round 3: the checkout is hidden, so a GEM_HOME in it named
+  # nothing, and a project using direnv could not run confined.
+  it "gives a check the copy's place for a variable that names one in the checkout" do
+    root = make_repo(files: {".direnv/ruby/x" => ""})
+    allow(Reanimator::CheckEnvironment).to receive(:base).and_return(ENV.to_h.merge("GEM_HOME" => "#{root}/.direnv/ruby",
+      "PATH" => "#{root}/bin:#{ENV["PATH"]}"))
+    boundary = described_class.new(egress: Reanimator::EgressControl.for(Reanimator::SecurityPosture[:balanced]),
+      confinement: Reanimator::Confinement.for(Reanimator::SecurityPosture[:balanced], secrets: Reanimator::Secrets.none, net: false))
+
+    Reanimator::Isolation.copy(root) do |copy|
+      output = boundary.run('echo "$GEM_HOME ${PATH%%:*}"; ls "$GEM_HOME"', workspace: copy, origin: root, timeout: 20).output
+      expect(output).to eq("#{copy}/.direnv/ruby #{copy}/bin\nx\n")
+    end
+  end
+
   describe "under strict and local" do
     it "refuses to execute when confinement cannot be proven, though egress can be denied" do
       network_namespace

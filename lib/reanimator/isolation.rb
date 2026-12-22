@@ -38,8 +38,14 @@ module Reanimator
     # (setup-ruby's `bundle config set --local path $PWD/vendor/bundle`)
     # names the same place in the copy, which holds the gems too: the
     # checkout is hidden from a confined check, and nothing of it is bound
-    # back ({BundlerConfig.relocate}).
-    def copy(root, app_config: CheckEnvironment.base["BUNDLE_APP_CONFIG"])
+    # back ({Relocation}).
+    #
+    # Where Reanimator's environment names one of these files inside the
+    # checkout (`GEMRC=$PWD/.gemrc`, direnv's GEM_HOME), its copy is treated
+    # as the file itself would be on the host: configs filtered, a gemrc
+    # emptied, credentials left out.
+    # @param env [Hash] Reanimator's own environment
+    def copy(root, env: CheckEnvironment.base, app_config: env["BUNDLE_APP_CONFIG"])
       destination = Dir.mktmpdir("reanimator-iso")
       begin
         Dir.children(root).each do |child|
@@ -48,7 +54,7 @@ module Reanimator
           FileUtils.cp_r(File.join(root, child), File.join(destination, child), dereference_root: false)
         end
         report_dropped(drop_links_out(destination) + drop_git_files(destination))
-        report_filtered(filter_bundler_files(destination, app_config, origin: File.realpath(root)))
+        report_filtered(filter_bundler_files(destination, app_config, origin: root) + filter_named_files(destination, root, env))
       rescue Exception # standard:disable Lint/RescueException - nothing may leave the copy behind
         FileUtils.remove_entry(destination, true)
         raise
@@ -133,6 +139,26 @@ module Reanimator
       end
     end
 
+    # Treats the copy of each file the environment names in the checkout.
+    # @return [Array<String>] the copy-relative paths rewritten or removed
+    def filter_named_files(destination, root, env)
+      moved = Relocation.new(from: root, to: destination)
+      located = Confinement::Linux.located(env, origin: root)
+      located.flat_map { |kind, paths| paths.map { |path| [moved.path(path), kind] } }
+        .select { |path, _| path.start_with?("#{destination}/") && File.file?(path) }.uniq
+        .select { |path, kind| filter_named(path, kind, [root, destination]) }
+        .map { |path, _| path.delete_prefix("#{destination}/") }
+    end
+
+    def filter_named(path, kind, moved)
+      case kind
+      when :credentials then File.delete(path)
+      when :gemrc then replace(path, Confinement::Linux::EMPTY_GEMRC)
+      else return filter_in_place(path, kind, moved)
+      end
+      true
+    end
+
     # Whether the file was rewritten. Its real path lies inside the copy:
     # every link that led out is gone by now.
     def filter_in_place(path, kind, moved)
@@ -144,9 +170,16 @@ module Reanimator
       text = BundlerConfig.relocate(text, from: moved[0], to: moved[1]) if moved && kind == :config
       return false if filtered&.dropped&.zero? && !link && text == filtered.text
 
-      File.delete(path) if link
-      File.write(path, text)
+      replace(path, text)
       true
+    end
+
+    # Replaced rather than written into: the file may be a link, or one its
+    # owner made read-only.
+    def replace(path, text)
+      mode = File.stat(path).mode & 0o777
+      File.delete(path)
+      File.write(path, text, perm: mode)
     end
 
     # A git cache's config loses its URLs' userinfo; a config file keeps its
@@ -161,7 +194,7 @@ module Reanimator
     def report_filtered(paths)
       return if paths.empty?
 
-      Reanimator.logger.warn("Rewrote the disposable copy's #{paths.join(", ")} without Bundler credentials or " \
+      Reanimator.logger.warn("Rewrote the disposable copy's #{paths.uniq.map(&:scrub).join(", ")} without Bundler credentials or " \
         "unknown settings, and with paths into the checkout naming the copy (a file too large or not text Bundler " \
         "wrote is emptied)")
     end

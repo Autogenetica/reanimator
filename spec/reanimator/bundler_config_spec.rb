@@ -95,4 +95,37 @@ RSpec.describe Reanimator::BundlerConfig do
 
     expect(described_class.under(root).map { |path| path.delete_prefix("#{root}/") }).to eq(["ci/bundle/config"])
   end
+
+  # Review of #36, round 3: Bundler 4 writes values without quotes, and the
+  # caches under such a path were never found.
+  it "reads and moves a path however Bundler spelled it" do
+    text = %(BUNDLE_PATH: /four\nBUNDLE_CACHE_PATH: "/two"\nBUNDLE_BIN: '/bin'\nBUNDLE_JOBS: "4"\n)
+    expect(described_class.install_paths(text)).to eq(["/four", "/two"])
+    expect(described_class.install_paths("BUNDLE_PATH: vendor\n")).to eq([])
+    expect(described_class.install_paths(nil)).to eq([])
+
+    root = make_repo
+    expect(described_class.relocate(%(BUNDLE_PATH: #{root}/v\nBUNDLE_BIN: "#{root}/b"\n), from: root, to: "/copy"))
+      .to eq(%(BUNDLE_PATH: /copy/v\nBUNDLE_BIN: "/copy/b"\n))
+  end
+
+  it "finds every git repository in a tree, a nested checkout's included" do
+    root = make_repo(files: {"vendor/cache/foo-abc/config" => "x", "vendor/cache/foo-abc/HEAD" => "ref", "docs/config" => "x",
+                             "other/.git/config" => "x", "other/.git/HEAD" => "ref", "v/cache/bundler/git/a-1/config" => "x"})
+    expect(described_class.git_caches_under(root).map { |path| path.delete_prefix("#{root}/") })
+      .to contain_exactly("vendor/cache/foo-abc/config", "other/.git/config", "v/cache/bundler/git/a-1/config")
+  end
+
+  it "takes a file name that is not text for a name" do
+    root = make_repo
+    odd = File.join(root.b, "caf\xE9".b)
+    begin
+      Dir.mkdir(odd)
+    rescue SystemCallError
+      skip "this filesystem takes only text for a name"
+    end
+    File.write(File.join(odd, "config"), "BUNDLE_X__COM: token\n")
+
+    expect(described_class.under(root).size).to eq(1)
+  end
 end

@@ -91,7 +91,7 @@ module Reanimator
           File.write(outside, "host")
           outcome = with_a_terminal_open do
             BoundedCommand.run(command(layout, outside: outside, inside: inside),
-              chdir: layout[:workspace], timeout: TIMEOUT, env: environment, prefix: prefix(layout))
+              chdir: layout[:workspace], timeout: TIMEOUT, env: probe_environment, prefix: prefix(layout))
           end
           return explain(reason(outcome)) unless outcome.success? && outcome.output.include?(PROVEN)
           failure = crowded
@@ -132,7 +132,9 @@ module Reanimator
           plant_setup_ruby(workspace, origin)
           Isolation.filter_bundler_files(workspace, APP_CONFIG, origin: origin)
           plant_bundler(origin)
-          {workspace: workspace, home_entry: home_entry, origin: File.join(workspace, "origin"), host: plant_host(workspace)}
+          host = plant_host(workspace)
+          File.write(File.join(workspace, "git-caches"), Linux.git_caches(host).map { |path| "#{path}\n" }.join)
+          {workspace: workspace, home_entry: home_entry, origin: File.join(workspace, "origin"), host: host}
         end
 
         # Where Bundler keeps a credential in a checkout: a `.bundle/config`
@@ -179,6 +181,13 @@ module Reanimator
 
         def environment
           @environment ||= CheckEnvironment.for(CheckEnvironment.base.merge("REANIMATOR_PROBE_SECRET" => "token"))
+        end
+
+        # What the probe itself runs with: only system programs, so none of
+        # the repository's (a `$PWD/bin` in PATH, a library RUBYLIB or
+        # RUBYOPT names) can answer for it.
+        def probe_environment
+          environment.except("RUBYOPT", "RUBYLIB").merge("PATH" => SystemTools.search_path)
         end
 
         # Something in the real home that the mask must hide: an entry that
@@ -286,9 +295,8 @@ module Reanimator
               "[ -e #{Linux.q(path)} ] && grep -Eqv #{Linux.q(settings)} #{Linux.q(path)} && " \
                 "no #{Linux.q("the Bundler config file #{path} showed the check more than its settings")}"
             end,
-            *Linux.git_caches(host).map do |path|
-              "grep -Eqs '://[^/[:space:]@]*@' #{Linux.q(path)} && no #{Linux.q("the cached git source #{path} showed the check its password")}"
-            end,
+            # Listed in a file: there can be more than an argument holds.
+            "while IFS= read -r f; do grep -Eqs '://[^/[:space:]@]*@' \"$f\" && no \"the cached git source $f showed the check its password\"; done < git-caches",
             *Linux.gemrc_files(host).map do |path|
               "[ -r #{Linux.q(path)} ] && [ \"$(cat #{Linux.q(path)})\" != #{Linux.q(Linux::EMPTY_GEMRC.chomp)} ] && " \
                 "no #{Linux.q("the RubyGems config file #{path} was visible")}"
@@ -306,7 +314,7 @@ module Reanimator
             outcome = BoundedCommand.run(
               "(for i in $(seq #{PROCESSES * 2}); do sleep 2 & done; set -- /proc/[0-9]*; echo $# > processes) " \
                 ">/dev/null 2>&1; n=0; [ ! -f processes ] || read -r n < processes; echo \"processes=$n\"",
-              chdir: dir, timeout: TIMEOUT, env: environment,
+              chdir: dir, timeout: TIMEOUT, env: probe_environment,
               prefix: backend.prefix(workspace: dir, secrets: Secrets.none, limits: limits, net: net)
             )
             count = outcome.output[/processes=(\d+)/, 1]

@@ -33,7 +33,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `mount`, `prlimit` and `sh` are found in root-owned system directories, not
   through `PATH`, where a relative entry such as `bin` leads into the
   repository. A Linux host that keeps them elsewhere cannot confine, and says
-  so.
+  so. The `git` Reanimator runs to read a repository is never the
+  repository's own either.
 - **No check gets your terminal, descriptors or keyring.** Every executed
   check starts in a session of its own with `/dev/null` as input and no
   other descriptor, and on Linux in a new session keyring. So it cannot open
@@ -67,7 +68,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   source token stored there was readable under `strict`. Now:
   - the original checkout is hidden whole, and nothing of it is bound back:
     a copied config's path into it (setup-ruby's `path $PWD/vendor/bundle`)
-    names the copy instead;
+    names the copy instead, and so does a variable (direnv's
+    `GEM_HOME=$PWD/.direnv/ruby`);
   - Bundler's config files, its cached git sources (whose URL holds the
     token) and RubyGems' gemrc files, wherever Reanimator's environment
     locates them, are covered by read-only copies without credentials;

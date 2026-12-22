@@ -420,6 +420,13 @@ failure.
       written and binds nothing: what is visible comes only from
       Reanimator's own environment and the masks above. A `path` into the
       checkout's `.git`, which is never copied, names nothing in the copy.
+      Round 3 found the same break one step on: variables
+      (`GEM_HOME=$PWD/.direnv/ruby`, `BUNDLE_PATH`, `BUNDLE_APP_CONFIG`) and
+      paths recorded through a link to the checkout still named the hidden
+      directory, so projects that ran on main no longer did. `Relocation`
+      now moves every path into the checkout to the copy, in configs and in
+      the check's environment alike, resolving links as far as the path
+      exists.
     - **The copy is filtered as it is made** (`Isolation.copy`), for every
       check, confined or not. That covers every `.bundle/config`, in hidden
       directories too (never inside `.git`), and
@@ -453,6 +460,14 @@ failure.
         password. They are shown as `--- {}`, which RubyGems reads without a
         warning. `$XDG_DATA_HOME/gem/credentials` joins the hidden
         credential files.
+      - Round 3 added what real installs showed was missed: a path Bundler 4
+        writes without quotes, one named only by the checkout's own config
+        (searched and filtered, never bound back), `BUNDLE_USER_HOME/cache`,
+        every other Ruby under a version manager's root (bound back whole
+        for its shims), any git repository in the copy, such as the bare
+        clones `cache_all` left in `vendor/cache` before Bundler 2.6, and
+        each of these files where the environment names it inside the
+        checkout.
     - **Bounded input, and nothing in the argument list.** A file over
       64 KiB or 1000 lines, or holding a NUL byte, is not read: it is hidden
       whole, or emptied in the copy. Filtered copies are written to a
@@ -539,6 +554,14 @@ failure.
     overflow number, so that number counts as root's there, and only where
     the namespace has no root of its own; without it, a suite that confines
     checks itself, such as this one, could not run confined.
+    Round 3 of the #36 review found the first version incomplete: the proofs
+    ran `sed`, `cut`, `tr`, `grep` and `ls` from `PATH`, so the repository's
+    ran on the host with Reanimator's environment and could answer for them.
+    The network proof now uses shell builtins alone, and both proofs get the
+    system `PATH` and nothing that loads code (`RUBYOPT`, `RUBYLIB`). `git`,
+    which Reanimator runs to read a repository, may live anywhere the user
+    installed it, so it is found through `PATH`, but never by a relative
+    entry or inside the repository.
 
 ### Not built in this slice
 

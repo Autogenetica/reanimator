@@ -103,4 +103,28 @@ RSpec.describe Reanimator::Git do
       expect(identity("git@gitlab.company.com:org/repo.git")).not_to eq(identity("https://gitlab.company.com/org/repo.git"))
     end
   end
+
+  # Review of #36, round 3: a relative PATH entry, or direnv's
+  # `PATH_add bin`, had the repository's own bin/git run on the host.
+  it "never runs a git the repository supplies, and still finds the user's" do
+    root = make_repo(files: {"a" => "", "bin/git" => "#!/bin/sh\ntouch #{Dir.tmpdir}/reanimator-planted-git\n"})
+    File.chmod(0o755, File.join(root, "bin/git"))
+    mine = make_repo(files: {"git" => "#!/bin/sh\necho mine\n"})
+    File.chmod(0o755, File.join(mine, "git"))
+    saved = ENV["PATH"]
+
+    Dir.chdir(root) do
+      ENV["PATH"] = "bin:.:#{root}/bin:#{mine}:#{saved}"
+      expect(described_class.executable(root)).to eq(File.join(mine, "git"))
+      expect(described_class.capture(root, "ls-files")).to eq("mine")
+      ENV["PATH"] = "bin:#{root}/bin"
+      expect(described_class.capture(root, "ls-files")).to be_nil
+      expect(described_class.executable(make_repo)).to eq("#{root}/bin/git") # another repository's own is this one's user's
+      ENV["PATH"] = "bin:."
+      expect(described_class.executable(make_repo)).to be_nil
+    ensure
+      ENV["PATH"] = saved
+    end
+    expect(File.exist?(File.join(Dir.tmpdir, "reanimator-planted-git"))).to be(false)
+  end
 end

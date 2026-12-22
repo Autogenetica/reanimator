@@ -208,6 +208,39 @@ RSpec.describe Reanimator::Confinement do
           File.join(File.realpath(cache), "git/bar-1/config") => expected)
       end
 
+      # Review of #36, round 3: each of these is a place Bundler really
+      # installs to or caches in, and was not looked in.
+      it "finds cached git sources under a path the checkout names, a user home, and every Ruby of a version manager" do
+        git = "[remote \"origin\"]\n\turl = https://x:GITTOKEN@gems.example/foo.git\n" # trufflehog:ignore - fake credential fixture
+        outside = File.realpath(make_repo(files: {"ruby/3.4.0/cache/bundler/git/a-1/config" => git}))
+        user_home = File.realpath(make_repo(files: {"cache/git/b-1/config" => git}))
+        rbenv = File.realpath(make_repo(files: {"versions/3.3.0/lib/ruby/gems/3.3.0/cache/bundler/git/c-1/config" => git,
+                                                "versions/3.3.0/etc/gemrc" => "x"}))
+        asdf = File.realpath(make_repo(files: {"installs/ruby/3.2.0/lib/ruby/gems/3.2.0/cache/bundler/git/d-1/config" => git, "shims/ruby" => ""}))
+        origin = make_repo(files: {".bundle/config" => "BUNDLE_PATH: #{outside}\n"}) # as Bundler 4 writes it
+        plan = described_class.layout(workspace: workspace, secrets: Reanimator::Secrets.none, keep: [], origin: origin,
+          host: env.merge("BUNDLE_USER_HOME" => user_home, "RBENV_ROOT" => rbenv, "PATH" => "#{asdf}/shims:/usr/bin"))
+
+        found = plan[:filtered].to_h
+        expect(found.values_at("#{outside}/ruby/3.4.0/cache/bundler/git/a-1/config", "#{user_home}/cache/git/b-1/config",
+          "#{rbenv}/versions/3.3.0/lib/ruby/gems/3.3.0/cache/bundler/git/c-1/config",
+          "#{asdf}/installs/ruby/3.2.0/lib/ruby/gems/3.2.0/cache/bundler/git/d-1/config"))
+          .to all(eq("[remote \"origin\"]\n\turl = https://gems.example/foo.git\n"))
+        expect(found["#{rbenv}/versions/3.3.0/etc/gemrc"]).to eq(described_class::EMPTY_GEMRC)
+        expect(plan[:keep]).not_to include(outside)
+      end
+
+      it "looks for the gemrc a distribution's Ruby reads" do
+        allow(described_class).to receive(:real) { |path| path }
+        expect(described_class.gemrc_files(env)).to include("/etc/gemrc")
+      end
+
+      it "hides whole a file whose path a manifest cannot carry" do
+        staged = described_class.stage_filtered([["/a\tb", "x"], ["/c\nd", "x"], ["/e", "kept"]], make_repo)
+        expect(staged[:hidden]).to eq(["/a\tb", "/c\nd"])
+        expect(File.read(File.join(staged[:dir], "manifest"))).to eq("0\t/e\n")
+      end
+
       # Review of #36: RubyGems keeps credentials and source URLs where its
       # own environment says, not only under home.
       it "hides RubyGems' credentials and empties its config files wherever RubyGems would read them" do
@@ -469,6 +502,33 @@ RSpec.describe Reanimator::Confinement do
     end
 
     def failure_of(backend) = Reanimator::Confinement::Linux::Probe.new(backend, net: false).failure
+
+    # Review of #36, round 3: the probe ran `grep`, `ls` and `sh` from the
+    # check's PATH, where the repository can put its own.
+    # What it runs with is read here, since a planted program would have to
+    # stand somewhere confinement leaves visible, which differs by host.
+    it "asks only the system's programs, whatever PATH and RUBYLIB hold" do
+      base = Reanimator::CheckEnvironment.base.merge("PATH" => "/repository/bin:#{ENV["PATH"]}", "RUBYOPT" => "-W0", "RUBYLIB" => "/repository/lib")
+      allow(Reanimator::CheckEnvironment).to receive(:base).and_return(base)
+      given = []
+      allow(Reanimator::BoundedCommand).to receive(:run).and_wrap_original do |run, command, **options|
+        given << options[:env]
+        run.call(command, **options)
+      end
+
+      expect(failure_of(Reanimator::Confinement::Linux)).to be_nil
+      expect(given.size).to eq(2)
+      expect(given).to all(include("PATH" => Reanimator::SystemTools.search_path))
+      expect(given.flat_map(&:keys)).not_to include("RUBYOPT", "RUBYLIB")
+    end
+
+    it "is proven with more cached git sources than one argument holds" do
+      cache = make_repo(files: (1..600).to_h { |n| ["git/#{"long-name-" * 20}#{n}/config", "[core]\n"] })
+      allow(Reanimator::CheckEnvironment).to receive(:base)
+        .and_return(Reanimator::CheckEnvironment.base.merge("GEM_HOME" => File.join(cache, "none"), "BUNDLE_PATH" => cache))
+
+      expect(failure_of(Reanimator::Confinement::Linux)).to be_nil
+    end
 
     it "refuses when /dev holds a device it should not" do
       extra = broken do |script|
