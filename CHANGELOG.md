@@ -34,7 +34,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   through `PATH`, where a relative entry such as `bin` leads into the
   repository. A Linux host that keeps them elsewhere cannot confine, and says
   so. The `git` Reanimator runs to read a repository is never the
-  repository's own either.
+  repository's own either, and runs nothing the repository configures.
+- **A declared secret inside the checkout is left out of the disposable
+  copy.** It was hidden where it lay and readable in the copy.
 - **No check gets your terminal, descriptors or keyring.** Every executed
   check starts in a session of its own with `/dev/null` as input and no
   other descriptor, and on Linux in a new session keyring. So it cannot open

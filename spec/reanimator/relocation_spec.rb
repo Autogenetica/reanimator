@@ -41,6 +41,16 @@ RSpec.describe Reanimator::Relocation do
     expect(relocation.path("#{root}/inside/bundle")).to eq("/copy/vendor/bundle")
   end
 
+  it "leaves alone what is too long to be a path" do
+    long = "#{root}/#{"a/" * 3000}"
+    expect(relocation.path(long)).to eq(long)
+  end
+
+  it "moves every mention of the checkout in a script, and nothing that only begins like one" do
+    text = "#!#{root}/.venv/bin/python\nexec \"#{root}/x\" #{root}; cd #{root}-other /y#{root}\n"
+    expect(relocation.text(text)).to eq("#!/copy/.venv/bin/python\nexec \"/copy/x\" /copy; cd #{root}-other /y#{root}\n")
+  end
+
   it "takes a path that is not text, and keeps each string's encoding" do
     odd = "#{root}/caf\xE9"
     expect(relocation.path(odd)).to eq("/copy/caf\xE9")
@@ -51,10 +61,10 @@ RSpec.describe Reanimator::Relocation do
 
   it "moves each path in a list or an option, and nothing else in the environment" do
     moved = relocation.environment("PATH" => "#{root}/bin:/usr/bin::bin", "GEM_HOME" => "#{root}/.direnv/ruby",
-      "GEM_PATH" => "/gems:#{root}/g", "RUBYLIB" => "/x:#{root}/lib", "RUBYOPT" => "-W0 -I#{root}/lib -r #{root}/x -rset",
+      "GEM_PATH" => "/gems:#{root}/g", "RUBYLIB" => "/x:#{root}/lib", "RUBYOPT" => "-W0 -Ilib:#{root}/lib -r #{root}/x -rset --require=#{root}/y",
       "LANG" => "C", "HOME" => "/home/u", "EMPTY" => "", "GONE" => nil)
 
     expect(moved).to eq("PATH" => "/copy/bin:/usr/bin::bin", "GEM_HOME" => "/copy/.direnv/ruby", "GEM_PATH" => "/gems:/copy/g",
-      "RUBYLIB" => "/x:/copy/lib", "RUBYOPT" => "-W0 -I/copy/lib -r /copy/x -rset", "LANG" => "C", "HOME" => "/home/u", "EMPTY" => "", "GONE" => nil)
+      "RUBYLIB" => "/x:/copy/lib", "RUBYOPT" => "-W0 -Ilib:/copy/lib -r /copy/x -rset --require=/copy/y", "LANG" => "C", "HOME" => "/home/u", "EMPTY" => "", "GONE" => nil)
   end
 end

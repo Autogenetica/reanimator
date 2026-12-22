@@ -9,6 +9,9 @@ module Reanimator
   # git is absent or the command fails - a repository without git history is a
   # fact to record, not a crash.
   module Git
+    # Settings that keep a read-only command from running a program.
+    SAFE_CONFIG = %w[safe.bareRepository=explicit core.fsmonitor=false log.showSignature=false].flat_map { |setting| ["-c", setting] }.freeze
+
     module_function
 
     # @param root [String] repository working directory
@@ -116,8 +119,8 @@ module Reanimator
     # it as its PATH too, for the helpers it runs.
     # @return [Array<String>]
     def trusted_path(root)
-      trees = [root.to_s, File.realpath(root.to_s)].map { |dir| work_tree(File.expand_path(dir)) }.uniq
-      ENV["PATH"].to_s.split(File::PATH_SEPARATOR).select do |dir|
+      trees = work_trees(root)
+      ENV.fetch("PATH", SystemTools.search_path).split(File::PATH_SEPARATOR).select do |dir|
         dir.start_with?("/") && [File.expand_path(dir), real(dir)].compact.none? { |place| trees.any? { |tree| within?(place, tree) } }
       end
     rescue SystemCallError
@@ -128,9 +131,43 @@ module Reanimator
     # repository is the repository's.
     # @return [String, nil]
     def executable(root)
-      top = work_tree(File.realpath(root.to_s))
+      trees = work_trees(root)
       trusted_path(root).map { |dir| File.join(dir, "git") }
-        .find { |path| File.file?(path) && File.executable?(path) && !within?(real(path), top) }
+        .find { |path| File.file?(path) && File.executable?(path) && trees.none? { |tree| within?(real(path), tree) } }
+    rescue SystemCallError
+      nil
+    end
+
+    # Every work tree this directory belongs to, by the name given and the
+    # real one: its own, the main one a linked worktree was made from, and
+    # the superproject of a submodule.
+    # @return [Array<String>]
+    def work_trees(root)
+      given = File.expand_path(root.to_s)
+      [given, File.realpath(given)].uniq.flat_map { |dir| with_owners(work_tree(dir)) }.uniq
+    end
+
+    def with_owners(tree, seen = [])
+      return seen if tree.nil? || seen.include?(tree)
+
+      with_owners(owner(tree), seen + [tree])
+    end
+
+    # The work tree whose .git holds this one's, if its .git is a pointer.
+    def owner(tree)
+      directory = git_directory(tree)
+      top = directory && directory.b[%r{\A(.+?)/\.git/(?:worktrees|modules)/}n, 1]
+      top && work_tree(real(top) || top)
+    end
+
+    # Where a work tree's repository is: its .git, or what that points to.
+    # @return [String, nil]
+    def git_directory(tree)
+      git = File.join(tree, ".git")
+      return (git if File.directory?(git)) unless File.file?(git)
+
+      target = File.binread(git, 4096).to_s[/\Agitdir: (.+)$/n, 1]
+      target && File.expand_path(target.force_encoding(Encoding.default_external), tree)
     rescue SystemCallError
       nil
     end
@@ -138,7 +175,7 @@ module Reanimator
     # The nearest directory at or above this one that holds a .git, or this
     # one when none does.
     def work_tree(dir)
-      top = dir
+      top = dir = File.expand_path(dir)
       top = File.dirname(top) until File.exist?(File.join(top, ".git")) || top == "/"
       (top == "/") ? dir : top
     end
@@ -156,9 +193,12 @@ module Reanimator
     def capture(root, *args)
       require "time"
       program = executable(root) or return
-      # A user who has log show signatures would have it run gpg here.
+      # What a repository could have git run even so: a directory committed
+      # in the shape of a bare repository brings its own config, whose
+      # fsmonitor is a program; and a user who has log show signatures would
+      # have it run gpg.
       stdout, _stderr, status = Open3.capture3({"PATH" => trusted_path(root).join(File::PATH_SEPARATOR)}, program,
-        "-c", "log.showSignature=false", "-C", root.to_s, *args)
+        *SAFE_CONFIG, "-C", root.to_s, *args)
       return nil unless status.success?
       value = stdout.strip
       value.empty? ? nil : value

@@ -57,6 +57,7 @@ module Reanimator
     #   filters too ({Confinement::Linux.bundler_configs})
     # @return [BoundedCommand::Result]
     def run(command, workspace:, origin:, timeout:)
+      origin = File.expand_path(origin)
       nonce = SecureRandom.hex(16)
       outcome = Dir.mktmpdir("reanimator-filtered") do |filtered|
         BoundedCommand.run(command, chdir: workspace, timeout: timeout, env: environment(workspace, origin),

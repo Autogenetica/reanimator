@@ -39,7 +39,7 @@ module Reanimator
       if executing?
         # Commands run inside a throwaway copy so builds/tests cannot mutate the
         # real checkout (no stray .gem, coverage/, or tmp/ artifacts).
-        Isolation.copy(contract.repository.path) { |workspace| measure(workspace) }
+        Isolation.copy(contract.repository.path, secrets: contract.secrets) { |workspace| measure(workspace) }
       else
         measure(contract.repository.path)
       end

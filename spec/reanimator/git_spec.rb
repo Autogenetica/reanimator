@@ -123,13 +123,46 @@ RSpec.describe Reanimator::Git do
     expect(described_class.trusted_path("#{top}/packages/a")).to eq(["#{outside}/link"])
   end
 
+  # Review of #36, round 5.
+  it "counts the main checkout of a worktree, and the superproject of a submodule, as the repository" do
+    top = File.realpath(make_repo(files: {".git/HEAD" => "", "trees/w/.git" => "gitdir: ../../.git/worktrees/w\n",
+                                          "libs/s/.git" => "gitdir: ../../.git/modules/s\n", "libs/s/x" => ""}))
+    beside = File.realpath(make_repo(files: {".git" => "gitdir: #{top}/.git/worktrees/b\n"}))
+    lone = File.realpath(make_repo(files: {".git" => "nonsense"}))
+
+    expect(described_class.work_trees("#{top}/trees/w")).to eq(["#{top}/trees/w", top])
+    expect(described_class.work_trees("#{top}/libs/s")).to eq(["#{top}/libs/s", top])
+    expect(described_class.work_trees(beside)).to eq([beside, top])
+    expect(described_class.work_trees(lone)).to eq([lone])
+    stub_const("ENV", ENV.to_h.merge("PATH" => "#{top}/bin:/usr/bin"))
+    expect(described_class.trusted_path(beside)).to eq(["/usr/bin"])
+  end
+
+  it "runs nothing a directory committed as a bare repository configures" do
+    ran = File.join(make_repo, "ran")
+    root = File.realpath(make_repo(files: {"pkg/HEAD" => "ref: refs/heads/main\n", "pkg/objects/.keep" => "", "pkg/refs/.keep" => "",
+                                           "pkg/evil.sh" => "#!/bin/sh\ntouch #{ran}\n",
+                                           "pkg/config" => "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\tfsmonitor = ./evil.sh\n"}))
+    File.chmod(0o755, "#{root}/pkg/evil.sh")
+
+    described_class.capture("#{root}/pkg", "ls-files")
+    expect(File.exist?(ran)).to be(false)
+  end
+
+  it "ends its search for a work tree from a relative directory, and finds git with no PATH" do
+    Dir.chdir(make_repo) { expect(described_class.work_tree(".")).to eq(Dir.pwd) }
+    stub_const("ENV", ENV.to_h.except("PATH"))
+    expect(described_class.trusted_path(make_repo)).to eq(Reanimator::SystemTools.trusted_dirs)
+  end
+
   it "gives git no helper of the repository's, and no reason to run gpg" do
     root = File.realpath(make_repo(files: {".git/HEAD" => ""}))
     mine = File.realpath(make_repo(files: {"git" => "#!/bin/sh\necho \"$PATH $*\"\n"}))
     File.chmod(0o755, "#{mine}/git")
     stub_const("ENV", ENV.to_h.merge("PATH" => "#{root}/bin:bin:#{mine}"))
 
-    expect(described_class.capture(root, "log", "-1")).to eq("#{mine} -c log.showSignature=false -C #{root} log -1")
+    expect(described_class.capture(root, "log", "-1")).to eq("#{mine} -c safe.bareRepository=explicit -c core.fsmonitor=false " \
+      "-c log.showSignature=false -C #{root} log -1")
   end
 
   it "never runs a git the repository supplies, and still finds the user's" do

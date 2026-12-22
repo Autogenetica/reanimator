@@ -167,7 +167,7 @@ module Reanimator
     def directory?(value, root)
       return false unless value.start_with?("/") || root
 
-      File.directory?(File.expand_path(value, root || "/"))
+      expanded(value, root || "/").then { |path| !path.nil? && File.directory?(path) }
     end
 
     # The file's text, or nil when it is unreadable, over the bounds, or

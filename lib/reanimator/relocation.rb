@@ -8,9 +8,12 @@ module Reanimator
   # into the other. A path that lies elsewhere is left as it was.
   class Relocation
     # Variables that hold several paths, and those that hold options with
-    # paths in them (`-I/dir`, `-r/file`).
+    # paths in them (`-I/dir:/other`, `-r/file`, `--require=/file`).
     LISTS = %w[PATH GEM_PATH RUBYLIB].freeze
     OPTIONS = %w[RUBYOPT].freeze
+
+    # The longest path the kernel takes (PATH_MAX).
+    MAX_PATH = 4096
 
     # @param from [String] the checkout
     # @param to [String] the copy
@@ -25,7 +28,7 @@ module Reanimator
     # of the copy. A relative path, or one that lies elsewhere, is as given.
     # Compared as bytes, since a path need not be text.
     def path(given)
-      return given unless given.b.start_with?("/")
+      return given unless given.b.start_with?("/") && given.bytesize <= MAX_PATH
 
       expanded = File.expand_path(given.b)
       found = resolved(expanded)
@@ -37,11 +40,20 @@ module Reanimator
     # @return [Hash{String=>String}]
     def environment(env) = env.to_h { |name, value| [name, value && variable(name, value)] }
 
+    # A script's text with every mention of the checkout, or of a place in
+    # it, naming the copy.
+    # @param text [String] bytes
+    def text(text)
+      @roots.sort_by { |root| -root.bytesize }.reduce(text.b) do |moved, root|
+        moved.gsub(/(?<![\w.\/-])#{Regexp.escape(root)}(?=[\/"'`\s:;,)]|\z)/n) { @to }
+      end
+    end
+
     private
 
     def variable(name, value)
       return list(value) if LISTS.include?(name)
-      return value.b.gsub(%r{(?<=\A|\s)(-[Ir]\s*)?(/\S+)}n) { "#{$1}#{list($2)}" }.force_encoding(value.encoding) if OPTIONS.include?(name)
+      return value.b.gsub(/(?<=\A|\s)(-[Ir]\s*|--require=)?([^\s-]\S*)/n) { "#{$1}#{list($2)}" }.force_encoding(value.encoding) if OPTIONS.include?(name)
 
       path(value)
     end

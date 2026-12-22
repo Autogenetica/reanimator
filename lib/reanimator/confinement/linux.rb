@@ -203,7 +203,6 @@ module Reanimator
         homes = homes(host)
         origin = real(origin.to_s)
         declared = secrets.expanded_paths(host["HOME"] || homes.first).filter_map { |path| real(path) }
-        declared |= copied(declared, origin, workspace)
         needed, declared = declared.partition { |path| needs(path) }
         covering, hidden = declared.partition { |path| inside?(workspace, path) }
         keep = keep.filter_map { |path| real(path) }
@@ -225,14 +224,6 @@ module Reanimator
           holding: holding,
           hidden: (hidden + [(origin unless holding)].compact + credential_files(host, homes).filter_map { |path| real(path) } + unreadable + sockets).uniq
         }
-      end
-
-      # The copies of the declared secrets that lie in the checkout.
-      def copied(declared, origin, workspace)
-        return [] unless origin
-
-        moved = Relocation.new(from: origin, to: workspace)
-        declared.select { |path| inside?(path, origin) && path != origin }.filter_map { |path| real(moved.path(path)) }
       end
 
       # The setup script, run as root in the outer namespace.
@@ -439,7 +430,7 @@ module Reanimator
         listed = homes.flat_map { |home| CREDENTIAL_FILES.map { |file| File.join(home, file) } }
         gem_home = env["GEM_HOME"].to_s
         listed << File.join(gem_home, "credentials") unless gem_home.empty?
-        listed << File.join(env["XDG_DATA_HOME"], "gem", "credentials") if absolute?(env["XDG_DATA_HOME"])
+        listed << File.join(expanded(env["XDG_DATA_HOME"]), "gem", "credentials") if expanded(env["XDG_DATA_HOME"])
         listed.uniq
       end
 
@@ -465,25 +456,26 @@ module Reanimator
         listed.filter_map { |path| real(path) }.uniq
       end
 
-      # The directories above a checkout, as far as its work tree's top: a
-      # package in a monorepo is checked by itself, and the rest of the
-      # repository stays visible.
+      # The directories above a checkout, as far as the top of the outermost
+      # work tree it belongs to, and the top of each: a package in a
+      # monorepo, a linked worktree or a submodule is checked by itself, and
+      # the rest of the repository stays visible.
       def enclosing(origin)
-        top = Git.work_tree(origin)
-        dirs = []
-        dirs << (origin = File.dirname(origin)) until origin == top
-        dirs
+        tops = Git.work_trees(origin)
+        above = [origin]
+        above << File.dirname(above.last) until above.last == "/"
+        outermost = above.rindex { |dir| tops.include?(dir) } || 0
+        (above[1..outermost] + tops - [origin]).uniq
       end
 
-      # The config of the repository a checkout belongs to, where it is not
-      # in the checkout: the work tree's top above it, or, for a linked
-      # worktree, the repository it was made from.
+      # The config of each repository a checkout belongs to, including the
+      # one that linked worktrees share.
       def repository_configs(origin)
-        git = File.join(Git.work_tree(origin), ".git")
-        git = File.expand_path(File.read(git, 4096)[/\Agitdir: (.+)$/, 1].to_s, File.dirname(git)) if File.file?(git)
-        common = File.join(git, "commondir")
-        shared = File.file?(common) ? File.expand_path(File.read(common, 4096).strip, git) : git
-        [git, shared].uniq.product(%w[config config.worktree]).map { |dir, name| File.join(dir, name) }.select { |path| File.file?(path) }
+        Git.work_trees(origin).filter_map { |tree| Git.git_directory(tree) }.flat_map do |git|
+          common = File.join(git, "commondir")
+          shared = File.file?(common) ? File.expand_path(File.read(common, 4096).strip, git) : git
+          [git, shared].uniq.product(%w[config config.worktree]).map { |dir, name| File.join(dir, name) }
+        end.select { |path| File.file?(path) }.uniq
       rescue SystemCallError
         []
       end
@@ -497,7 +489,7 @@ module Reanimator
       def gemrc_files(env, homes = homes(env))
         listed = [Gem::ConfigFile::SYSTEM_WIDE_CONFIG_FILE, "/etc/gemrc"]
         listed.concat(env["GEMRC"].to_s.split(File::PATH_SEPARATOR).filter_map { |path| expanded(path) })
-        listed << File.join(env["XDG_CONFIG_HOME"], "gem", "gemrc") if absolute?(env["XDG_CONFIG_HOME"])
+        listed << File.join(expanded(env["XDG_CONFIG_HOME"]), "gem", "gemrc") if expanded(env["XDG_CONFIG_HOME"])
         listed.concat(homes.flat_map { |home| [File.join(home, ".gemrc"), File.join(home, ".config/gem/gemrc")] })
         listed.concat(installed_rubies(env).map { |ruby| File.join(ruby, "etc/gemrc") })
         listed.filter_map { |path| real(path) }.uniq

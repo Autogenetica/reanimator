@@ -75,8 +75,14 @@ disclosure timeline.
     choose what a confined check sees. An environment variable that names a
     place in the checkout (direnv's `GEM_HOME=$PWD/.direnv/ruby`, a `PATH`
     entry) names the copy's to the check, too. A path that a link leads out
-    of the checkout (a shared `vendor/bundle`) is named by where it leads. A
-    checkout that holds the workspace stops the check.
+    of the checkout (a shared `vendor/bundle`) is named by where it leads.
+    Programs in a `PATH` directory of the checkout (a Python venv's, a
+    version manager's shims) work from the copy; a toolchain installed in
+    the checkout that records its own location anywhere else may not. A
+    `HOME` inside the checkout is the copy's too, and holds what the copy
+    holds. A checkout that holds the workspace stops the check.
+  - `reanimator repair` grades its patch in a copy of a copy. The first copy
+    is hidden from that run's checks, and the checkout it came from is not.
   - Bundler and RubyGems credentials are left out wherever Reanimator can
     locate them from its own environment and the repository. Only these are
     covered:
@@ -96,8 +102,9 @@ disclosure timeline.
       `BUNDLE_USER_HOME/cache`, `BUNDLE_USER_CACHE`): the bare clone's `url`
       loses its `user:password@`.
     - The repository around the checkout, where it is a package in a
-      monorepo or a linked worktree: each `.bundle/config` above it, and the
-      repository's git `config`. The rest of that repository stays readable.
+      monorepo, a linked worktree or a submodule: each `.bundle/config`
+      above it and at the top of the main checkout or superproject, and each
+      repository's git `config`. The rest of those stays readable.
     - RubyGems' gemrc files (`/etc/gemrc` and this Ruby's own, such as `/usr/local/etc/gemrc`, `GEMRC`,
       `~/.gemrc`, `$XDG_CONFIG_HOME/gem/gemrc`), shown as empty. Its
       credentials (`~/.gem/credentials`, `$XDG_DATA_HOME/gem/credentials`)
@@ -153,9 +160,11 @@ disclosure timeline.
     could change what they run.
   - Reanimator runs one other program itself, `git`, on the host and even
     for read-only commands. It is found through your `PATH`, skipping
-    relative entries and any inside the repository's work tree, and gets the
-    same shortened `PATH`, so neither it nor a helper it runs is the
-    repository's.
+    relative entries and any inside the repository (its work tree, a linked
+    worktree's main one, a submodule's superproject), and gets the same
+    shortened `PATH`. It is told to run no `core.fsmonitor` and no signature
+    check, and to ignore a bare repository committed inside another, so
+    neither it nor a helper it runs is the repository's.
 - **Confinement follows the posture.**
   - `strict` and `local` require it. Where it cannot be proven (macOS, Linux
     without unprivileged user namespaces, or running as root), Reanimator
@@ -169,7 +178,8 @@ disclosure timeline.
     `Mode:` line says that too.
   - A contract that declares secrets (`security.secrets.paths` or
     `security.secrets.env`) requires confinement under every posture.
-  - A declared secret inside the checkout is hidden in the copy as well.
+  - A declared secret inside the checkout is hidden there and left out of
+    the copy.
   - A declared secret that holds the check's workspace stops the check with
     an error.
 - **Environment allowlist, everywhere.** Executed checks receive only `PATH`,

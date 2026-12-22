@@ -429,7 +429,13 @@ failure.
       exists. Round 4 found it moved too much: a `vendor/bundle` linked to a
       shared directory was moved to the copy, which leaves such links out,
       so the path named nothing. A path is judged by where it leads, and one
-      that leads out is named by its real path.
+      that leads out is named by its real path. Round 5 found the same for a
+      Python venv on `PATH`: its `python3` is a link out, and its scripts
+      record the checkout. In a `PATH` directory of the checkout, and only
+      there, a program linked from outside is linked again and a script's
+      mentions of the checkout name the copy (`Isolation.keep_path_tools`).
+      Not covered: a toolchain in the checkout that records its location
+      elsewhere, such as a Ruby built with its prefix there.
     - **The copy is filtered as it is made** (`Isolation.copy`), for every
       check, confined or not. That covers every `.bundle/config`, in hidden
       directories too (never inside `.git`), and
@@ -478,6 +484,14 @@ failure.
         or a linked worktree's origin. Hiding that whole repository was
         rejected: packages use what stands beside them, such as a shared
         `bin/`.
+      - Round 5 followed a linked worktree to its main checkout, even one it
+        lies in, and a submodule to its superproject. A `local.<gem>` is
+        kept when its directory exists on the host, which tells a check
+        whether that one path exists.
+    - **A declared secret in the checkout is left out of the copy**, not
+      masked there as round 4 had it. The checks of a run share the copy, so
+      one could move the masked file's directory, leave a decoy at its path,
+      and the next would read the real one.
     - **Bounded input, and nothing in the argument list.** A file over
       64 KiB or 1000 lines, or holding a NUL byte, is not read: it is hidden
       whole, or emptied in the copy. Filtered copies are written to a
@@ -575,7 +589,10 @@ failure.
     `bin/git -> /usr/bin/env`, whose real path is the system's, with a
     monorepo's top `bin/`, and with `bin/gpg` run by git itself. An entry is
     judged by its name and its real path against the whole work tree, git
-    gets the `PATH` that is left, and is told not to check signatures.
+    gets the `PATH` that is left, and is told not to check signatures. Round
+    5 committed a directory in the shape of a bare repository, whose own
+    config names a program as `core.fsmonitor`: git is told to ignore such
+    repositories (`safe.bareRepository=explicit`) and to run no fsmonitor.
 
 ### Not built in this slice
 

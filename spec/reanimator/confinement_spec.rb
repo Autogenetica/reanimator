@@ -260,12 +260,26 @@ RSpec.describe Reanimator::Confinement do
         expect(filtered.call("#{top}/w")).to include("#{top}/mono/.git/config" => "[http]\n", "#{top}/mono/.git/worktrees/w/config.worktree" => "[http]\n")
       end
 
-      it "hides a declared secret's copy as well as the secret" do
-        origin = File.realpath(make_repo(files: {"master.key" => "TOKEN", "a" => ""}))
-        FileUtils.cp_r("#{origin}/.", workspace)
-        plan = described_class.layout(workspace: workspace, host: env, keep: [], origin: origin,
-          secrets: Reanimator::Secrets.new(paths: ["#{origin}/master.key"]))
-        expect(plan[:hidden]).to include("#{origin}/master.key", "#{File.realpath(workspace)}/master.key")
+      # Review of #36, round 5: a worktree made inside its main checkout, and
+      # a submodule, stopped at their own .git.
+      it "filters the configs of every repository around a nested worktree and a submodule" do
+        config = "[http]\n\textraheader = AUTHORIZATION: TOKEN\n"
+        top = File.realpath(make_repo(files: {".git/config" => config, ".git/worktrees/w/commondir" => "../..\n", ".git/modules/s/config" => config,
+                                              ".bundle/config" => %(BUNDLE_X__COM: "TOKEN"\n), "trees/.bundle/config" => %(BUNDLE_X__COM: "TOKEN"\n),
+                                              "trees/w/.git" => "gitdir: ../../.git/worktrees/w\n", "libs/s/.git" => "gitdir: ../../.git/modules/s\n"}))
+        filtered = ->(origin) { described_class.layout(workspace: workspace, secrets: Reanimator::Secrets.none, keep: [], origin: origin, host: env)[:filtered].to_h }
+
+        expect(filtered.call("#{top}/trees/w")).to include("#{top}/.git/config" => "[http]\n", "#{top}/.bundle/config" => "", "#{top}/trees/.bundle/config" => "")
+        expect(filtered.call("#{top}/libs/s")).to include("#{top}/.git/config" => "[http]\n", "#{top}/.git/modules/s/config" => "[http]\n", "#{top}/.bundle/config" => "")
+      end
+
+      it "reads relative XDG directories against the directory Reanimator runs in" do
+        here = File.realpath(make_repo(files: {"d/gem/credentials" => "T", "c/gem/gemrc" => "T"}))
+        plan = Dir.chdir(here) do
+          described_class.layout(workspace: workspace, host: env.merge("XDG_DATA_HOME" => "d", "XDG_CONFIG_HOME" => "c"), secrets: Reanimator::Secrets.none, keep: [])
+        end
+        expect(plan[:hidden]).to include("#{here}/d/gem/credentials")
+        expect(plan[:filtered].to_h).to include("#{here}/c/gem/gemrc" => described_class::EMPTY_GEMRC)
       end
 
       it "looks for the gemrc a distribution's Ruby reads" do

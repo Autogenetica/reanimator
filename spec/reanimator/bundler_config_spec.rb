@@ -130,6 +130,10 @@ RSpec.describe Reanimator::BundlerConfig do
     expect(described_class.relocate("BUNDLE_LOCKFILE: /nowhere/alt.lock\n", from: "/nowhere", to: "/copy")).to eq("BUNDLE_LOCKFILE: /copy/alt.lock\n")
   end
 
+  it "drops a local override that names a user who does not exist" do
+    expect(described_class.filter(%(BUNDLE_LOCAL__X: "~nosuchuser/x"\nBUNDLE_JOBS: "4"\n), root: "/").text).to eq(%(BUNDLE_JOBS: "4"\n))
+  end
+
   it "finds a relative app config however it is written" do
     root = make_repo(files: {"a/.ci/config" => "# Bundler's\n", "b/config" => "x"})
     %w[.ci ./.ci .ci/ x/../.ci].each do |spelling|
