@@ -100,14 +100,39 @@ RSpec.describe Reanimator::BundlerConfig do
   # caches under such a path were never found.
   it "reads a path however Bundler spelled it" do
     text = %(BUNDLE_PATH: /four\nBUNDLE_CACHE_PATH: "/two"\nBUNDLE_BIN: '/bin'\nBUNDLE_JOBS: "4"\n)
-    expect(described_class.install_paths(text)).to eq(["/four", "/two"])
-    expect(described_class.install_paths("BUNDLE_PATH: vendor\n")).to eq([])
-    expect(described_class.install_paths(nil)).to eq([])
+    expect(places(text)).to include("/four", "/two").and satisfy { |found| found.none? { |place| place.include?("bin") } }
+    expect(places("BUNDLE_PATH: vendor\n")).to eq([])
+    expect(described_class.install_paths("/no/such/config")).to eq([])
+  end
+
+  def places(text, **options)
+    path = File.join(make_repo, "config")
+    File.binwrite(path, text)
+    described_class.install_paths(path, **options)
+  end
+
+  # Review of #36, round 13: Bundler reads more than it writes, and a path it
+  # alone could read was not searched.
+  it "finds every place the running Bundler would read, however the config is written" do
+    require "bundler/yaml_serializer"
+    [%(BUNDLE_PATH: "../x"), %( BUNDLE_PATH: "../x"), "BUNDLE_PATH: ../x#y", %(BUNDLE_PATH: "../x#y"), %(BUNDLE_PATH: "../x" # note), "BUNDLE_PATH:   ../x", "BUNDLE_PATH: ../x ",
+      %(BUNDLE_PATH: '../x'), %(BUNDLE_PATH: "../x), %(BUNDLE_PATH: ../caf\xE9), "#{"# note\n" * 5000}BUNDLE_PATH: ../x", "# \0\nBUNDLE_PATH: ../x", "BUNDLE_PATH: ../a\r\nBUNDLE_PATH: ../x\r\n"].each do |text|
+      read = Bundler::YAMLSerializer.load(text.b)["BUNDLE_PATH"]
+      expect(read.to_s).not_to eq(""), text
+      expect(places(text, roots: ["/app/caf\u00e9"])).to include(File.expand_path(read, "/app/caf\u00e9".b)), text[-40..]
+    end
+  end
+
+  it "does not take a config it cannot search for one that names nothing" do
+    expect(places("#" * (described_class::MAX_SEARCHED + 1))).to be_nil
+    expect(places((0..described_class::MAX_PLACES).map { |n| "BUNDLE_PATH: /p#{n}\n" }.join)).to be_nil
+    allow(File).to receive(:binread).and_raise(Errno::EACCES)
+    expect(places("BUNDLE_PATH: /x\n")).to be_nil
   end
 
   it "reads a relative path from each directory that may hold the Gemfile" do
-    expect(described_class.install_paths(%(BUNDLE_PATH: "../shared"\n), roots: ["/app", "/other/x"])).to eq(["/shared", "/other/shared"])
-    expect(described_class.install_paths("BUNDLE_PATH: ~nosuchuser/x\n", roots: ["/app"])).to eq([])
+    expect(places(%(BUNDLE_PATH: "../shared"\n), roots: ["/app", "/other/x"])).to include("/shared", "/other/shared")
+    expect(places("BUNDLE_PATH: ~nosuchuser/x\n", roots: ["/app"])).to eq([])
   end
 
   it "takes a whole password, @ and all, and keeps the user that is part of an ssh address" do
@@ -144,10 +169,13 @@ RSpec.describe Reanimator::BundlerConfig do
     expect(described_class.git_caches_in(dir).size).to eq(3)
   end
 
-  it "takes a loop of links for a directory with nothing in it" do
-    dir = make_repo
-    File.symlink("cache", "#{dir}/cache")
-    expect(described_class.git_caches_in(dir)).to eq([])
+  it "takes a loop of links for a directory with nothing in it, and finds what is beside it" do
+    git = {"config" => "x", "HEAD" => "ref"}.transform_keys { |name| "p/vendor/cache/g-1/#{name}" }
+    dir = make_repo(files: {"ruby/3.4.0/cache/bundler/git/a-1/config" => "x", "p/.bundle/config" => "BUNDLE_X__COM: T\n", **git})
+    {"cache" => "cache", "ruby/loop" => "loop", "q" => "q", "p/loop" => "loop", "ruby/3.4.0/cache/bundler/git/bad" => "bad"}.each { |link, target| File.symlink(target, "#{dir}/#{link}") }
+    expect(described_class.git_caches_in(dir)).to eq(["#{dir}/ruby/3.4.0/cache/bundler/git/a-1/config"])
+    expect(described_class.repositories_in(dir)).to include("#{dir}/p/vendor/cache/g-1/config")
+    expect(described_class.configs_in(dir)).to eq(["#{dir}/p/.bundle/config"])
   end
 
   it "finds every git repository in a tree, a nested checkout's included" do

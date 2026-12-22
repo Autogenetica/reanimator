@@ -52,6 +52,16 @@ module Reanimator
     MAX_BYTES = 64 * 1024
     MAX_LINES = 1000
 
+    # How much of a config is searched for where it has Bundler install, and
+    # how many such places are followed. More than that cannot be told, and
+    # the caller must not take it for none.
+    MAX_SEARCHED = 1024 * 1024
+    MAX_PLACES = 100
+
+    # A line Bundler may read as naming one, however it is written: Bundler
+    # indents, quotes and comments more freely than it writes.
+    PLACE = /\A[ \t]*(?:BUNDLE_PATH|BUNDLE_CACHE_PATH): ?(.*)\z/n
+
     # Where Bundler keeps its bare clones of git sources, under an install
     # directory (`<path>/ruby/<version>` or a GEM_HOME), and under its user
     # cache (`~/.bundle/cache`, or BUNDLE_USER_CACHE itself); and the same for
@@ -103,19 +113,34 @@ module Reanimator
       scheme.match?(/\A(git\+)?ssh:/i) ? "#{userinfo[/\A[^:]*/]}@" : ""
     end
 
-    # The directories a config has Bundler install and cache into. Bundler
-    # before 4 quotes every value; 4 does not. A relative one is read from
-    # each directory given: the one with the Gemfile.
-    # @param text [String, nil] a config's contents
-    # @return [Array<String>]
-    def install_paths(text, roots: [])
-      lines_of(text.to_s).flat_map do |line|
-        key, value = line.chomp.match(SETTING)&.captures
-        next [] unless %w[BUNDLE_PATH BUNDLE_CACHE_PATH].include?(key)
+    # The directories a config may have Bundler install and cache into. A
+    # relative one is read from each directory given: the one with the
+    # Gemfile. Every way Bundler could read a line is followed, since what is
+    # found is only searched, and one that is missed keeps its credentials.
+    # @param path [String] the config
+    # @return [Array<String>, nil] nil when it cannot be told: the file is
+    #   there but cannot be read, is too large, or names too many
+    def install_paths(path, roots: [])
+      return [] unless File.file?(path)
 
-        path = unquoted(value)
-        path.start_with?("/") ? [path] : roots.filter_map { |root| expanded(path, root) }
-      end
+      text = File.binread(path, MAX_SEARCHED + 1).to_s
+      return if text.bytesize > MAX_SEARCHED
+
+      places = text.split(/\r?\n/n).filter_map { |line| line[PLACE, 1] }.uniq
+      return if places.size > MAX_PLACES
+
+      places.flat_map { |value| readings(value) }.uniq
+        .flat_map { |place| place.start_with?("/") ? [place] : roots.filter_map { |root| expanded(place, root.b) } }.uniq
+    rescue Errno::ENOENT, Errno::ELOOP, Errno::ENOTDIR
+      []
+    rescue SystemCallError, IOError
+      nil
+    end
+
+    # A value with and without what may be a comment, space or quotes.
+    def readings(value)
+      [value, value.split("#", 2).first.to_s].flat_map { |text| [text, text.strip] }
+        .flat_map { |text| [text, unquoted(text), text.delete("\"'")] }.uniq.reject { |text| text.strip.empty? }
     end
 
     def expanded(path, root)
@@ -191,15 +216,8 @@ module Reanimator
 
     # Every cached git source's config Bundler keeps directly under an
     # install or cache directory, a source whose name starts with a dot
-    # included. A directory that cannot be searched (a loop of links) cannot
-    # be read by a check either.
-    def git_caches_in(dir)
-      GIT_CACHES.flat_map do |pattern|
-        Dir.glob(pattern, File::FNM_DOTMATCH, base: dir).map { |path| File.join(dir, path) }
-      rescue SystemCallError
-        []
-      end
-    end
+    # included.
+    def git_caches_in(dir) = GIT_CACHES.flat_map { |place| at(dir, place) }
 
     # Where a directory outside the checkout that a link leads to may keep
     # what Bundler installed: as a shared `vendor`, `vendor/cache` or
@@ -211,45 +229,40 @@ module Reanimator
     # Bundler caches there.
     def repositories_in(dir)
       directories_in(dir, SHARED).flat_map do |place|
-        git_caches_in(place) + glob(place, "{,*/}config").select { |path| File.file?(path) && File.file?(File.join(File.dirname(path), "HEAD")) }
+        git_caches_in(place) + ["config", "*/config"].flat_map { |name| at(place, name) }.select { |path| File.file?(path) && File.file?(File.join(File.dirname(path), "HEAD")) }
       end.uniq
     end
 
     # Each Bundler config in such a directory.
     def configs_in(dir)
-      directories_in(dir, ["", "*/"]).flat_map { |place| glob(place, "{,.bundle/}config") }.uniq.select { |path| written_by_bundler?(path) }
+      directories_in(dir, ["", "*/"]).flat_map { |place| ["config", ".bundle/config"].flat_map { |name| at(place, name) } }.uniq.select { |path| written_by_bundler?(path) }
     end
 
     def directories_in(dir, patterns)
-      patterns.flat_map { |pattern| pattern.empty? ? [dir] : glob(dir, pattern).map { |path| path.delete_suffix("/") } }
+      patterns.flat_map { |pattern| at(dir, pattern) }.select { |path| File.directory?(path) }
     end
 
-    def glob(dir, pattern)
-      Dir.glob(pattern, File::FNM_DOTMATCH, base: dir).map { |path| File.join(dir.b, path.b) }
-    rescue SystemCallError
-      []
-    end
-
-    # Every file or link at one of these places in any directory of a tree. A
-    # part of a place may be a link, or `*`. Walked rather than globbed: on
-    # Linux Dir.glob raises at a loop of links, and one that a repository
-    # commits must neither stop the run nor hide the files beside it.
+    # Every file or link at one of these places in any directory of a tree.
     # Names are compared as bytes, since a file name need not be text.
     def in_tree(root, places, git: false)
       directories = Dir.glob("**/*", File::FNM_DOTMATCH, base: root).map(&:b)
         .select { |relative| git || !relative.split("/").include?(".git") }
         .map { |relative| File.join(root.b, relative) }.select { |path| File.directory?(path) && !File.symlink?(path) }
       [root.b, *directories.map { |path| path.delete_suffix("/.") }].uniq
-        .flat_map { |dir| places.flat_map { |place| at(dir, place.b.split("/")) } }.uniq
+        .flat_map { |dir| places.flat_map { |place| at(dir, place) } }.uniq
+        .select { |path| File.symlink?(path) || File.file?(path) }
     end
 
-    def at(dir, parts)
-      name, *rest = parts
-      names = (name == "*") ? children(dir) : [name]
-      paths = names.map { |entry| File.join(dir, entry) }
-      return paths.flat_map { |path| at(path, rest) } unless rest.empty?
-
-      paths.select { |path| File.symlink?(path) || File.file?(path) }
+    # What is at a place under a directory, where a part of the place may be a
+    # link, or `*`. Walked rather than globbed: on Linux Dir.glob raises at a
+    # loop of links, and one that a repository commits must neither stop the
+    # run nor hide what is beside it.
+    # @return [Array<String>]
+    def at(dir, place)
+      place.b.split("/").inject([dir.b]) do |found, name|
+        found.flat_map { |path| (name == "*") ? children(path).map { |entry| File.join(path, entry) } : [File.join(path, name)] }
+          .select { |path| File.exist?(path) || File.symlink?(path) }
+      end
     end
 
     def children(dir)

@@ -246,6 +246,28 @@ RSpec.describe Reanimator::Confinement do
         expect(filtered.call(env.merge("BUNDLE_APP_CONFIG" => "#{top}/conf"), "#{top}/bare")).to include("#{top}/shared/ruby/3.4.0/cache/bundler/git/a-1/config")
       end
 
+      # Review of #36, round 13: such a config read as one that names nothing.
+      it "stops the check when a config cannot be searched for where Bundler installs" do
+        top = File.realpath(make_repo(files: {"app/.bundle/config" => "# note\n" * 1001 + %( BUNDLE_PATH: "../gems"\n), "env/cache/bundler/git/b-1/config" => "[http]\n\textraheader = T\n",
+                                              "gems/ruby/3.4.0/cache/bundler/git/a-1/config" => "[http]\n\textraheader = T\n"}))
+        plan = -> { described_class.layout(workspace: workspace, host: env.merge("BUNDLE_PATH" => "../env"), secrets: Reanimator::Secrets.none, keep: [], origin: "#{top}/app") }
+        script = -> { described_class.script(plan.call, Reanimator::ResourceLimits.default).delete("\\") }
+        expect(plan.call[:filtered].to_h).to include("#{top}/gems/ruby/3.4.0/cache/bundler/git/a-1/config" => "[http]\n", "#{top}/env/cache/bundler/git/b-1/config" => "[http]\n")
+        expect(script.call).not_to include("cannot be found")
+
+        File.write("#{top}/app/.bundle/config", "#" * (Reanimator::BundlerConfig::MAX_SEARCHED + 1))
+        expect(script.call).to include("the Bundler config #{top}/app/.bundle/config cannot be read").and include("cannot be found")
+      end
+
+      it "seals the user's runtime directory after the copy is placed in it" do
+        run = File.realpath(make_repo(files: {"app/x" => ""}))
+        allow(described_class).to receive(:runtime_dir).and_return(run)
+        plan = ->(origin) { described_class.layout(workspace: workspace, host: env, secrets: Reanimator::Secrets.none, keep: [], origin: origin).values_at(:sealed, :around) }
+        expect(plan.call("#{run}/app")).to eq([[], [run]])
+        expect(plan.call(run)).to eq([[], []])
+        expect(plan.call(File.realpath(make_repo))).to eq([[run], []])
+      end
+
       it "filters the config of the repository around a checkout, and of the one a worktree was made from" do
         config = "[http]\n\textraheader = AUTHORIZATION: TOKEN\n"
         top = File.realpath(make_repo(files: {"mono/.git/config" => config, "mono/.git/HEAD" => "", "mono/.bundle/config" => %(BUNDLE_X__COM: "TOKEN"\n),

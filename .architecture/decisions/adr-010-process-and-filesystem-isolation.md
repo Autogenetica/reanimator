@@ -464,6 +464,12 @@ failure.
         followed there now, and the copy of what each really is is filtered.
         A relative `GEM_HOME` was bound back but its credentials looked for
         as written; both are made absolute.
+      - Round 13 found the search failing open. A config over the bounds, or
+        with a line Bundler reads and Reanimator did not (indented, or with
+        `#` in it), counted as naming no install path, and one loop of links
+        hid every cached source beside it. Every reading Bundler could make
+        of a line is followed now, a config that cannot be searched stops the
+        check, and directories are walked, so each entry fails alone.
       - Round 7 added Bundler's plugins, which it caches beside a config, and
         repositories whose name starts with a dot.
     - **Nothing outside the copy is changed while making it.** Round 6 had a

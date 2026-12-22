@@ -150,6 +150,13 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   check can reach a path and another mounts it, find a path they disagree
   on: a link that leaves the checkout and comes back, a relative path made
   absolute in one of them. (#36 r11, r12)
+- **"We could not read it" counts as "it names nothing".** Test: for each
+  file that says where else to look, make it too large, unreadable, and
+  spelled as only its real reader accepts (compare with that reader), and
+  put a loop of links beside each place searched. (#36 r13)
+- **A library runs a program of its own.** Test: put logging `stty`, `tput`,
+  `less` and `uname` in a relative PATH entry and run every command, `help`
+  included. (#36 r13)
 - **A file in the user's home is really the repository's.** Test: make
   `~/.gemrc`, `~/.netrc` and `~/.bundle/config` links into the checkout, and
   the files there links to `/tmp`, a system program and the running Ruby; the

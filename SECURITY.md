@@ -139,7 +139,9 @@ disclosure timeline.
       or one directly in it, is a project, a `vendor`, a `vendor/cache` or a
       `vendor/bundle`. No deeper.
     - A file too large (over 64 KiB or 1000 lines), holding a NUL byte, or
-      unreadable is hidden whole, or emptied in the copy.
+      unreadable is hidden whole, or emptied in the copy. One that cannot be
+      searched for where Bundler installs (unreadable, over 1 MiB, or naming
+      over 100 places) stops a confined check.
 
     Files outside these places stay readable where the check can read
     anything else. That includes another checkout's `.bundle/config` beside
@@ -178,7 +180,7 @@ disclosure timeline.
     where a relative entry, or direnv's `PATH_add bin`, would find the
     repository's own `bin/sh`. The proofs get none of your environment that
     could change what they run.
-  - Reanimator runs one other program itself, `git`, on the host and even
+  - Besides the checks and what confines them, Reanimator runs one other program itself, `git`, on the host and even
     for read-only commands. It is found through your `PATH`, skipping
     relative entries and any inside a repository of the run: each one named to
     the command, the one it was started in, and those around them (a linked

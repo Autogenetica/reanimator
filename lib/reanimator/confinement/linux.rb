@@ -229,6 +229,8 @@ module Reanimator
         covering, hidden = declared.partition { |path| inside?(workspace, path) || path == place }
         around, hidden = hidden.partition { |path| inside?(place, path) }
         keep = kept(keep, origin: origin, homes: homes, secrets: hidden + around)
+        # Sealed before the copy is in its place, unless that is in it.
+        sealed, open = [runtime_dir].compact.partition { |dir| !inside?(place, dir) }
         holding = (origin && inside?(workspace, origin)) ? origin : nil
         # A checkout that holds the workspace stops the check, so it is not
         # searched (it could be all of /tmp).
@@ -242,12 +244,13 @@ module Reanimator
           workspace: workspace,
           place: place,
           covering: covering,
-          around: outermost(around),
+          around: outermost(around + open.reject { |dir| dir == place }),
           needed: needed.map { |path| [path, needs(path)] },
           scratch: ["/tmp", "/var/tmp"].select { |dir| File.directory?(dir) },
           homes: homes,
           keep: outermost(keep),
-          sealed: [runtime_dir].compact,
+          sealed: sealed,
+          unsearched: holding ? [] : installs(host, origin).select { |_, dirs| dirs.nil? }.keys,
           filtered: filtered,
           holding: holding,
           misplaced: (needs(origin) if origin && !(inside?(origin, STAGE) && origin != STAGE)),
@@ -318,6 +321,7 @@ module Reanimator
           *layout[:needed].map { |path, what| refuse_needed(path, what) },
           *(layout[:homes].empty? ? ["fail 'no home directory could be identified to hide'"] : []),
           *(layout[:holding] ? [refuse_holding(layout[:holding])] : []),
+          *layout[:unsearched].to_a.first(1).map { |path| refuse_unsearched(path) },
           *(layout[:misplaced] ? [refuse_misplaced(place, layout[:misplaced])] : []),
           "[ -d #{STAGE} ] || fail 'there is no #{STAGE} to stage mounts in'",
           "mount -t proc proc /proc || fail 'could not mount /proc for the check'",
@@ -497,6 +501,13 @@ module Reanimator
         "fail #{q("the checkout #{path} holds the check's workspace; checks run in a disposable copy of it")}"
       end
 
+      # Where Bundler installs may hold the credentials it fetched with. A
+      # config that cannot be read for that is not one that names nothing.
+      def refuse_unsearched(path)
+        "fail #{q("the Bundler config #{path} cannot be read, is over 1 MiB, or names over #{BundlerConfig::MAX_PLACES} install paths, " \
+          "so the credentials Bundler left where it installs cannot be found")}"
+      end
+
       # The copy is mounted over the checkout, so a checkout that holds what
       # the setup or the check needs cannot be covered.
       def refuse_misplaced(path, what)
@@ -637,7 +648,7 @@ module Reanimator
           common = File.join(git, "commondir")
           shared = File.file?(common) ? File.expand_path(File.read(common, 4096).strip, git) : git
           [git, shared].uniq.flat_map do |dir|
-            %w[config config.worktree].map { |name| File.join(dir, name) } + Dir.glob("worktrees/*/config.worktree", base: dir).map { |path| File.join(dir, path) } +
+            %w[config config.worktree].map { |name| File.join(dir, name) } + BundlerConfig.at(dir, "worktrees/*/config.worktree") +
               BundlerConfig.git_caches_under(File.join(dir, "modules"))
           end
         end.select { |path| File.file?(path) }.uniq
@@ -674,7 +685,7 @@ module Reanimator
       # every Ruby of a version manager whose root is bound back.
       def gem_dirs(env)
         [*gem_path(env), expanded(env["BUNDLE_PATH"]),
-          *installed_rubies(env).flat_map { |ruby| Dir.glob("lib/ruby/gems/*", base: ruby).map { |dir| File.join(ruby, dir) } }]
+          *installed_rubies(env).flat_map { |ruby| BundlerConfig.at(ruby, "lib/ruby/gems/*") }]
       end
 
       # Where a located config file, or one of the checkout's own, has
@@ -683,14 +694,22 @@ module Reanimator
       # path from the directory with the Gemfile: the one that holds a
       # checkout's .bundle, and the checkout for a config kept elsewhere. A
       # path the checkout names is only filtered for what it holds, never
-      # bound back.
+      # bound back. A BUNDLE_PATH in the environment is read from there too.
       def configured_dirs(env, homes, origin)
-        own = origin ? BundlerConfig.under(origin, app_config: env["BUNDLE_APP_CONFIG"]) : []
-        (bundler_configs(env, homes, origin: origin) + own).flat_map do |path|
-          roots = [origin, File.dirname(path, 2)].compact
-          BundlerConfig.install_paths(BundlerConfig.read(path)&.text, roots: roots) + roots.map { |root| File.join(root, "vendor/bundle") }
-        end + [origin && File.join(origin, "vendor/bundle")].compact
+        named = [env["BUNDLE_PATH"]].compact.reject(&:empty?).filter_map { |path| origin && BundlerConfig.expanded(path, origin) }
+        installs(env, origin, homes).flat_map { |path, dirs| dirs.to_a + roots(path, origin).map { |root| File.join(root, "vendor/bundle") } } +
+          named + [origin && File.join(origin, "vendor/bundle")].compact
       end
+
+      # Each of those configs, and the directories it has Bundler install in,
+      # or nil where that cannot be told.
+      # @return [Hash{String=>Array<String>, nil}]
+      def installs(env, origin, homes = searched_homes(env))
+        own = origin ? BundlerConfig.under(origin, app_config: env["BUNDLE_APP_CONFIG"]) : []
+        (bundler_configs(env, homes, origin: origin) + own).uniq.to_h { |path| [path, BundlerConfig.install_paths(path, roots: roots(path, origin))] }
+      end
+
+      def roots(config, origin) = [origin, File.dirname(config, 2)].compact
 
       # Bundler's user cache, under each home, BUNDLE_USER_HOME or
       # BUNDLE_USER_CACHE.
@@ -702,11 +721,7 @@ module Reanimator
       # Every Ruby installed under a version manager's root, which
       # {toolchain} binds back whole.
       def installed_rubies(env)
-        manager_roots(env).flat_map do |root|
-          RUBY_INSTALLS.flat_map { |pattern| Dir.glob(pattern, base: root).map { |dir| File.join(root, dir) } }
-        rescue SystemCallError # a loop of links
-          []
-        end
+        manager_roots(env).flat_map { |root| RUBY_INSTALLS.flat_map { |place| BundlerConfig.at(root, place) } }
       end
 
       # Every file located from the environment, by what must be done with it.
