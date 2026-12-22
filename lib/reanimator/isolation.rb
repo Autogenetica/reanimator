@@ -95,7 +95,7 @@ module Reanimator
     # Whether an entry's directory, through every link, is in the copy.
     # The entry itself may be a link: it is what gets removed or replaced.
     def in_copy?(path, destination)
-      path.b != destination.b && Git.within?(File.realpath(File.dirname(path)), File.realpath(destination))
+      Git.within?(File.realpath(File.dirname(path)), File.realpath(destination))
     rescue SystemCallError
       false
     end
@@ -113,7 +113,7 @@ module Reanimator
       refuse_outside(path, destination)
       mode = File.stat(path).mode & 0o777
       File.delete(path)
-      File.open(path, File::WRONLY | File::CREAT | File::EXCL, mode) { |file| file.write(text) }
+      File.write(path, text, perm: mode)
     end
 
     def refuse_outside(path, destination)
@@ -137,11 +137,18 @@ module Reanimator
     end
 
     def leave_out(paths, destination, root)
+      copies(paths, destination, root).each { |path| remove(path, destination) }
+        .map { |path| relative(path, destination) }
+    end
+
+    # Where the copy holds each of these places of the checkout, for those it
+    # does. One that leads out of the checkout moves to nowhere in the copy:
+    # its path says so, and so must its real directory. Two answers, since
+    # what is listed here is removed or rewritten.
+    def copies(paths, destination, root)
       moved = Relocation.new(from: root, to: destination)
       paths.map { |path| moved.path(path) }.uniq
-        .select { |path| (File.exist?(path) || File.symlink?(path)) && in_copy?(path, destination) }
-        .each { |path| remove(path, destination) }
-        .map { |path| relative(path, destination) }
+        .select { |path| path.b.start_with?("#{destination}/".b) && (File.exist?(path) || File.symlink?(path)) && in_copy?(path, destination) }
     end
 
     def relative(path, destination) = path.b.delete_prefix("#{destination}/".b).force_encoding(path.encoding)
@@ -268,10 +275,8 @@ module Reanimator
     # Treats the copy of each config the environment names in the checkout.
     # @return [Array<String>] the copy-relative paths rewritten
     def filter_named_files(destination, root, env)
-      moved = Relocation.new(from: root, to: destination)
       Confinement::Linux.located(env, origin: root).except(:credentials)
-        .flat_map { |kind, paths| paths.map { |path| [moved.path(path), kind] } }.uniq
-        .select { |path, _| File.file?(path) && in_copy?(path, destination) }
+        .flat_map { |kind, paths| copies(paths, destination, root).map { |path| [path, kind] } }.uniq
         .select { |path, kind| filter_in_place(path, kind, destination, root) }
         .map { |path, _| relative(path, destination) }
     end

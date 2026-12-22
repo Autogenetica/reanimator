@@ -201,7 +201,9 @@ RSpec.describe Reanimator::Isolation do
     outside = File.realpath(make_repo(files: {"dir/deep/file" => "mine", "program" => "BUNDLE_X__COM: \"T\"\n\0", "text" => "#!/bin/sh\n# url = https://u:p@h/\n", # trufflehog:ignore - fake credential fixture
                                               "config" => %(BUNDLE_X__COM: "x:T"\n), "HEAD" => "ref"}))
     File.chmod(0o755, "#{outside}/program", "#{outside}/text")
-    from_copy = File.realpath(Dir.tmpdir).split("/").drop(1).map { ".." }.join("/") # out of the copy to /, one level at a time
+    # Out of a copy, which stands in Dir.tmpdir, to /. The checkout stands
+    # deeper, so such a link dangles there and resolves only in the copy.
+    from_copy = File.realpath(Dir.tmpdir).split("/").drop(1).map { ".." }.join("/")
     targets = [outside, "#{outside}/dir", "#{outside}/program", "#{outside}/text", "#{outside}/config"]
     ways = targets.flat_map { |target| [target, "../#{from_copy}#{target}", "../../#{from_copy}#{target}", "../../../#{from_copy}#{target}"] }
     places = ["bin/config", "bin/tool", "venv/bin/config", "venv/bin/python", ".bundle/config", "n/.bundle", "vendor/cache/g/config", "esc", "a/esc", "gems", "rc", ".netrc"]
@@ -209,7 +211,11 @@ RSpec.describe Reanimator::Isolation do
     snapshot = -> { Dir.glob("**/*", base: outside).to_h { |path| [path, [File.stat("#{outside}/#{path}").mode, File.file?("#{outside}/#{path}") && File.binread("#{outside}/#{path}")]] } }
     before = snapshot.call
     ways.each do |target|
-      root = File.realpath(make_repo(files: {"bin/HEAD" => "", "vendor/cache/g/HEAD" => "", "venv/pyvenv.cfg" => "", "venv/bin/HEAD" => "", "keep" => ""}))
+      root = "#{File.realpath(make_repo)}/much/deeper"
+      %w[bin/HEAD vendor/cache/g/HEAD venv/pyvenv.cfg venv/bin/HEAD keep].each do |path|
+        FileUtils.mkdir_p(File.dirname("#{root}/#{path}"))
+        FileUtils.touch("#{root}/#{path}")
+      end
       places.each do |place|
         FileUtils.mkdir_p(File.dirname("#{root}/#{place}"))
         File.symlink(target, "#{root}/#{place}")
