@@ -352,7 +352,7 @@ RSpec.describe "the tools that judge a tree" do
 
     it "mounts the seed read-only, and forwards neither a proxy nor a bare variable" do
       run_tool("script/review/linux", "--self", "true", SEED_LABEL: "3.4")
-      expect(calls(/\Acreate /)).to contain_exactly(match(%r{ -e HTTPS_PROXY= .*:/seed:ro .*seccomp=|seccomp=.*:/seed:ro }))
+      expect(calls(/\Acreate /)).to contain_exactly(include(" -e HTTPS_PROXY= ", ":/seed:ro ", "seccomp="))
       _, err, status = run_tool("script/review/linux", "--self", "--env", "HOME", "true")
       expect([status.exitstatus, err]).to match([64, /NAME=VALUE/])
     end
