@@ -224,6 +224,11 @@ RSpec.describe Reanimator::Isolation do
     end
   end
 
+  it "makes no copy under /dev, which confinement replaces" do
+    allow(Dir).to receive(:tmpdir).and_return("/dev")
+    expect(described_class.temporary_directory(Dir.pwd)).to eq("/tmp")
+  end
+
   it "names files in a warning whatever their encodings" do
     expect(described_class.names(["caf\u00e9", "caf\xE9", "caf\xE9".b, "\e[31m"])).to eq("caf\u00e9, caf?, ?[31m")
   end

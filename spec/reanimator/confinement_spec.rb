@@ -418,6 +418,8 @@ RSpec.describe Reanimator::Confinement do
         allow(Gem).to receive(:path).and_return(["/repository/vendor/bundle"])
         expect(described_class.gem_path({})).to include("/repository/vendor/bundle")
         expect(described_class.gem_path({described_class::PROOF => "1"})).not_to include("/repository/vendor/bundle")
+        gems = File.realpath(make_repo) # named by the caller, as written, and never resolved here
+        expect(described_class.gem_path({"GEM_HOME" => gems, "GEM_PATH" => gems})).not_to include(gems)
       end
 
       it "looks for the gemrc a distribution's Ruby reads" do
