@@ -118,7 +118,7 @@ RSpec.describe Reanimator::Isolation do
     allow(Reanimator.logger).to receive(:warn)
     config = %(BUNDLE_JOBS: "4"\nBUNDLE_X__COM: "x:APPTOKEN"\n)
     git = "[remote \"o\"]\n\turl = https://x:APPTOKEN@h/foo.git\n" # trufflehog:ignore - fake credential fixture
-    root = File.realpath(make_repo(files: {"settings" => config, "other" => config, "ci-settings" => config, "remote" => git, ".bundle/x" => "", "a/.bundle/x" => "", "ci/x" => "", "clone/HEAD" => "ref"}))
+    root = File.realpath(make_repo(files: {"settings" => config, "other" => config, "ci-settings" => "# ours\n#{config}", "remote" => git, ".bundle/x" => "", "a/.bundle/x" => "", "ci/x" => "", "clone/HEAD" => "ref"}))
     {".bundle/config" => "../../#{File.basename(root)}/settings", "a/.bundle/config" => "#{root}/other", "ci/config" => "#{root}/ci-settings", "clone/config" => "#{root}/remote"}
       .each { |link, target| File.symlink(target, "#{root}/#{link}") }
 
