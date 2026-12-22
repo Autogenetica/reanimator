@@ -195,9 +195,13 @@ RSpec.describe "the tools that judge a tree" do
       git("update-ref", "refs/replace/#{git("rev-parse", "main")}", "origin/main^{commit}")
       git("tag", "-d", "origin/main")
       git("checkout", "-q", "main")
-      [%w[bin/ci secrets], %w[script/review/linux true]].each { |command| run_tool(*command) }
+      [%w[bin/ci secrets], %w[script/review/linux true]].each do |command|
+        _, err, status = run_tool(*command)
+        expect(status).to be_success, err
+      end
       write("one.rb", {command: "true", mutations: [{name: "a", file: "lib/a.rb", from: "true", to: "x"}]}.inspect)
-      run_tool("ruby", "script/review/mutate", "#{@dir}/one.rb")
+      out, err, = run_tool("ruby", "script/review/mutate", "#{@dir}/one.rb")
+      expect(out).to include("SURVIVED"), err
       expect(File).not_to exist("#{@dir}/ran")
     end
 
