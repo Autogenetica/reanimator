@@ -21,6 +21,8 @@ list. Sources name the pull request and round that first found an instance.
 - **A short ref name means something else.** Test: fetch a fork carrying a
   tag named `origin/main`, and make a local branch of that name; see whose
   copy of each tool runs. (#35 r9)
+- **What is tested is older or shorter than it says.** Test: a clone that
+  fetches one branch, after main moved; a shallow clone. (#35 r10)
 - **A variable quietly changes what is reviewed.** Test: set each variable
   the tools read to another checkout, and to nothing; the output must name
   the tree. (#35 r9)
@@ -39,6 +41,9 @@ list. Sources name the pull request and round that first found an instance.
 - **The tree forges the verdict.** Test: print the tool's own last line, a
   carriage return, and `\e[8m` from a Rakefile or spec, then fail; read
   standard output alone, its last line, and the exit status. (#35 r8)
+- **Something other than the container prints about the tree.** Test: put
+  escape sequences in a `.gitattributes` line and in a conflicting path, and
+  read all the output through `cat -v`. (#35 r10)
 - **A crash, or an earlier summary, counts as a result.** Test: print a
   summary with a failure, then one without, then exit non-zero. (#35 r1, r8)
 - **The harness's own failure reads as the tree's result.** Test: misspell a
@@ -56,6 +61,15 @@ list. Sources name the pull request and round that first found an instance.
 - **A container flag loosens the machine under it.** Test: as the user the
   tree runs as, open `/proc/sys/kernel/core_pattern` and
   `/proc/sysrq-trigger` for writing, and write nothing. (#35 r8)
+- **Kernel state that no container boundary covers.** Keyrings and process
+  counts belong to a user number on the whole machine. Test: fill and plant
+  keys in `@u` from one run, then run a clean commit; look for them, and at
+  `/proc/key-users`. (#35 r10)
+- **`--network none` leaves a socket family.** Test: from an offline
+  container, `socket(AF_VSOCK)`, and any family the kernel offers. (#35 r10)
+- **Docker's client adds something of the maintainer's.** Test: run with a
+  `DOCKER_CONFIG` that names an authenticated proxy, and print the
+  environment. (#35 r10)
 - **Root runs a program from a directory the tree can write.** Test: have
   the Gemfile leave a `sort` or `bash` that logs `id` in every writable
   directory of `PATH`. (#35 r9)
@@ -70,6 +84,9 @@ list. Sources name the pull request and round that first found an instance.
 
 ## Lifetime
 
+- **A process outlives the step it belongs to.** Test: from setup, leave one
+  that forks and exits without pause (bounded), and look for it from COMMAND.
+  (#35 r10)
 - **An interrupt lands while a container is being created.** Its client
   finishes creating it after cleanup removed nothing. Test: signal the
   tool, and its process group, every few hundredths of a second across the

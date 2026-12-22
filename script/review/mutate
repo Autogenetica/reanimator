@@ -145,7 +145,7 @@ module Review
       else
         warn "mutate: main and the default source tree come from #{root} (REANIMATOR_REVIEW_ROOT)."
       end
-      system("git", "-C", root, "fetch", "--quiet", "origin", "refs/heads/main", err: File::NULL) or
+      system("git", "-C", root, "fetch", "--quiet", "origin", "+refs/heads/main:#{MAIN}", err: File::NULL) or
         warn "mutate: warning: could not fetch origin/main; trusting the last one fetched."
       if untrusted
         warn "mutate: running this checkout's copies of mutate and linux (--self). UNTRUSTED: the tree under review can change them."
@@ -367,6 +367,7 @@ module Review
       command = @options[:command] || command or raise PlanError, "no command; give --command or `command:`"
       mutations = select(mutations)
       @files = tracked_files(@options.fetch(:src))
+      warn "mutate: the source tree is #{@options.fetch(:src)}."
       runner = Runner.new(root: @options.fetch(:root), src: @options.fetch(:src), command: command, timeout: @options.fetch(:timeout),
         linux: @options[:linux], linux_args: @options[:linux_args], untrusted: @options[:self])
       return 1 unless baseline_passes?(runner)
@@ -409,7 +410,7 @@ module Review
         File.symlink?(from) ? File.symlink(File.readlink(from), to) : FileUtils.cp(from, to, preserve: true)
       end
     rescue SystemCallError => e
-      raise PlanError, "could not copy the tracked files: #{e.message}"
+      raise PlanError, "could not copy the tracked files: #{e.message.dump}"
     end
 
     def baseline_passes?(runner)
@@ -503,11 +504,8 @@ module Review
 end
 
 if $PROGRAM_NAME == __FILE__
-  Review::Trust.forget_git_environment
-  untrusted = ARGV.include?("--self")
-  root = Review::Trust.ensure!(ARGV.reject { |a| a == "--self" }, untrusted: untrusted)
   at_exit { Review::Trust.remove_own_copy }
-  options = {root: root, src: root, timeout: 600, self: untrusted}
+  options = {timeout: 600}
   parser = OptionParser.new do |o|
     o.banner = "Usage: script/review/mutate PLAN [options] (see the header of this file)"
     o.on("--command CMD") { |v| options[:command] = v }
@@ -515,13 +513,19 @@ if $PROGRAM_NAME == __FILE__
     o.on("--linux-args ARGS") { |v| options[:linux_args] = v }
     o.on("--only NAMES", Array) { |v| options[:only] = v }
     o.on("--timeout SECONDS", Integer) { |v| options[:timeout] = v }
-    o.on("--src DIR") { |v| options[:src] = File.expand_path(v) }
+    o.on("--src DIR") { |v| options[:src] = v.empty? ? v : File.expand_path(v) }
     o.on("--skip-baseline") { options[:skip_baseline] = true }
     o.on("--any-failure-kills") { options[:any_failure_kills] = true }
     o.on("--self") { options[:self] = true }
   end
   begin
+    Review::Trust.forget_git_environment
+    untrusted = ARGV.include?("--self")
+    root = Review::Trust.ensure!(ARGV.reject { |a| a == "--self" }, untrusted: untrusted)
+    options.update(root: root, src: root, self: untrusted)
     parser.parse!
+    empty = options.select { |_, value| value == "" }.keys
+    raise Review::PlanError, "--#{empty.first.to_s.tr("_", "-")} is empty" unless empty.empty?
     abort parser.banner unless ARGV.size == 1
     exit Review::Mutate.new(options.merge(file: ARGV.first)).call
   rescue Review::PlanError, OptionParser::ParseError => e

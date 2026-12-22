@@ -44,7 +44,8 @@
 # a live secret from a dead one; it reads the tree as data and runs none of
 # it, but a verifier can be pointed at a host named in a committed string.
 #
-# Lines starting "  | " are what a container printed, with control characters
+# Lines starting "  | " are what a container, or git reading the tree,
+# printed, with control characters
 # removed, so the tree under test cannot write a line that reads as bin/ci's
 # own. The verdict is the last line of standard output, passed or failed.
 set -euo pipefail
@@ -61,7 +62,8 @@ for name in $(git rev-parse --local-env-vars); do unset "$name"; done
 unset CDPATH # it makes cd print, and go elsewhere
 
 # In full: a tag or a branch named origin/main, which fetching a fork can
-# bring in, would win over the short name.
+# bring in, would win over the short name. Fetches name it too, since a
+# clone of one branch would otherwise leave it as it was.
 MAIN=refs/remotes/origin/main
 
 # Not from this script's path: a trusted copy runs from outside the
@@ -72,6 +74,7 @@ self=0
 jobs=()
 online=0
 ONLINE_USED=0
+COPY=""
 for arg in "$@"; do
   case "$arg" in
     --self) self=1 ;;
@@ -88,69 +91,6 @@ own_copy() {
   dir="$(cd "$(dirname "$0")" && pwd)"
   case "$(basename "$dir")" in "$COPY_PREFIX".*) printf '%s' "$dir" ;; esac
 }
-
-# Runs origin/main's bin/ci in place of this one when the two differ. The
-# copy is written to a fresh directory outside the checkout, never into it:
-# the commit under test controls every path there, symlinks included.
-trusted_copy() {
-  if ! git -C "$ROOT" fetch --quiet origin refs/heads/main; then
-    echo "bin/ci: could not fetch origin/main, so there is no trusted bin/ci to run." >&2
-    exit 1
-  fi
-  local main trusted copy
-  main="$(git -C "$ROOT" rev-parse --short=12 "$MAIN")"
-  if [ "$self" = 1 ]; then
-    echo "bin/ci: running this checkout's bin/ci (--self). UNTRUSTED: the commit under test can change this script, so a pass proves nothing about bin/ci itself." >&2
-    return
-  fi
-  if ! trusted="$(git -C "$ROOT" show "$MAIN:bin/ci")"; then
-    echo "bin/ci: origin/main has no bin/ci to trust; pass --self to run this one, untrusted." >&2
-    exit 1
-  fi
-  if [ "$trusted" = "$(cat "$0")" ]; then
-    echo "bin/ci: running origin/main's bin/ci ($main)." >&2
-    return
-  fi
-  if [ -n "${REANIMATOR_CI_TRUSTED:-}" ]; then
-    echo "bin/ci: origin/main's copy of bin/ci does not match itself; refusing to loop." >&2
-    exit 1
-  fi
-  case "$trusted" in
-    *REANIMATOR_CI_ROOT*) ;;
-    *)
-      echo "bin/ci: origin/main's bin/ci ($main) predates running from outside the checkout, and writing it into the checkout would let the commit under test redirect it. Pass --self to run this one, untrusted." >&2
-      exit 1
-      ;;
-  esac
-  copy="$(mktemp -d "${TMPDIR:-/tmp}/$COPY_PREFIX.XXXXXX")"
-  printf '%s\n' "$trusted" >"$copy/ci"
-  echo "bin/ci: this checkout's bin/ci differs from origin/main's; running origin/main's ($main) instead. Pass --self to run this one, untrusted." >&2
-  REANIMATOR_CI_TRUSTED=1 REANIMATOR_CI_ROOT="$ROOT" exec bash "$copy/ci" "$@"
-}
-trusted_copy "$@"
-
-RUBIES=("3.3" "3.4")
-STEWARD_RUBY="3.4"
-TRUFFLEHOG="ghcr.io/trufflesecurity/trufflehog:3.99.2"
-
-# The namespace specs need unprivileged user namespaces, which Docker's
-# default seccomp and AppArmor profiles deny; main.yml lifts the same
-# restriction on its runner with sysctl. Confinement (ADR-010) also mounts a
-# fresh /proc for each check's PID namespace, and the kernel refuses that
-# while Docker covers parts of the container's /proc (/proc/kcore and the
-# like); systempaths=unconfined leaves /proc as a hosted runner has it. Each
-# flag loosens only the throwaway CI container, never the host.
-NAMESPACES=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined)
-
-# What any one container may use, so that nothing a tree under test does (a
-# fork bomb, a runaway spec) can take this machine down with it: Docker's
-# daemon is outside the process limit claude-safe puts on an agent. See
-# .architecture/review/SAFETY.md; script/review/linux sets the same. The
-# output of a container is limited too, and the time of one that runs the
-# tree; the disk it uses is not.
-CAPS=(--pids-limit 2048 --memory 4g --memory-swap 4g --cpus 4)
-TIME_LIMIT=1800 # seconds for one container that runs the tree
-OUTPUT_LIMIT=20000000 # bytes of one container's output that are kept
 
 # Every container is named, so Ctrl-C can remove it: a killed docker client
 # leaves its container running, network and all.
@@ -179,6 +119,7 @@ cleanup() {
   done
   wait
   [ -z "$TREE" ] || rm -rf "$TREE"
+  [ -z "$COPY" ] || rm -rf "$COPY"
   name="$(own_copy)"
   [ -z "$name" ] || rm -rf "$name"
   [ -z "$INTERRUPTED" ] || echo "bin/ci: interrupted$(exposure)"
@@ -195,6 +136,85 @@ exposure() {
   [ "${ONLINE_USED:-0}" = 0 ] ||
     printf ' (with --online-install: the tree'"'"'s Gemfile and gemspec ran with the network on and could reach this machine)'
 }
+
+# Runs origin/main's bin/ci in place of this one when the two differ. The
+# copy is written to a fresh directory outside the checkout, never into it:
+# the commit under test controls every path there, symlinks included.
+trusted_copy() {
+  if ! git -C "$ROOT" fetch --quiet origin "+refs/heads/main:$MAIN"; then
+    echo "bin/ci: could not fetch origin/main, so there is no trusted bin/ci to run." >&2
+    exit 1
+  fi
+  local main trusted
+  main="$(git -C "$ROOT" rev-parse --short=12 "$MAIN")"
+  if [ "$self" = 1 ]; then
+    echo "bin/ci: running this checkout's bin/ci (--self). UNTRUSTED: the commit under test can change this script, so a pass proves nothing about bin/ci itself." >&2
+    return
+  fi
+  if ! trusted="$(git -C "$ROOT" show "$MAIN:bin/ci")"; then
+    echo "bin/ci: origin/main has no bin/ci to trust; pass --self to run this one, untrusted." >&2
+    exit 1
+  fi
+  if [ "$trusted" = "$(cat "$0")" ]; then
+    echo "bin/ci: running origin/main's bin/ci ($main)." >&2
+    return
+  fi
+  if [ -n "${REANIMATOR_CI_TRUSTED:-}" ]; then
+    echo "bin/ci: origin/main's copy of bin/ci does not match itself; refusing to loop." >&2
+    exit 1
+  fi
+  case "$trusted" in
+    *REANIMATOR_CI_ROOT*) ;;
+    *)
+      echo "bin/ci: origin/main's bin/ci ($main) predates running from outside the checkout, and writing it into the checkout would let the commit under test redirect it. Pass --self to run this one, untrusted." >&2
+      exit 1
+      ;;
+  esac
+  COPY="$(mktemp -d "${TMPDIR:-/tmp}/$COPY_PREFIX.XXXXXX")"
+  printf '%s\n' "$trusted" >"$COPY/ci"
+  echo "bin/ci: this checkout's bin/ci differs from origin/main's; running origin/main's ($main) instead. Pass --self to run this one, untrusted." >&2
+  REANIMATOR_CI_TRUSTED=1 REANIMATOR_CI_ROOT="$ROOT" exec bash "$COPY/ci" "$@"
+}
+trusted_copy "$@"
+
+RUBIES=("3.3" "3.4")
+STEWARD_RUBY="3.4"
+TRUFFLEHOG="ghcr.io/trufflesecurity/trufflehog:3.99.2"
+
+# The namespace specs need unprivileged user namespaces, which Docker's
+# default seccomp and AppArmor profiles deny; main.yml lifts the same
+# restriction on its runner with sysctl. Confinement (ADR-010) also mounts a
+# fresh /proc for each check's PID namespace, and the kernel refuses that
+# while Docker covers parts of the container's /proc (/proc/kcore and the
+# like); systempaths=unconfined leaves /proc as a hosted runner has it. Each
+# flag loosens only the throwaway CI container, never the host. The seccomp
+# profile, written by build_tree, allows everything but AF_VSOCK sockets,
+# which --network none does not cover, and io_uring, which can open them.
+SECCOMP='{"defaultAction": "SCMP_ACT_ALLOW", "syscalls": [
+  {"names": ["socket"], "action": "SCMP_ACT_ERRNO", "args": [{"index": 0, "value": 40, "op": "SCMP_CMP_EQ"}]},
+  {"names": ["io_uring_setup"], "action": "SCMP_ACT_ERRNO"}]}'
+NAMESPACES=(--security-opt apparmor=unconfined --security-opt systempaths=unconfined)
+
+# What any one container may use, so that nothing a tree under test does (a
+# fork bomb, a runaway spec) can take this machine down with it: Docker's
+# daemon is outside the process limit claude-safe puts on an agent. See
+# .architecture/review/SAFETY.md; script/review/linux sets the same. The
+# output of a container is limited too, and the time of one that runs the
+# tree; the disk it uses is not.
+CAPS=(--pids-limit 2048 --memory 4g --memory-swap 4g --cpus 4)
+TIME_LIMIT=1800 # seconds for one container that runs the tree
+OUTPUT_LIMIT=20000000 # bytes of one container's output that are kept
+
+# A maintainer's proxy, which Docker's client passes into every container,
+# can carry a password: containers that run the tree get none.
+NO_PROXIES=(-e HTTP_PROXY= -e HTTPS_PROXY= -e FTP_PROXY= -e ALL_PROXY= -e NO_PROXY=
+  -e http_proxy= -e https_proxy= -e ftp_proxy= -e all_proxy= -e no_proxy=)
+
+# The user that runs the tree has a new number in every container. The kernel
+# keeps keyrings and counts processes by that number for all containers on
+# the machine, so one run could otherwise fill or plant what a later one uses.
+# shellcheck disable=SC2016 # expanded inside the container
+RUNNER='useradd --create-home --no-log-init --uid $((100000 + RANDOM * 32768 + RANDOM)) runner'
 
 # Marks what a container prints as its own (see the header), and stops
 # keeping it at OUTPUT_LIMIT, so a tree cannot fill this machine with it.
@@ -252,6 +272,10 @@ pull() {
 # merge driver configured there runs on this machine when the tree under test
 # asks for it: with Git LFS set up, a committed .lfsconfig would have the
 # checkout contact a server the tree chose. Hosted CI has none of it either.
+#
+# tree_git is for commands that may print about the tree: git quotes a bad
+# attribute or a path as it is, escape sequences included.
+tree_git() { clean_git -C "$TREE/repo" "$@" 2>&1 | tree_output; }
 clean_git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"; }
 
 # An https URL loses everything before its @; an ssh one keeps the user, which
@@ -272,17 +296,24 @@ build_tree() {
   fi
   TREE="$dir"
   mkdir -m 700 "$TREE"
+  printf '%s\n' "$SECCOMP" >"$TREE/seccomp.json"
+  NAMESPACES+=(--security-opt "seccomp=$TREE/seccomp.json")
 
-  if ! git -C "$ROOT" fetch --quiet origin refs/heads/main; then
+  if [ "$(git -C "$ROOT" rev-parse --is-shallow-repository)" = true ]; then
+    echo "bin/ci: this is a shallow clone, whose missing history could not be scanned or merged; run git fetch --unshallow first." >&2
+    exit 1
+  fi
+
+  if ! git -C "$ROOT" fetch --quiet origin "+refs/heads/main:$MAIN"; then
     echo "bin/ci: could not fetch origin/main, so there is nothing to test the merge against." >&2
     exit 1
   fi
   # Only the two commits under test, not every branch here: the tree can
   # read this clone. For the same reason its origin is the URL as configured,
   # before insteadOf rules put a token in it, without any user or password.
-  clean_git init --quiet -b tree "$TREE/repo"
-  clean_git -C "$TREE/repo" fetch --quiet --no-tags --update-shallow "$ROOT" HEAD:refs/ci/head "$MAIN:refs/ci/main"
-  clean_git -C "$TREE/repo" checkout --quiet --detach refs/ci/head
+  clean_git init --quiet --template= -b tree "$TREE/repo"
+  tree_git fetch --quiet --no-tags "$ROOT" HEAD:refs/ci/head "$MAIN:refs/ci/main"
+  tree_git checkout --quiet --detach refs/ci/head
   clean_git -C "$TREE/repo" remote add origin "$(git -C "$ROOT" config --get remote.origin.url | without_credentials)"
 
   HEAD_SHA="$(git -C "$TREE/repo" rev-parse --short HEAD)"
@@ -290,8 +321,8 @@ build_tree() {
   MAIN_KEY="$(git -C "$TREE/repo" rev-parse --short=12 refs/ci/main)"
   SEED_DAY="$(date -u +%Y%m%d)"
   if ! git -C "$TREE/repo" merge-base --is-ancestor refs/ci/main HEAD; then
-    if ! clean_git -C "$TREE/repo" -c user.name=bin/ci -c user.email=ci@localhost \
-      merge --quiet --no-ff --no-edit refs/ci/main >&2; then
+    if ! tree_git -c user.name=bin/ci -c user.email=ci@localhost \
+      merge --quiet --no-ff --no-edit refs/ci/main; then
       echo "bin/ci: could not merge HEAD $HEAD_SHA with origin/main $MAIN_SHA (see above); rebase first." >&2
       exit 1
     fi
@@ -300,6 +331,7 @@ build_tree() {
     echo "bin/ci: the tree to test does not contain origin/main $MAIN_SHA after the merge; not testing it." >&2
     exit 1
   fi
+  chmod -R a+rX "$TREE/repo" # for the container's user, whatever the umask here
   SUBJECT="HEAD $HEAD_SHA merged with origin/main $MAIN_SHA"
 }
 
@@ -404,14 +436,14 @@ in_ruby() {
     return 1
   fi
   # shellcheck disable=SC2016 # expanded inside the container
-  container --init --network none "${NAMESPACES[@]}" \
+  container --init --network none "${NO_PROXIES[@]}" "${NAMESPACES[@]}" \
     -v "$TREE/repo:/src:ro" -v "$cache:/installed:ro" \
-    -e PREPARE="$prepare" -e SCRIPT="$script" \
+    -e PREPARE="$prepare" -e SCRIPT="$script" -e RUNNER="$RUNNER" \
     "ruby:$ruby" timeout -s KILL "$TIME_LIMIT" bash -c 'set -e
-useradd --create-home runner
+eval "$RUNNER"
 mkdir /bundle
 cp -a /installed/. /bundle/
-chown runner /bundle
+chown -R runner /bundle
 exec runuser -u runner -- bash -c "$PREPARE
 $SCRIPT"'
 }
@@ -424,12 +456,12 @@ install_gems() {
   shift 3
   pull "ruby:$ruby" || return 1
   # shellcheck disable=SC2016 # expanded inside the container
-  container --init "$@" \
-    -v "$TREE/repo:/src:ro" -v "$cache:/bundle" -e OFFLINE="$offline" \
+  container --init "${NO_PROXIES[@]}" "$@" \
+    -v "$TREE/repo:/src:ro" -v "$cache:/bundle" -e OFFLINE="$offline" -e RUNNER="$RUNNER" \
     "ruby:$ruby" timeout -s KILL "$TIME_LIMIT" bash -c 'set -e
-useradd --create-home runner
+eval "$RUNNER"
 [ ! -f /seed/.complete ] || cp -a /seed/. /bundle/
-chown runner /bundle
+chown -R runner /bundle
 exec runuser -u runner -- bash -c "set -e
 git config --global --add safe.directory \"*\"
 git clone --quiet --no-local /src ~/work
@@ -473,7 +505,7 @@ for job in "${jobs[@]}"; do
   esac
 done
 
-if [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
+if [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]; then
   echo "bin/ci: uncommitted or untracked files are not part of this run; it checks HEAD." >&2
 fi
 [ -z "${REANIMATOR_CI_ROOT:-}" ] || echo "bin/ci: the repository is $ROOT (REANIMATOR_CI_ROOT)." >&2

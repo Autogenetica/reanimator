@@ -65,7 +65,7 @@ do not trust, start main's copy rather than the checkout's:
 # from the checkout under test; the copy goes outside it, never into tmp/,
 # where the change under test controls every path. The ref is given in full:
 # a fork's tag named origin/main would win over the short name
-(d="$(mktemp -d)" && trap 'rm -rf "$d"' EXIT && git fetch -q origin refs/heads/main && git show refs/remotes/origin/main:bin/ci >"$d/ci" && bash "$d/ci")
+(d="$(mktemp -d)" && trap 'rm -rf "$d"' EXIT && git fetch -q origin +refs/heads/main:refs/remotes/origin/main && git show refs/remotes/origin/main:bin/ci >"$d/ci" && bash "$d/ci")
 ```
 
 and run `script/review/linux` and `script/review/mutate` from a checkout of
@@ -89,6 +89,32 @@ Hosted CI is not the same in two ways: its runner has the network
 throughout, but no maintainer's services behind it; and it resolves gems
 fresh on every run (Gemfile.lock is not committed), where `bin/ci` uses
 the day's seed, so a gem released since then reaches hosted CI first.
+
+## What the tools guard against
+
+The tree under test, and the fork it comes from, are hostile. They must not
+be able to pass a run that should fail, run anything on the maintainer's
+machine, read the maintainer's files, credentials or other branches, reach a
+network they were not given, or change what a later run does. The person
+running the tools is honest and makes mistakes, which must fail closed or be
+announced.
+
+These are limits, recorded so that a review does not have to find them again:
+
+- **The kernel is shared.** The tree gets a container, not a machine of its
+  own. A kernel exploit is out of scope, and so is a channel between two
+  containers that run at the same time and both want it.
+- **A tree decides what its own suite says.** It can skip its specs, exit 0
+  from its Gemfile, or fail on purpose because the text changed. The tools
+  keep it from forging *their* verdict; reading the diff is what catches the
+  rest, here as on hosted CI.
+- **Starting the pull request's own copy of a tool runs the pull request.**
+  So does `--self`, and so does `mutate` without `--linux`.
+- **Container disk is not limited**, and neither is what `script/review/linux`
+  prints: it passes COMMAND's output through as it is.
+- **`--root`, `--network` and `--online-setup` give the tree what they say.**
+- **A variable set on purpose to defeat a tool will.** A leftover one is a
+  mistake, and is handled.
 
 ## Keep the machine up
 

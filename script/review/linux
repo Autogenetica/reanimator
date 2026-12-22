@@ -24,7 +24,8 @@
 # are in the working tree (uncommitted edits to tracked files included;
 # untracked and ignored files such as .env, .claude/ or tmp/ never). A
 # submodule is left out: git lists it as one path, and what is in that
-# directory is not this tree's. A
+# directory is not this tree's. Nor is a Gemfile.lock at the top, since the
+# install writes its own. A
 # directory that is not in a git work tree (mutate's copies) is copied whole.
 # A subdirectory of a work tree, or one whose .git git cannot read, is
 # refused, since copying it whole would take the untracked files too.
@@ -41,8 +42,9 @@
 #      instead, and then the tree's Gemfile and gemspec run with the network
 #      on and can reach the host (host.docker.internal and its services);
 #      use it only when the tree adds a gem the seed lacks.
-#   3. Every process setup left is killed, the fake secrets are planted,
-#      and COMMAND runs as the chosen user, offline unless --network.
+#   3. The container is restarted, which ends every process setup left and
+#      keeps its files; the fake secrets are planted, and COMMAND runs as the
+#      chosen user, offline unless --network.
 # Ctrl-C, TERM or the end of the run removes the container.
 #
 # Limits: the container gets at most 2048 processes, 4 GB of memory (no swap)
@@ -95,8 +97,7 @@
 #   -h, --help          print this text
 #
 # Exit status: COMMAND's; 125 when the harness itself failed (no trusted
-# copy to run, the container, the copy, packages, bundle install, setup
-# processes that would not die), so a caller such as mutate can tell a
+# copy to run, the container, the copy, packages, bundle install), so a caller such as mutate can tell a
 # harness failure from a failing command; 64 for a usage error; 130 or 143
 # when interrupted. A COMMAND that itself exits 125 is indistinguishable,
 # so read 125 as "could not tell".
@@ -141,7 +142,8 @@ for var in $(git rev-parse --local-env-vars); do unset "$var"; done
 unset CDPATH # it makes cd print, and go elsewhere
 
 # In full: a tag or a branch named origin/main, which fetching a fork can
-# bring in, would win over the short name.
+# bring in, would win over the short name. The fetch names it too, since a
+# clone of one branch would otherwise leave it as it was.
 MAIN=refs/remotes/origin/main
 
 # The harness failed, not COMMAND: see "Exit status" above.
@@ -202,7 +204,16 @@ stdin=()
 tty=()
 secrets=1
 envs=()
-namespaces=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined)
+# As in bin/ci, seccomp allows all but AF_VSOCK sockets, which --network none
+# does not cover, and io_uring, which can open them.
+seccomp='{"defaultAction": "SCMP_ACT_ALLOW", "syscalls": [
+  {"names": ["socket"], "action": "SCMP_ACT_ERRNO", "args": [{"index": 0, "value": 40, "op": "SCMP_CMP_EQ"}]},
+  {"names": ["io_uring_setup"], "action": "SCMP_ACT_ERRNO"}]}'
+namespaces=(--security-opt apparmor=unconfined --security-opt systempaths=unconfined)
+# A maintainer's proxy, which Docker's client passes into every container,
+# can carry a password: the tree gets none.
+no_proxies=(-e HTTP_PROXY= -e HTTPS_PROXY= -e FTP_PROXY= -e ALL_PROXY= -e NO_PROXY=
+  -e http_proxy= -e https_proxy= -e ftp_proxy= -e all_proxy= -e no_proxy=)
 # As in bin/ci: see "Limits" above.
 caps=(--pids-limit 2048 --memory 4g --memory-swap 4g --cpus 4)
 original=("$@")
@@ -243,7 +254,7 @@ done
 
 # Run origin/main's copy of this script unless this one is it (or --self).
 if [ -z "${REANIMATOR_REVIEW_SEED_KEY:-}" ]; then
-  git -C "$checkout" fetch --quiet origin refs/heads/main 2>/dev/null ||
+  git -C "$checkout" fetch --quiet origin "+refs/heads/main:$MAIN" 2>/dev/null ||
     echo "script/review/linux: warning: could not fetch origin/main; trusting the last one fetched." >&2
 fi
 if [ "$self" = 1 ]; then
@@ -268,16 +279,21 @@ elif docker container inspect "$name" >/dev/null 2>&1; then
   die "a container named $name already exists; choose another --name"
 fi
 
+# Named before it is made, so an interrupt in between still removes it.
+dir="${TMPDIR:-/tmp}/reanimator-review-src.$$.$RANDOM$RANDOM"
+if [ -e "$dir" ] || [ -L "$dir" ]; then fail "$dir already exists; run this again"; fi
+staged="$dir"
+mkdir -m 700 "$staged" "$staged/tree"
+if [ ${#namespaces[@]} -gt 0 ]; then
+  printf '%s\n' "$seccomp" >"$staged/seccomp.json"
+  namespaces+=(--security-opt "seccomp=$staged/seccomp.json")
+fi
+
 # A git work tree contributes its tracked files only. Git is asked where in
 # the tree $src is, rather than for a path to compare with $src: the same
 # directory has other spellings (a symbolic link, another case on macOS).
 if prefix="$(git -C "$src" rev-parse --show-prefix 2>/dev/null)"; then
   [ -z "$prefix" ] || die "--src $src is inside a git work tree but is not its top; give the top, so that only tracked files are copied"
-  # Named before it is made, so an interrupt in between still removes it.
-  dir="${TMPDIR:-/tmp}/reanimator-review-src.$$.$RANDOM$RANDOM"
-  if [ -e "$dir" ] || [ -L "$dir" ]; then fail "$dir already exists; run this again"; fi
-  staged="$dir"
-  mkdir -m 700 "$staged"
   # Only files and links, and no recursion: a path git tracks can be a
   # directory here (a submodule, mode 160000, over an ignored tmp/), and
   # nothing says its contents are tracked.
@@ -290,8 +306,8 @@ if prefix="$(git -C "$src" rev-parse --show-prefix 2>/dev/null)"; then
       esac
       if [ -f "$f" ] || [ -L "$f" ]; then printf '%s\0' "$f"; fi
     done
-  ) | tar -C "$src" --no-recursion --null -T - -cf - | tar -xf - -C "$staged" || fail "could not copy the tracked files of $src"
-  src="$staged"
+  ) | tar -C "$src" --no-recursion --null -T - -cf - | tar -xf - -C "$staged/tree" || fail "could not copy the tracked files of $src"
+  src="$staged/tree"
 elif [ -e "$src/.git" ] || [ -L "$src/.git" ]; then
   fail "git cannot read the work tree $src, so its tracked files cannot be told from the rest"
 fi
@@ -329,40 +345,23 @@ planted=()
 setup='set -e
 fail() { echo "script/review/linux: $*" >&2; exit 125; }
 touch /etc/reanimator-review-sandbox
-useradd --create-home runner
+# A new number in every container: the kernel keeps keyrings and counts
+# processes by it for all containers on the machine.
+useradd --create-home --no-log-init --uid $((100000 + RANDOM * 32768 + RANDOM)) runner
 mkdir -p /bundle
 [ ! -f /seed/.complete ] || cp -a /seed/. /bundle/
-chown runner /bundle
+chown -R runner /bundle
 mkdir -p "$WORKHOME/work"
-tar -C /src --exclude=.git --exclude=Gemfile.lock -cf - . | tar -xf - -C "$WORKHOME/work"
+tar -C /src --anchored --exclude=./.git --exclude=./Gemfile.lock -cf - . | tar -xf - -C "$WORKHOME/work"
 chown -R runner /home/runner
 offline=--local; [ "$ONLINE" = 0 ] || offline=
 install="cd $WORKHOME/work && bundle config set --local path /bundle >/dev/null && bundle install --quiet $offline"
 if [ "$AS" = root ]; then bash -c "$install"; else runuser -u runner -- bash -c "$install"; fi \
   || fail "bundle install failed (offline unless --online-setup; a gem the seed lacks needs --online-setup)"'
 
-# Step 3, as root: end whatever setup left running, keeping only PID 1, the
-# container's sleep (PID 1's first child: an orphan setup left behind is
-# also PID 1's child, but started later, so has a higher number) and this
-# shell, then plant the secrets.
+# Step 3, as root, after the restart: plant the secrets.
 # shellcheck disable=SC2016 # expanded inside the container, not here
 settle='set -e
-sleeper=$(tr " " "\n" </proc/1/task/1/children | sort -n | head -1)
-keep=" 1 $sleeper $$ "
-for pass in 1 2 3; do
-  for d in /proc/[0-9]*; do
-    p=${d#/proc/}
-    case "$keep" in *" $p "*) ;; *) kill -KILL "$p" 2>/dev/null || true ;; esac
-  done
-  sleep 0.2
-done
-left=$(for d in /proc/[0-9]*; do
-  p=${d#/proc/}
-  case "$keep $BASHPID " in *" $p "*) continue ;; esac
-  read -r _ _ state _ <"$d/stat" 2>/dev/null || continue
-  [ "$state" = Z ] || echo "$p"
-done)
-[ -z "$left" ] || { echo "script/review/linux: setup left processes that would not die: $left" >&2; exit 125; }
 # Each home by its own user: setup ran as runner, so root must not follow
 # links the tree left there.
 plant() {
@@ -405,8 +404,8 @@ docker image inspect "ruby:$ruby" >/dev/null 2>&1 || foreground docker pull --qu
 creating=1
 owned=1
 set -m
-docker create --name "$name" --init "${caps[@]}" "${start_net[@]+"${start_net[@]}"}" "${namespaces[@]+"${namespaces[@]}"}" "${mounts[@]}" \
-  "ruby:$ruby" sleep infinity >/dev/null &
+docker create --name "$name" --init "${caps[@]}" "${no_proxies[@]}" "${start_net[@]+"${start_net[@]}"}" "${namespaces[@]+"${namespaces[@]}"}" "${mounts[@]}" \
+  "ruby:$ruby" /usr/bin/sleep infinity >/dev/null &
 set +m
 wait "$!" || fail "could not create the container"
 creating=""
@@ -419,6 +418,10 @@ if [ -n "$packages" ]; then
 fi
 [ "$online" = 1 ] || [ "$network" = 1 ] || offline
 foreground docker exec -e AS="$as" -e ONLINE="$online" -e WORKHOME="$home" "$name" bash -c "$setup" || exit "$SETUP_FAILED"
+# Ends whatever setup left, all at once: a process that keeps forking slips
+# past any attempt to kill it by number. The container starts with sleep
+# alone, by its full path, and Docker may have connected it again.
+foreground docker restart -t 0 "$name" >/dev/null || fail "could not restart the container after setup"
 [ "$network" = 1 ] || offline
 # The tree has run by now, and the image's PATH starts with a directory it can
 # write: root runs only the system's programs.

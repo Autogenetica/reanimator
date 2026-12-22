@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "fileutils"
+require "json"
 require "open3"
 require "timeout"
 require "tmpdir"
@@ -39,14 +40,21 @@ RSpec.describe "the tools that judge a tree" do
         # The daemon finishes creating even if the client is interrupted.
         (trap '' INT TERM; sleep "${CREATE_SECONDS:-0}"; touch "$here/containers/$name") &
         wait "$!"
+        for arg in "$@"; do
+          case "$arg" in
+            *:/main.tar:ro) tar -tf "${arg%:/main.tar:ro}" >"$here/seed.files" ;;
+            seccomp=*) cp "${arg#seccomp=}" "$here/seccomp.json" ;;
+          esac
+        done
         [ -n "$tree" ] || exit 0
         (cd "$tree" && find . -path ./.git -prune -o ! -type d -print) >"$here/tree.files"
         cp "$tree/.git/config" "$here/tree.config" 2>/dev/null
         git -C "$tree" log --all --format=%s >"$here/tree.log" 2>/dev/null ;;
-      start) printf "${FAKE_OUTPUT:-}"; [ "$2" != -a ] || exit "${FAKE_STATUS:-0}" ;;
+      start) [ -z "${FAKE_BYTES:-}" ] || head -c "$FAKE_BYTES" /dev/zero | tr '\\0' x
+        printf "${FAKE_OUTPUT:-}"; [ "$2" != -a ] || exit "${FAKE_STATUS:-0}" ;;
       rm) rm -f "$here/containers/$3" ;;
       container) exit 1 ;;
-      volume) [ "$2" != inspect ] || exit 1 ;;
+      volume) [ "$2" != inspect ] || { [ -n "${SEED_LABEL:-}" ] && echo "$SEED_LABEL"; } || exit 1 ;;
       inspect) echo bridge ;;
     esac
     exit 0
@@ -73,9 +81,12 @@ RSpec.describe "the tools that judge a tree" do
     File.chmod(mode, target)
   end
 
+  # Without Bundler's variables: with them, mutate restores the PATH from
+  # before Bundler, and runs the real docker.
   define_method(:env) do |extra = {}|
-    {"HOME" => "#{@dir}/home", "TMPDIR" => "#{@dir}/tmp", "PATH" => "#{@dir}/bin:#{ENV["PATH"]}",
-     "GIT_CONFIG_NOSYSTEM" => "1"}.merge(extra)
+    bundler = ENV.keys.grep(/\ABUNDLE|\ARUBYOPT\z/).to_h { |name| [name, nil] }
+    bundler.merge({"HOME" => "#{@dir}/home", "TMPDIR" => "#{@dir}/tmp", "PATH" => "#{@dir}/bin:#{ENV["PATH"]}",
+     "GIT_CONFIG_NOSYSTEM" => "1"}).merge(extra)
   end
 
   define_method(:capture) do |*command|
@@ -177,10 +188,82 @@ RSpec.describe "the tools that judge a tree" do
       out, err, = run_tool("bin/ci", "--self", "test")
       expect(out.lines.last).to start_with("bin/ci: all jobs passed"), err
       created = calls(/\Acreate /)
-      expect(created).to all(include("--pids-limit 2048", "--memory 4g", "--cpus 4"))
+      expect(created).to all(include("--pids-limit 2048", "--memory 4g", "--memory-swap 4g", "--cpus 4"))
       with_tree = created.grep(%r{:/src:ro})
       expect(with_tree.size).to eq(4) # an install and a job for each Ruby
-      expect(with_tree).to all(include("--network none"))
+      expect(with_tree).to all(include("--network none", "-e HTTPS_PROXY= ", "--uid $((100000 + RANDOM"))
+      jobs = with_tree.grep(/SCRIPT=/)
+      expect(jobs).to all(include("seccomp=")).and all(not_include("unconfined --security-opt seccomp=unconfined"))
+      expect(JSON.parse(File.read("#{@dir}/seccomp.json"))["syscalls"].first)
+        .to include("names" => ["socket"], "args" => [hash_including("value" => 40)])
+    end
+
+    it "fails when a Ruby fails, and has the secret scan fail on a finding" do
+      out, _, status = run_tool("bin/ci", "--self", "test", FAKE_STATUS: "1")
+      expect([status.exitstatus, out.lines.last]).to match([1, /\Abin\/ci: FAILED .*: test$/])
+      run_tool("bin/ci", "--self", "secrets")
+      expect(calls(/trufflehog:/).grep(/\Acreate /)).to contain_exactly(include("--results=verified,unknown --fail "))
+    end
+
+    it "builds the seed from main, and mounts it read-only" do
+      git("checkout", "-q", "-b", "topic")
+      write("repo/topic", "")
+      commit("topic work")
+      run_tool("bin/ci", "--self", "steward")
+      expect(File.readlines("#{@dir}/seed.files", chomp: true)).to include("lib/a.rb").and not_include("topic")
+      installs = calls(%r{\Acreate .*:/src:ro}).grep(/OFFLINE=/)
+      expect(installs).to contain_exactly(match(%r{ reanimator-ci-seed-\S+:/seed:ro }))
+    end
+
+    it "stops keeping output at its limit" do
+      out, = run_tool("bin/ci", "--self", "secrets", FAKE_BYTES: "21000000")
+      expect(out.bytesize).to be_between(19_000_000, 20_200_000)
+      expect(out.lines.last(2)).to match([/too much output/, /all jobs passed/])
+    end
+
+    it "marks and cleans what git prints about the tree" do
+      write("repo/.gitattributes", "x \e[2K\e[1Gbin/ci:\n")
+      commit("forged")
+      out, err, = run_tool("bin/ci", "--self", "secrets")
+      expect(out + err).to include("[2K[1Gbin/ci: is not a valid attribute name")
+      expect(out + err).not_to include("\e")
+      expect((out + err).lines.grep(/valid attribute/)).to all(start_with("  | "))
+    end
+
+    it "refuses a shallow clone, and follows main in a clone of another branch" do
+      capture("git", "clone", "-q", "--depth", "1", "file://#{@dir}/origin.git", "#{@dir}/shallow")
+      _, err, status = run_tool("bin/ci", "--self", "secrets", REANIMATOR_CI_ROOT: "#{@dir}/shallow")
+      expect([status.exitstatus, err]).to match([1, /shallow clone/])
+
+      git("config", "remote.origin.fetch", "+refs/heads/topic:refs/remotes/origin/topic")
+      write("repo/ahead", "")
+      commit("main moved")
+      git("push", "-q", "origin", "main")
+      git("update-ref", "refs/remotes/origin/main", "HEAD~1")
+      git("reset", "-q", "--hard", "HEAD~1")
+      run_tool("bin/ci", "--self", "secrets")
+      expect(File.read("#{@dir}/tree.log")).to include("main moved")
+    end
+
+    it "runs no hook from the user's git template" do
+      write("template/hooks/post-checkout", "#!/bin/sh\ntouch #{@dir}/ran\n", mode: 0o755)
+      run_tool("bin/ci", "--self", "secrets", GIT_TEMPLATE_DIR: "#{@dir}/template")
+      expect(File).not_to exist("#{@dir}/ran")
+    end
+
+    it "removes the trusted copy when interrupted while it fetches" do
+      write("repo/bin/ci", "#{File.read("#{@dir}/repo/bin/ci")}\n# edited\n", mode: 0o755)
+      write("bin/git", <<~SH, mode: 0o755)
+        #!/bin/sh
+        case "$*" in *" fetch "*) echo >>#{@dir}/fetches; [ "$(wc -l <#{@dir}/fetches)" -lt 2 ] || sleep 2 ;; esac
+        PATH="${PATH#*:}" exec git "$@"
+      SH
+      pid = Process.spawn(env, "bin/ci", "secrets", chdir: "#{@dir}/repo", out: File::NULL, err: File::NULL, pgroup: true)
+      Timeout.timeout(20) { sleep 0.05 until File.exist?("#{@dir}/fetches") && File.size("#{@dir}/fetches") > 1 }
+      Process.kill("INT", -pid)
+      _, status = Process.wait2(pid)
+      expect(status.exitstatus).to eq(130)
+      expect(left_behind).to be_empty
     end
 
     it "gives the tree neither credentials nor other branches" do
@@ -257,13 +340,21 @@ RSpec.describe "the tools that judge a tree" do
 
     it "takes the container off the network before the command, after an online setup" do
       run_tool("script/review/linux", "--self", "--online-setup", "the-command")
-      steps = calls(/\A(exec|network disconnect) /).map { |call| call[/\Anetwork|the-command|SECRETS=|ONLINE=/] }
-      expect(steps).to eq(["ONLINE=", "network", "SECRETS=", "the-command"])
+      steps = calls(/\A(exec|restart|network disconnect) /).map { |call| call[/\A(?:network|restart)|the-command|SECRETS=|ONLINE=/] }
+      expect(steps).to eq(["ONLINE=", "restart", "network", "SECRETS=", "the-command"])
+      expect(calls(/\Acreate /)).to contain_exactly(match(%r{ /usr/bin/sleep infinity }))
     end
 
     it "runs only the system's programs as root once the tree has run" do
       run_tool("script/review/linux", "--self", "true")
       expect(calls(/SECRETS=/)).to contain_exactly(include("-e PATH=/usr/sbin:/usr/bin:/sbin:/bin", " /bin/bash -c "))
+    end
+
+    it "mounts the seed read-only, and forwards neither a proxy nor a bare variable" do
+      run_tool("script/review/linux", "--self", "true", SEED_LABEL: "3.4")
+      expect(calls(/\Acreate /)).to contain_exactly(match(%r{ -e HTTPS_PROXY= .*:/seed:ro .*seccomp=|seccomp=.*:/seed:ro }))
+      _, err, status = run_tool("script/review/linux", "--self", "--env", "HOME", "true")
+      expect([status.exitstatus, err]).to match([64, /NAME=VALUE/])
     end
 
     it "exits 125 for a failure of its own, names a tree a variable chose, and spares a container it did not make" do
@@ -308,6 +399,21 @@ RSpec.describe "the tools that judge a tree" do
       expect(out).to include("ERROR exit 1, no failing example")
     end
 
+    it "judges nothing when the unmutated tree fails, and tells a timeout from a kill" do
+      out, err, status = mutate("echo '9 examples, 1 failure'; echo 'rspec ./spec/a_spec.rb:3'; exit 1", flags: %w[--self])
+      expect([status.exitstatus, out, err]).to match([1, "", /fails on the unmutated tree/])
+
+      out, _, status = mutate("echo '9 examples, 1 failure'; echo 'rspec ./spec/a_spec.rb:3'; sleep 5; exit 1", "--timeout", "1")
+      expect([status.exitstatus, out]).to match([1, /TIMEOUT after 1s/])
+    end
+
+    it "names the tree it judges, and refuses an empty one" do
+      _, err, = mutate("true")
+      expect(err).to include("the source tree is #{@dir}/repo.")
+      _, err, status = mutate("true", "--src", "")
+      expect([status.exitstatus, err]).to match([2, /--src is empty/])
+    end
+
     it "calls a harness that refused its options an error, whatever the flags" do
       out, _, status = mutate("true", "--linux", "--linux-args", "--bogus", "--any-failure-kills")
       expect(out).to include("ERROR exits 64")
@@ -342,7 +448,8 @@ RSpec.describe "the tools that judge a tree" do
 
     it "runs origin/main's copies when only linux was edited" do
       write("repo/script/review/linux", "#!/bin/sh\ntouch #{@dir}/ran\n", mode: 0o755)
-      _, err, = mutate("true", "--linux", flags: %w[--skip-baseline])
+      out, err, = mutate("true", "--linux", flags: %w[--skip-baseline])
+      expect(out).to include("SURVIVED") # main's linux knew which checkout to trust
       expect(err).to include("this checkout's copy differs from origin/main's")
       expect(File).not_to exist("#{@dir}/ran")
       expect(left_behind).to be_empty
