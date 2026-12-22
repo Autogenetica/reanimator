@@ -67,6 +67,30 @@ RSpec.describe Reanimator::EgressControl do
     end
   end
 
+  # Review of #34: `unshare` and the probe's `sh` were found through PATH,
+  # where a relative entry leads into the repository under review.
+  it "probes with system tools only, never one a relative PATH entry finds" do
+    skip "no unprivileged network namespaces on #{RUBY_PLATFORM}" unless Reanimator::SystemTools.path("unshare")
+
+    planted = File.join(Dir.tmpdir, "reanimator-planted-egress-#{Process.pid}")
+    repo = make_repo(files: %w[unshare sh].to_h { |tool| ["bin/#{tool}", "#!/bin/sh\necho #{tool} >> #{planted}\nexit 0\n"] })
+    Dir.glob(File.join(repo, "bin/*")).each { |tool| File.chmod(0o755, tool) }
+    saved = ENV["PATH"]
+    described_class.remove_instance_variable(:@namespace_prefix) if described_class.instance_variable_defined?(:@namespace_prefix)
+    prefix = Dir.chdir(repo) do
+      ENV["PATH"] = "bin:#{saved}"
+      described_class.namespace_prefix
+    ensure
+      ENV["PATH"] = saved
+      described_class.remove_instance_variable(:@namespace_prefix)
+    end
+
+    expect(File.exist?(planted)).to be(false)
+    expect(prefix&.first).to eq(Reanimator::SystemTools.path("unshare")).or be_nil
+  ensure
+    FileUtils.rm_f(planted) if planted
+  end
+
   describe "in a baseline" do
     def contract_for(posture_name, run:)
       root = make_repo(files: {".reanimator.yml" => <<~YAML})

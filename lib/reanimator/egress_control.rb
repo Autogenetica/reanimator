@@ -31,8 +31,8 @@ module Reanimator
     # `--map-current-user` keeps the caller's uid inside the namespace; older
     # util-linux only offers `--map-root-user`, which still isolates the network.
     NAMESPACE_PREFIXES = [
-      %w[unshare --user --map-current-user --net],
-      %w[unshare --user --map-root-user --net]
+      %w[--user --map-current-user --net],
+      %w[--user --map-root-user --net]
     ].freeze
 
     # Passes only when the namespace really is empty: the sole interface listed
@@ -73,11 +73,20 @@ module Reanimator
     def namespace_prefix
       return @namespace_prefix if defined?(@namespace_prefix)
 
-      @namespace_prefix = linux? ? NAMESPACE_PREFIXES.find { |prefix| isolates?(prefix) } : nil
+      @namespace_prefix = linux? ? candidates.find { |prefix| isolates?(prefix) } : nil
+    end
+
+    # `unshare` and the probe's `sh` come from root-owned system directories
+    # ({SystemTools}), never PATH, where a relative entry leads into the
+    # repository and its own `bin/unshare` could fake the proof.
+    def candidates
+      unshare = SystemTools.path("unshare")
+      unshare ? NAMESPACE_PREFIXES.map { |args| [unshare, *args] } : []
     end
 
     def isolates?(prefix)
-      system(*prefix, "sh", "-c", LOOPBACK_ONLY, out: File::NULL, err: File::NULL) == true
+      sh = SystemTools.path("sh")
+      sh && system(*prefix, sh, "-c", LOOPBACK_ONLY, out: File::NULL, err: File::NULL) == true
     rescue SystemCallError
       false
     end

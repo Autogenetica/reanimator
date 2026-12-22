@@ -386,8 +386,7 @@ RSpec.describe Reanimator::Confinement do
         layout = {workspace: "/w", scratch: ["/tmp"], homes: ["/home/u"], keep: [], sealed: [], hidden: [], covering: [], needed: []}
         script = described_class.script(layout, Reanimator::ResourceLimits.default, nonce: "n0nce")
 
-        expect(script).to include("exec prlimit --nproc=512:512 unshare --user --mount " \
-          "--map-user=#{Process.uid} --map-group=#{Process.gid} -- sh -c")
+        expect(script).to match(%r{PATH=\$check_path exec /\S+/prlimit --nproc=512:512 /\S+/unshare --user --mount --map-user=#{Process.uid} --map-group=#{Process.gid} -- /\S+/sh -c})
         expect(script).to end_with("3<<'REANIMATOR_STARTED'\nreanimator-confinement[n0nce]: started\nREANIMATOR_STARTED")
         expect(script).to include("mount -t proc proc /proc")
       end
@@ -563,6 +562,30 @@ RSpec.describe Reanimator::Confinement do
         limits: Reanimator::ResourceLimits.default, net: net)
       Reanimator::BoundedCommand.run(command, chdir: workspace, timeout: 20, env: env, prefix: prefix,
         rlimits: Reanimator::ResourceLimits.default.spawn_options)
+    end
+
+    # Review of #34: a committed bin/unshare on a relative PATH entry ran on
+    # the host, before anything was proven, and could fake the probe.
+    it "never runs a confinement tool the repository holds, whatever PATH says" do
+      planted = File.join(Dir.tmpdir, "reanimator-planted-#{Process.pid}")
+      repo = make_repo(files: %w[unshare prlimit mount sh].to_h { |tool| ["bin/#{tool}", "#!/bin/sh\necho #{tool} >> #{planted}\n"] })
+      Dir.glob(File.join(repo, "bin/*")).each { |tool| File.chmod(0o755, tool) }
+      saved = ENV["PATH"]
+      proven = Dir.chdir(repo) do
+        ENV["PATH"] = "bin:.:#{saved}"
+        described_class::Linux.unproven(net: true)
+      ensure
+        ENV["PATH"] = saved
+      end
+      argv = described_class::Linux.prefix(workspace: workspace, secrets: Reanimator::Secrets.none,
+        limits: Reanimator::ResourceLimits.default, net: false)
+
+      expect(proven).to be_nil
+      expect(File.exist?(planted)).to be(false)
+      expect(argv.first).to eq(Reanimator::SystemTools.path("unshare"))
+      expect(argv[-2]).to start_with("check_path=$PATH\nPATH=")
+    ensure
+      FileUtils.rm_f(planted) if planted
     end
 
     it "proves every property before it is trusted" do

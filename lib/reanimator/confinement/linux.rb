@@ -52,7 +52,7 @@ module Reanimator
     # capabilities at all. Without that second step a check would be root in
     # the namespace that made the masks, and could simply unmount them.
     module Linux
-      UNSHARE = %w[unshare --user --map-root-user --mount --pid --ipc --fork --kill-child].freeze
+      UNSHARE = %w[--user --map-root-user --mount --pid --ipc --fork --kill-child].freeze
 
       # Where staged mounts wait while the masks go up. It is covered by a
       # private tmpfs of its own before the check runs.
@@ -88,7 +88,9 @@ module Reanimator
       # /dev and /proc, which the setup mounts over and the check needs.
       SYSTEM = %w[/dev /proc].freeze
 
-      # The programs the setup runs.
+      # The programs the setup runs, found only in root-owned system
+      # directories ({SystemTools}), never through the PATH a check is given:
+      # a relative entry there leads into the repository.
       TOOLS = %w[sh mount mkdir touch ln prlimit unshare].freeze
 
       # The devices a check is given, bound from the host's: nothing that
@@ -161,8 +163,8 @@ module Reanimator
         origin: nil, filtered_dir: nil)
         layout = layout(workspace: workspace, host: host, secrets: secrets, keep: keep || toolchain(host), origin: origin)
         layout[:staged] = stage_filtered(layout.delete(:filtered), filtered_dir)
-        [*UNSHARE, *(net ? ["--net"] : []), "sh", "-c", bounded(script(layout, limits, nonce: nonce), nonce),
-          "reanimator-confine"]
+        [tool("unshare"), *UNSHARE, *(net ? ["--net"] : []), tool("sh"), "-c",
+          bounded(script(layout, limits, nonce: nonce), nonce), "reanimator-confine"]
       end
 
       # The kernel takes no single argument over MAX_ARG_STRLEN (128 KiB). A
@@ -171,9 +173,7 @@ module Reanimator
       def bounded(script, nonce)
         return script if script.bytesize <= MAX_SCRIPT
 
-        "nonce=#{q nonce}
-#{FUNCTIONS}
-fail #{q("the confinement setup is #{script.bytesize} bytes, more than the " \
+        "#{search_path}\nnonce=#{q nonce}\n#{FUNCTIONS}\nfail #{q("the confinement setup is #{script.bytesize} bytes, more than the " \
           "#{MAX_SCRIPT} one argument can hold; declare fewer secret paths")}"
       end
 
@@ -224,6 +224,7 @@ fail #{q("the confinement setup is #{script.bytesize} bytes, more than the " \
       def script(layout, limits, nonce: SecureRandom.hex(16))
         held = [layout[:workspace], *layout[:keep]]
         [
+          search_path,
           "nonce=#{q nonce}",
           FUNCTIONS,
           *layout[:covering].map { |path| refuse_covering(path) },
@@ -256,7 +257,6 @@ fail #{q("the confinement setup is #{script.bytesize} bytes, more than the " \
           move(0, layout[:workspace]),
           *(layout[:staged] ? ["filter_all"] : []),
           *(layout[:hidden] + (layout[:staged] ? layout[:staged][:hidden] : [])).map { |path| hide(path) },
-          "command -v prlimit >/dev/null || fail 'prlimit is not installed'",
           *own_devices,
           "cd #{q layout[:workspace]} || fail 'could not enter the workspace'",
           *start_check(limits, nonce)
@@ -281,9 +281,9 @@ fail #{q("the confinement setup is #{script.bytesize} bytes, more than the " \
       # namespace, out of the check's /proc.
       def start_check(limits, nonce)
         [
-          "exec prlimit --nproc=#{limits[:processes]}:#{limits[:processes]} " \
-            "unshare --user --mount --map-user=#{Process.uid} --map-group=#{Process.gid} -- " \
-            "sh -c 'IFS= read -r started <&3; exec 3<&-; printf \"%s\\n\" \"$started\"; unset started; \"$@\"; exit $?' " \
+          "PATH=$check_path exec #{q tool("prlimit")} --nproc=#{limits[:processes]}:#{limits[:processes]} " \
+            "#{q tool("unshare")} --user --mount --map-user=#{Process.uid} --map-group=#{Process.gid} -- " \
+            "#{q tool("sh")} -c 'IFS= read -r started <&3; exec 3<&-; printf \"%s\\n\" \"$started\"; unset started; \"$@\"; exit $?' " \
             "reanimator-check \"$@\" 3<<'REANIMATOR_STARTED'",
           Confinement.started_line(nonce),
           "REANIMATOR_STARTED"
@@ -321,12 +321,19 @@ fail #{q("the confinement setup is #{script.bytesize} bytes, more than the " \
           tool_dirs.find { |dir| inside?(dir, path) }
       end
 
-      def tool_dirs
-        TOOLS.filter_map do |tool|
-          dir = ENV.fetch("PATH", "/usr/bin:/bin").split(File::PATH_SEPARATOR).find { |d| File.executable?(File.join(d, tool)) }
-          dir && real(dir)
-        end.uniq
-      end
+      def tool_dirs = TOOLS.filter_map { |name| SystemTools.path(name) }.filter_map { |path| real(File.dirname(path)) }.uniq
+
+      # A tool's path in a trusted system directory. The probe refuses
+      # confinement without each ({missing_tools}); a plan made anyway names
+      # a path that does not exist, so the setup fails rather than search
+      # PATH.
+      def tool(name) = SystemTools.path(name) || "/reanimator-not-installed/#{name}"
+
+      # The setup's own PATH: the trusted system directories, never the
+      # check's, which is kept to give back to the check.
+      def search_path = "check_path=$PATH\nPATH=#{q SystemTools.search_path}"
+
+      def missing_tools = TOOLS.reject { |name| SystemTools.path(name) }
 
       # A /dev of the check's own: a small read-only tmpfs with those
       # devices, its own terminals (devpts), /dev/shm from the scratch space,
@@ -515,6 +522,11 @@ fail #{q("the confinement setup is #{script.bytesize} bytes, more than the " \
       # property held. See {Probe}.
       def unproven(net:)
         return "no Linux namespaces on #{RUBY_PLATFORM}" unless RUBY_PLATFORM.include?("linux")
+        missing = missing_tools
+        unless missing.empty?
+          return "#{missing.join(", ")} not found in a root-owned system directory (#{SystemTools::DIRS.join(", ")}); " \
+            "PATH is not searched"
+        end
 
         Probe.new(self, net: net).failure
       end
