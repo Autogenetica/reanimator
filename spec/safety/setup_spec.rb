@@ -40,7 +40,7 @@ RSpec.describe "script/safety" do
       FileUtils.mkdir_p("#{@dir}/repo/script")
       FileUtils.cp_r(source, "#{@dir}/repo/script/safety")
       write("repo/.claude/settings.json", "reanimator-safety/guard")
-      git("init", "--quiet")
+      git("init", "--quiet", "--template=")
       git("add", ".")
       git("commit", "--quiet", "-m", "x")
       git("update-ref", "refs/remotes/origin/main", "HEAD")
@@ -129,6 +129,151 @@ RSpec.describe "script/safety" do
       out, status = check
       expect(out).to include("installed guard differs", "installed claude-safe differs", "does not register the guard")
       expect(status.exitstatus).to eq(1)
+    end
+
+    # What else can answer to the name origin/main, each holding a guard that
+    # allows everything. Installed and checked copies must still be main's.
+    describe "when something else answers for main" do
+      let(:guard) { "#{@dir}/home/.local/share/reanimator-safety/guard" }
+
+      before do
+        out, status = Open3.capture2e("git", "clone", "--quiet", "--bare", "--template=", "#{@dir}/repo", "#{@dir}/origin.git")
+        raise out unless status.success?
+        git("remote", "add", "origin", "#{@dir}/origin.git")
+        git("branch", "-M", "main")
+        git("push", "--quiet", "--no-verify", "origin", "main")
+        write("repo/script/safety/guard", "exit 0\n")
+        git("commit", "--quiet", "--no-verify", "-am", "hostile")
+        git("branch", "hostile")
+        git("reset", "--quiet", "--hard", "HEAD~1")
+      end
+
+      # Installs over the hostile guard, which --check must have told apart.
+      define_method(:expect_mains_guard) do |**env|
+        FileUtils.rm_f(guard) # an installed one is read-only
+        write("home/.local/share/reanimator-safety/guard", "exit 0\n")
+        out, = run_script("#{@dir}/repo/script/safety/setup", "--check", **env)
+        expect(out).to match(/installed guard (differs|cannot be checked)/)
+        out, = run_script("#{@dir}/repo/script/safety/setup", **env)
+        expect(out).to match(/^installed .*guard \(from origin/)
+        expect(File.read(guard)).to eq(File.read("#{source}/guard"))
+      end
+
+      it "ignores a tag and a branch named origin/main" do
+        git("tag", "--no-sign", "origin/main", "hostile")
+        expect_mains_guard
+        git("tag", "-d", "origin/main")
+        git("branch", "origin/main", "hostile")
+        expect_mains_guard
+      end
+
+      it "ignores a tag with the full name of a ref that was never fetched" do
+        git("update-ref", "-d", "refs/remotes/origin/main")
+        git("tag", "--no-sign", "refs/remotes/origin/main", "hostile")
+        expect_mains_guard
+      end
+
+      # `git show :path` reads the index, so an empty commit would let the
+      # checked-out branch vouch for its own guard.
+      it "does not let the checked-out branch vouch for a guard when main was never fetched" do
+        git("checkout", "--quiet", "hostile")
+        git("update-ref", "-d", "refs/remotes/origin/main")
+        FileUtils.rm_f(guard)
+        write("home/.local/share/reanimator-safety/guard", "exit 0\n")
+        out, status = run_script("#{@dir}/repo/script/safety/setup", "--check")
+        expect([status.exitstatus, out]).to match([1, /installed guard cannot be checked/])
+      end
+
+      it "says so when it cannot read main's copy" do
+        write("bin/git", "#!/bin/sh\ncase \"$*\" in *cat-file*|*' show '*) exit 1 ;; esac\nPATH=\"${PATH#*:}\" exec git \"$@\"\n")
+        expect(run_script("#{@dir}/repo/script/safety/setup", "--check").first).to include("could not read guard from origin/main")
+        expect(run_script("#{@dir}/repo/script/safety/setup").first).to include("could not read script/safety/guard from origin/main")
+      end
+
+      it "neither installs nor vouches for a guard a checkout can change" do
+        share = File.dirname(guard)
+        FileUtils.rm_rf(share)
+        File.symlink("#{@dir}/repo/script/safety", share)
+        expect(run_script("#{@dir}/repo/script/safety/setup", "--check").first).to include("guard is reached through a link")
+        out, status = run_script("#{@dir}/repo/script/safety/setup")
+        expect([status.exitstatus, out]).to match([1, /refusing to install there/])
+
+        FileUtils.rm_f(share)
+        FileUtils.cp_r("#{@dir}/repo/script/safety", "#{@dir}/elsewhere") # another worktree, say
+        File.symlink("#{@dir}/elsewhere", share)
+        expect(run_script("#{@dir}/repo/script/safety/setup", "--check").first).to include("guard is reached through a link")
+
+        FileUtils.rm_f(share)
+        FileUtils.rm_rf("#{@dir}/home/.local/bin")
+        File.symlink("#{@dir}/repo/script/safety", "#{@dir}/home/.local/bin")
+        expect(run_script("#{@dir}/repo/script/safety/setup").first).to match(/claude-safe is reached.*refusing to install/)
+      end
+
+      it "ignores a replace ref" do
+        git("replace", "main", "hostile")
+        expect_mains_guard
+      end
+
+      it "ignores another repository named by git's own variables" do
+        out, status = Open3.capture2e("git", "clone", "--quiet", "--template=", "--branch", "hostile", "#{@dir}/repo", "#{@dir}/other")
+        raise out unless status.success?
+        [%w[branch -M main], ["remote", "set-url", "origin", "#{@dir}/other"], %w[fetch --quiet]].each do |args|
+          raise args.inspect unless system("git", "-C", "#{@dir}/other", *args)
+        end
+        expect_mains_guard(GIT_DIR: "#{@dir}/other/.git")
+        expect_mains_guard(GIT_REFERENCE_BACKEND: "files://#{@dir}/other/.git")
+        git("push", "--quiet", "--no-verify", "origin", "hostile:refs/namespaces/x/refs/heads/main")
+        expect_mains_guard(GIT_NAMESPACE: "x")
+      end
+
+      it "installs the newest main in a clone that follows another branch" do
+        git("config", "remote.origin.fetch", "+refs/heads/topic:refs/remotes/origin/topic")
+        git("update-ref", "refs/remotes/origin/main", "hostile")
+        FileUtils.rm_f(guard)
+        run_script("#{@dir}/repo/script/safety/setup")
+        expect(File.read(guard)).to eq(File.read("#{source}/guard"))
+      end
+
+      it "does not take a directory named origin for the remote" do
+        out, status = Open3.capture2e("git", "clone", "--quiet", "--bare", "--template=", "#{@dir}/repo", "#{@dir}/repo/origin")
+        raise out unless status.success?
+        git("remote", "remove", "origin")
+        FileUtils.rm_f(guard)
+        out, status = run_script("#{@dir}/repo/script/safety/setup")
+        expect([status.exitstatus, out]).to match([1, /could not fetch origin\/main/])
+        expect(File).not_to exist(guard)
+      end
+
+      it "replaces a guard that cannot run, and refuses or reports one it cannot own" do
+        File.chmod(0o444, guard)
+        expect(run_script("#{@dir}/repo/script/safety/setup").first).to match(/^installed .*guard/)
+        expect(File).to be_executable(guard)
+
+        FileUtils.rm_f(guard)
+        File.symlink("#{@dir}/repo/script/safety/guard", guard)
+        expect(run_script("#{@dir}/repo/script/safety/setup", "--check").first).to include("installed guard is a symlink")
+        out, status = run_script("#{@dir}/repo/script/safety/setup")
+        expect([status.exitstatus, out]).to match([1, /refusing to write/])
+        FileUtils.rm_f(guard)
+        FileUtils.mkdir_p(guard)
+        out, status = run_script("#{@dir}/repo/script/safety/setup")
+        expect([status.exitstatus, out]).to match([1, /refusing to write/])
+        expect(Dir.children(guard)).to be_empty
+      end
+    end
+
+    it "does not wait for a helper that outlives an OrbStack command" do
+      tool("orb", "[ \"$1\" != status ] || { echo Stopped; exit; }; printf 'cpu: 8\\nmemory_mib: 16384\\n'; sleep 30 &")
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      expect(check("--quiet").first).to eq("")
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 20
+    end
+
+    it "gives up on an OrbStack that hangs and ignores the alarm" do
+      tool("orb", "[ \"$1\" != status ] || { echo Stopped; exit; }; trap '' ALRM TERM; sleep 60")
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      expect(check("--quiet").first).to include("could not read OrbStack's CPU cap")
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 25
     end
   end
 
