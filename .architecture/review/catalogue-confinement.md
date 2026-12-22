@@ -76,12 +76,14 @@ means it did not run, not that the limit held. See `SAFETY.md`.
 - **A committed link chooses what is bound back.** Test: for each variable
   that names a toolchain directory, let it name a place in the checkout that
   is a link to `~/.ssh`, directly, through a second link, and through the
-  repository around it; list the home from the check. (#36 r7)
+  repository around it; list the home from the check. Go through the CLI, so
+  that whatever resolves the variable on the way does. Then the same with
+  `repair`. (#36 r7, r9)
 - **The repository makes the proof fail, and `balanced` runs unconfined.**
   Test: under every variable that is searched while planning, commit
   hundreds of unreadable files, a loop of links, odd names, and links to
-  system programs such as `mount`; the Mode line must still say confined.
-  (#36 r7, r8)
+  system programs such as `mount`; the same for `TMPDIR`; the Mode line must
+  still say confined. (#36 r7 to r9)
 - **Something records a path that confinement moved.** Test: run what
   ordinary tools write into a checkout and outside it that names the
   checkout (configs, `activate`, shims, `.pth`, shebangs), and compare with

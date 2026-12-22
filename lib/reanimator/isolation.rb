@@ -57,8 +57,11 @@ module Reanimator
     # repository, and runs before any confinement.
     # @param env [Hash] Reanimator's own environment
     # @param secrets [Secrets]
-    # @param links_out [Boolean] whether to put back the links that lead out
-    def copy(root, env: CheckEnvironment.base, app_config: env["BUNDLE_APP_CONFIG"], secrets: Secrets.none, links_out: false)
+    # @param links_out [Proc, nil] whether a link that leads to a real path is
+    #   put back; without it, none is
+    # @param links_of [String, nil] the checkout `root` was itself copied
+    #   from, without its links out, whose links are put back instead
+    def copy(root, env: CheckEnvironment.base, app_config: env["BUNDLE_APP_CONFIG"], secrets: Secrets.none, links_out: nil, links_of: nil)
       root = File.expand_path(root)
       destination = Dir.mktmpdir("reanimator-iso", temporary_directory(root))
       begin
@@ -72,7 +75,10 @@ module Reanimator
         report_left_out(leave_out_secrets(destination, root, secrets, env), "the declared secret(s)")
         report_left_out(leave_out_credentials(destination, root, env), "the credential file(s)")
         report_filtered(filter_bundler_files(destination, app_config) + filter_named_files(destination, root, env))
-        links_out ? put_back(links, destination) : report_dropped(links.keys + git_files)
+        source = links_of || root
+        links = links_missing(root, source) if links_of
+        back = links_out ? put_back(links, destination, source, links_out) : []
+        report_dropped(links.keys - back + git_files)
       rescue Exception # standard:disable Lint/RescueException - nothing may leave the copy behind
         FileUtils.remove_entry(destination, true)
         raise
@@ -87,25 +93,35 @@ module Reanimator
       end
     end
 
+    # Puts back each link whose end a check can reach. One that leads to
+    # nothing, or to where a check has a private directory instead (/tmp),
+    # stays out: a suite makes a `tmp` of its own where there is none, and
+    # cannot where a link dangles.
     # @param links [Hash{String=>String}] each link's place in the copy, and
     #   where it leads, as written
-    def put_back(links, destination)
-      links.each do |place, target|
+    # @return [Array<String>] the places of those put back
+    def put_back(links, destination, source, reachable)
+      back = links.select do |place, target|
         path = File.join(destination, place)
+        ending = Git.real(File.join(source, place))
         # Its directory may have been left out, with a declared secret.
-        next if File.exist?(path) || File.symlink?(path) || !in_copy?(path, destination)
+        next if ending.nil? || !reachable.call(ending) || File.exist?(path) || File.symlink?(path) || !in_copy?(path, destination)
 
         File.symlink(target, path)
+        true
+      end.keys
+      unless back.empty?
+        Reanimator.logger.warn("#{back.size} link(s) lead outside the repository, and the check can read what they lead to, " \
+          "not write it: #{names(back)}")
       end
-      back = links.keys.select { |place| File.symlink?(File.join(destination, place)) }
-      return if back.empty?
-
-      Reanimator.logger.warn("#{back.size} link(s) lead outside the repository, and the check can follow them: #{names(back)}")
+      back
     end
 
-    # Never inside the checkout, where the copy would be copied into itself.
+    # Never inside the checkout, where the copy would be copied into itself,
+    # nor under /dev, which confinement replaces.
     def temporary_directory(root)
-      Dir.tmpdir.then { |dir| Git.within?(File.realpath(dir), File.realpath(root)) ? "/tmp" : dir }
+      dir = File.realpath(Dir.tmpdir)
+      ([File.realpath(root), "/dev"].any? { |place| Git.within?(dir, place) }) ? "/tmp" : Dir.tmpdir
     end
 
     # Whether an entry's directory, through every link, is in the copy.
@@ -181,12 +197,24 @@ module Reanimator
     # @return [Hash{String=>String}] the copy-relative path of each link
     #   removed, and where it led, as written
     def drop_links_out(destination)
-      top = File.realpath(destination)
-      links = Dir.glob("**/*", File::FNM_DOTMATCH, base: top).select { |relative| File.symlink?(File.join(top, relative)) }
-      links.select { |relative| leads_out?(File.join(top, relative), top) }
-        .to_h { |relative| [relative, File.readlink(File.join(top, relative))] }
-        .each_key { |relative| File.delete(File.join(top, relative)) }
+      links_leading_out(destination).each_key { |relative| File.delete(File.join(destination, relative)) }
     end
+
+    # @return [Hash{String=>String}] as {drop_links_out}
+    def links_leading_out(tree)
+      top = File.realpath(tree)
+      links_in(top).select { |relative| leads_out?(File.join(top, relative), top) }
+        .to_h { |relative| [relative, File.readlink(File.join(top, relative))] }
+    end
+
+    # The links of a checkout that a copy of it was made without.
+    # @return [Hash{String=>String}] as {drop_links_out}
+    def links_missing(copy, checkout)
+      links_in(checkout).reject { |relative| File.join(copy, relative).then { |path| File.symlink?(path) || File.exist?(path) } }
+        .to_h { |relative| [relative, File.readlink(File.join(checkout, relative))] }
+    end
+
+    def links_in(tree) = Dir.glob("**/*", File::FNM_DOTMATCH, base: tree).select { |relative| File.symlink?(File.join(tree, relative)) }
 
     # Judged as written first - with File.absolute_path, which keeps a ~ as
     # the name it is - then by its real path through every other link, which

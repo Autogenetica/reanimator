@@ -14,27 +14,30 @@ module Reanimator
   # Decided only when execution is requested: deciding probes the host, and
   # a read-only baseline promises never to spawn a process.
   class ExecutionBoundary
-    attr_reader :egress, :confinement, :secrets, :limits
+    attr_reader :egress, :confinement, :secrets, :limits, :checkout
 
     # @param contract [EffectiveContract]
-    def self.for_contract(contract)
-      self.for(contract.security_posture, secrets: contract.secrets, limits: contract.limits)
+    # @param checkout [String, nil] the user's checkout, where the contract's
+    #   own repository is a copy of it
+    def self.for_contract(contract, checkout: nil)
+      self.for(contract.security_posture, secrets: contract.secrets, limits: contract.limits, checkout: checkout)
     end
 
     # @param posture [SecurityPosture]
     # @param secrets [Secrets]
     # @param limits [ResourceLimits]
-    def self.for(posture, secrets: Secrets.none, limits: ResourceLimits.default)
+    def self.for(posture, secrets: Secrets.none, limits: ResourceLimits.default, checkout: nil)
       egress = EgressControl.for(posture)
       confinement = Confinement.for(posture, secrets: secrets, net: egress.denied?)
-      new(egress: egress, confinement: confinement, secrets: secrets, limits: limits)
+      new(egress: egress, confinement: confinement, secrets: secrets, limits: limits, checkout: checkout)
     end
 
-    def initialize(egress:, confinement:, secrets: Secrets.none, limits: ResourceLimits.default)
+    def initialize(egress:, confinement:, secrets: Secrets.none, limits: ResourceLimits.default, checkout: nil)
       @egress = egress
       @confinement = confinement
       @secrets = secrets
       @limits = limits
+      @checkout = checkout
     end
 
     # Whether the host cannot hold a check to what the posture requires, so
@@ -52,6 +55,14 @@ module Reanimator
     # Whether checks run confined, in the copy but at the checkout's path.
     def confined? = confinement.confined?
 
+    # Which links that lead out of the checkout a check gets, or nil for
+    # none; see {Isolation.copy}.
+    # @return [Proc, nil]
+    def links_out(origin)
+      origin = File.expand_path(checkout || origin)
+      ->(target) { confinement.backend.reaches?(target, origin) } if confined?
+    end
+
     # Runs one command inside the boundary.
     # @param workspace [String] the disposable copy the command runs in
     # @param origin [String] the checkout it was copied from, whose Bundler
@@ -59,9 +70,9 @@ module Reanimator
     #   filters too ({Confinement::Linux.bundler_configs})
     # @return [BoundedCommand::Result]
     def run(command, workspace:, origin:, timeout:)
-      origin = File.expand_path(origin)
+      origin = File.expand_path(checkout || origin)
       nonce = SecureRandom.hex(16)
-      outcome = Dir.mktmpdir("reanimator-filtered") do |filtered|
+      outcome = Dir.mktmpdir("reanimator-filtered", Confinement::Linux.temporary_directory) do |filtered|
         BoundedCommand.run(command, chdir: workspace, timeout: timeout, env: CheckEnvironment.for(drop: secrets.env),
           prefix: prefix(workspace, origin, nonce, filtered), rlimits: limits.spawn_options)
       end

@@ -319,6 +319,44 @@ RSpec.describe Reanimator::Confinement do
         expect(kept.call("#{mono}/vendor/bundle")).to eq(["#{mono}/vendor/bundle"])
       end
 
+      # Review of #36, round 9: RubyGems had resolved GEM_HOME, and the
+      # resolved path, ~/.ssh, no longer said that it came through the
+      # checkout. This goes through the toolchain as a run does.
+      it "binds back nothing a committed link leads to under any variable that names a toolchain" do
+        real_home = File.realpath(home)
+        FileUtils.mkdir_p(%w[.ssh/shims .gem/ruby work/app/.direnv].map { |dir| "#{real_home}/#{dir}" })
+        origin = "#{real_home}/work/app"
+        File.symlink("../../../.ssh", "#{origin}/.direnv/ruby")
+        inside = "#{origin}/.direnv/ruby"
+        allow(Gem).to receive(:path).and_return([File.realpath(inside)]) # as RubyGems has it, from the same variable
+
+        {"GEM_HOME" => inside, "GEM_PATH" => "/gems:#{inside}", "BUNDLE_PATH" => inside, "RBENV_ROOT" => inside, "RUBY_ROOT" => inside, "PATH" => "#{inside}/shims:/bin"}.each do |name, value|
+          host = env.merge("GEM_HOME" => inside, name => value)
+          plan = described_class.layout(workspace: workspace, host: host, secrets: Reanimator::Secrets.none, origin: origin, keep: described_class.toolchain(host))
+          expect(plan[:keep].grep(/\.ssh/)).to be_empty, name
+        end
+      end
+
+      it "takes a distribution's gems in /usr/lib for no system file, and its programs and libraries for one" do
+        allow(File).to receive(:executable?) { |path| path == "/usr/lib/x/tool" }
+        expect(described_class.system?("/usr/lib/ruby/gems/3.4.0/cache/bundler/git/x-1/config")).to be(false)
+        %w[/usr/lib/x/tool /usr/lib/libc.so /usr/lib/libc.so.6 /dev/null /proc/self/maps].each { |path| expect(described_class.system?(path)).to be(true), path }
+      end
+
+      it "says a link is worth putting back only where the check finds what it leads to" do
+        real_home = File.realpath(home)
+        FileUtils.mkdir_p(["#{real_home}/gems/shared", "#{real_home}/co"])
+        reaches = ->(path) { described_class.reaches?(path, "#{real_home}/co", env.merge("GEM_HOME" => "#{real_home}/gems")) }
+        ["/usr/bin/env", "/srv/shared", "#{real_home}/co/a", "#{real_home}/gems/shared"].each { |path| expect(reaches.call(path)).to be(true), path }
+        [File.realpath("/tmp"), "#{File.realpath("/tmp")}/cov", "#{real_home}/scratch", real_home].each { |path| expect(reaches.call(path)).to be(false), path }
+      end
+
+      it "makes nothing of the setup's where TMPDIR says" do
+        allow(Dir).to receive(:tmpdir).and_return("/repository/tmp")
+        expect(described_class.temporary_directory).to eq("/tmp")
+        expect(File.realpath(described_class.stage({filtered: [], hidden: [], place: "/co"}, nil))).to start_with(File.realpath("/tmp"))
+      end
+
       it "stops the check when the checkout holds the workspace, or what the setup needs" do
         stop = ->(origin) do
           described_class.prefix(workspace: workspace, host: env, secrets: Reanimator::Secrets.none, limits: Reanimator::ResourceLimits.default,
@@ -378,8 +416,8 @@ RSpec.describe Reanimator::Confinement do
 
       it "looks for gems where this process does too, but not to plan the proof" do
         allow(Gem).to receive(:path).and_return(["/repository/vendor/bundle"])
-        expect(described_class.gem_path({"GEM_PATH" => "/gems"})).to include("/gems", "/repository/vendor/bundle")
-        expect(described_class.gem_path({"GEM_PATH" => "/gems", described_class::PROOF => "1"})).not_to include("/repository/vendor/bundle")
+        expect(described_class.gem_path({})).to include("/repository/vendor/bundle")
+        expect(described_class.gem_path({described_class::PROOF => "1"})).not_to include("/repository/vendor/bundle")
       end
 
       it "looks for the gemrc a distribution's Ruby reads" do
@@ -638,6 +676,8 @@ RSpec.describe Reanimator::Confinement do
       ["#{repo}/.bundle/config", "#{repo}/rc", "#{repo}/gems/cache/bundler/git/x/config", "#{repo}/home/.gemrc", "#{repo}/home/.netrc"].each { |link| File.symlink("/usr/bin/mount", link) }
       allow(Reanimator::CheckEnvironment).to receive(:base).and_return(Reanimator::CheckEnvironment.base.merge("BUNDLE_APP_CONFIG" => "#{repo}/.bundle",
         "GEM_HOME" => "#{repo}/gems", "GEM_PATH" => "#{repo}/gems", "BUNDLE_PATH" => "#{repo}/gems", "GEMRC" => "#{repo}/rc", "RBENV_ROOT" => "#{repo}/rbenv", "HOME" => "#{repo}/home"))
+      File.symlink("/dev/shm", "#{repo}/tmp")
+      allow(Dir).to receive(:tmpdir).and_return("#{repo}/tmp")
       planned = []
       watched = broken { |script| script }
       watched.define_singleton_method(:prefix) { |**plan| Reanimator::Confinement::Linux.prefix(**plan).tap { planned << plan[:host] } }
@@ -840,10 +880,12 @@ RSpec.describe Reanimator::Confinement do
       FileUtils.rm_rf(root) if root
     end
 
+    def not_include(text) = satisfy { |actual| !actual.include?(text) }
+
     # Runs a command in a copy of the checkout, as a baseline does.
     def checked(origin, command, host: {}, secrets: Reanimator::Secrets.none)
       env = Reanimator::CheckEnvironment.base.merge(host)
-      Reanimator::Isolation.copy(origin, env: env, secrets: secrets, links_out: true) do |copy|
+      Reanimator::Isolation.copy(origin, env: env, secrets: secrets, links_out: ->(target) { Reanimator::Confinement::Linux.reaches?(target, origin, env) }) do |copy|
         prefix = Reanimator::Confinement::Linux.prefix(workspace: copy, host: env, secrets: secrets, origin: origin,
           limits: Reanimator::ResourceLimits.default, net: false, filtered_dir: make_repo)
         result = Reanimator::BoundedCommand.run(command, chdir: copy, timeout: 20, env: Reanimator::CheckEnvironment.for(env), prefix: prefix)
@@ -881,6 +923,14 @@ RSpec.describe Reanimator::Confinement do
         end
       ensure
         FileUtils.rm_rf("/dev/shm/reanimator-spec-#{Process.pid}")
+      end
+    end
+
+    it "stops a check whose checkout is itself declared a secret" do
+      visible_directory do |outside|
+        FileUtils.mkdir_p("#{outside}/co")
+        output, = checked("#{outside}/co", "echo ran", secrets: Reanimator::Secrets.new(paths: ["#{outside}/co"]))
+        expect(output).to include("holds the check's workspace").and not_include("ran\n")
       end
     end
 

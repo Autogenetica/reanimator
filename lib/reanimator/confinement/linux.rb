@@ -201,7 +201,7 @@ module Reanimator
       # files passes through the argument list.
       # @return [String] the directory
       def stage(layout, dir)
-        dir ||= Dir.mktmpdir("reanimator-filtered").tap { |made| at_exit { FileUtils.remove_entry(made, true) } }
+        dir ||= Dir.mktmpdir("reanimator-filtered", temporary_directory).tap { |made| at_exit { FileUtils.remove_entry(made, true) } }
         masks = layout[:filtered].each_with_index.map do |(path, text), index|
           File.write(File.join(dir, index.to_s), text)
           [index.to_s, path]
@@ -226,9 +226,12 @@ module Reanimator
         home = host["HOME"].to_s.empty? ? homes.first : host["HOME"]
         declared = secrets.expanded_paths(home).filter_map { |path| real(path) }
         needed, declared = declared.partition { |path| needs(path) }
-        covering, hidden = declared.partition { |path| inside?(workspace, path) }
+        covering, hidden = declared.partition { |path| inside?(workspace, path) || path == place }
         around, hidden = hidden.partition { |path| inside?(place, path) }
-        keep = keep.reject { |path| origin && chosen_by_repository?(path, origin) }.filter_map { |path| real(path) }
+        chosen, keep = keep.partition { |path| origin && chosen_by_repository?(path, origin) }
+        chosen = chosen.filter_map { |path| real(path) }
+        # What a rejected path leads to stays out by any other name as well.
+        keep = keep.filter_map { |path| real(path) }.reject { |path| chosen.any? { |dir| inside?(path, dir) } }
           .select { |path| homes.any? { |home| inside?(path, home) && path != home } }
           .reject { |path| (hidden + around).any? { |secret| inside?(path, secret) } }
         holding = (origin && inside?(workspace, origin)) ? origin : nil
@@ -400,8 +403,33 @@ module Reanimator
         "fail #{q("the declared secret #{path} holds #{what}, which confinement itself needs, so it cannot be hidden")}"
       end
 
-      # Whether a path is part of what the setup and every program run on.
-      def system?(path) = (SYSTEM + PROGRAMS.filter_map { |dir| real(dir) } + tool_dirs).any? { |dir| inside?(path, dir) }
+      # Whether a path is part of what the setup and every program run on: a
+      # device, a program or a library. A distribution's gems, and what
+      # Bundler caches beside them, are in /usr/lib too, and are not.
+      def system?(path)
+        return true if SYSTEM.any? { |dir| inside?(path, dir) }
+
+        (PROGRAMS.filter_map { |dir| real(dir) } + tool_dirs).any? { |dir| inside?(path, dir) } &&
+          (File.executable?(path) || File.basename(path).b.match?(/\.so(\.|\z)/n))
+      end
+
+      # Where a check finds what a link leads to, if it does: not in a
+      # directory the setup replaces, nor in the hidden home outside the
+      # toolchain. The checkout's own places are in the copy.
+      # @param path [String] a real path
+      def reaches?(path, origin, env = CheckEnvironment.base)
+        return true if inside?(path, real(origin) || origin)
+        if homes(env).any? { |home| inside?(path, home) }
+          return toolchain(env).any? { |dir| !chosen_by_repository?(dir, origin) && inside?(path, real(dir) || dir) }
+        end
+
+        %w[/tmp /var/tmp /dev/shm].filter_map { |dir| real(dir) }.none? { |dir| inside?(path, dir) }
+      end
+
+      # Where the setup's own files and the proof's are made: never where
+      # TMPDIR says, which may name a place in the checkout, or under /dev,
+      # which the setup replaces.
+      def temporary_directory = %w[/tmp /var/tmp].find { |dir| File.directory?(dir) && File.writable?(dir) } || "/tmp"
 
       # What a declared secret would take from the setup, or nil.
       def needs(path)
@@ -476,11 +504,14 @@ module Reanimator
           env["BUNDLE_PATH"], env["RUBY_ROOT"], *manager_roots(env)].compact.reject(&:empty?)
       end
 
-      # Where RubyGems looks for gems under an environment, and where this
-      # process does, which `bundle exec` may have pointed at the bundle a
-      # check needs too. Not for the proof: that can be the repository's.
+      # Where RubyGems looks for gems by default, and where this process
+      # does, which `bundle exec` may have pointed at the bundle a check needs
+      # too. Not for the proof: that can be the repository's. GEM_HOME and
+      # GEM_PATH are left to the caller, as written: RubyGems resolves links,
+      # and a path that has been resolved no longer says that it went through
+      # the repository.
       def gem_path(env)
-        path = Gem::PathSupport.new(env).path
+        path = Gem::PathSupport.new(env.except("GEM_HOME", "GEM_PATH")).path
         env.key?(PROOF) ? path : (path | Gem.path)
       end
 

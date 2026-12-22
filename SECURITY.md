@@ -76,8 +76,11 @@ disclosure timeline.
     something the setup needs such as `/usr`, stops the check.
   - Links in the checkout that lead outside it (a venv's `python3`, a
     `vendor/bundle` linked to a shared one) lead there for a confined check
-    too, and the run says how many there are. They reach only what the check
-    can read anyway, nothing behind them is writable, and none of them
+    too, and the run names them. They reach only what the check can read
+    anyway, and nothing behind them is writable, so a check that writes to a
+    `log` linked outside fails there. One that leads to where the check has
+    a private directory instead (`/tmp`, the hidden home) is left out, as is
+    one that leads to nothing. None of them
     chooses what is bound back: a toolchain directory that is reached through
     the repository's own files is not. For an unconfined check they are left
     out of the copy.
@@ -86,9 +89,9 @@ disclosure timeline.
     check that refuses a place outside the copy, and links that lead out are
     gone before the first one and put back, for a confined check, after the
     last.
-  - `reanimator repair` grades its patch in a copy of a copy. The second
-    takes the first one's place, so the checkout itself is not covered in
-    that run and its checks can read it.
+  - `reanimator repair` grades its patch the same way: in a copy with the
+    patch applied, in the checkout's place. The agent's own workspace is a
+    copy without links that lead out, and no confinement holds the agent.
   - Bundler and RubyGems credentials are left out wherever Reanimator can
     locate them from its own environment and the repository. Only these are
     covered:
@@ -178,8 +181,8 @@ disclosure timeline.
     check, and to ignore a bare repository committed inside another, so
     neither it nor a helper it runs is the repository's.
   - The proof is of the host alone. It is planned from the account's home and
-    what it plants itself, not from variables that may name places in the
-    checkout, so a repository cannot make it fail and so have `balanced` run
+    what it plants itself, in `/tmp`, not from variables that may name places
+    in the checkout (`TMPDIR` among them), so a repository cannot make it fail and so have `balanced` run
     unconfined.
 - **Confinement follows the posture.**
   - `strict` and `local` require it. Where it cannot be proven (macOS, Linux

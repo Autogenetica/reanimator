@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
 RSpec.describe Reanimator::Isolation do
+  # Every link that leads out may be put back.
+  def everywhere = ->(_target) { true }
+
   def links_in(copy)
     Dir.glob("**/*", File::FNM_DOTMATCH, base: copy).select { |path| File.symlink?(File.join(copy, path)) }
   end
@@ -168,16 +171,21 @@ RSpec.describe Reanimator::Isolation do
 
   # A confined check runs in the copy at the checkout's path, where these
   # links lead where they led; an unconfined one never gets them.
-  it "puts the links that lead out back as they were written, only when asked to" do
+  it "puts back each link that leads out to where a check can read, as it was written, only when asked to" do
     allow(Reanimator.logger).to receive(:warn)
     root = File.realpath(make_repo(files: {".venv/bin/tool" => "#!x\n", "a/keep" => "", "secret" => "K"}))
-    links = {".venv/bin/python3" => "/bin/sh", ".venv/bin/python" => "python3", "vendor" => "/no/such", "a/up" => "../../../x", "own" => "#{root}/a"}
-    links.each { |name, target| File.symlink(target, "#{root}/#{name}") }
+    links = {".venv/bin/python3" => "/bin/sh", ".venv/bin/python" => "python3", "own" => "#{root}/a", "vendor" => "/usr", "a/up" => "../../../../../../../../../../../../usr/bin"}
+    links.merge("gone" => "/no/such", "tmp" => "/etc").each { |name, target| File.symlink(target, "#{root}/#{name}") }
 
-    described_class.copy(root, links_out: true) do |copy|
+    described_class.copy(root, links_out: ->(target) { target != File.realpath("/etc") }) do |copy|
       expect(links_in(copy).to_h { |name| [name, File.readlink("#{copy}/#{name}")] }).to eq(links)
     end
-    expect(Reanimator.logger).to have_received(:warn).with(/5 link\(s\) lead outside the repository, and the check can follow them: /)
+    expect(Reanimator.logger).to have_received(:warn).with(/5 link\(s\) lead outside the repository, and the check can read what they lead to, not write it: /)
+    expect(Reanimator.logger).to have_received(:warn).with(/Left 2 path\(s\) out .*: gone, tmp\z/)
+
+    described_class.copy(root) do |first| # a repair's copy, and the copy of it that is graded
+      described_class.copy(first, links_out: everywhere, links_of: root) { |copy| expect(links_in(copy)).to match_array(links.keys + ["tmp"]) }
+    end
     described_class.copy(root) { |copy| expect(links_in(copy)).to be_empty }
   end
 
@@ -199,7 +207,7 @@ RSpec.describe Reanimator::Isolation do
     File.symlink("/etc/hosts", "#{root}/config/secrets/master.key")
     File.symlink("/etc/hosts", "#{root}/hosts")
     File.symlink("rel1", "#{root}/cur")
-    described_class.copy(root, links_out: true, secrets: Reanimator::Secrets.new(paths: ["#{root}/config/secrets", "#{root}/cur/key"])) do |copy|
+    described_class.copy(root, links_out: everywhere, secrets: Reanimator::Secrets.new(paths: ["#{root}/config/secrets", "#{root}/cur/key"])) do |copy|
       expect(Dir.children("#{copy}/config")).to be_empty
       expect(Dir.children("#{copy}/rel1")).to be_empty
       expect(links_in(copy)).to contain_exactly("hosts", "cur")
@@ -251,7 +259,7 @@ RSpec.describe Reanimator::Isolation do
       secrets = places.flat_map { |place| [place, "#{place}/dir", "#{place}/deep", "#{place}/file"] }.map { |path| "#{root}/#{path}" }
       env = {"PATH" => "#{root}/bin:#{root}/esc:#{root}/venv/bin", "HOME" => root, "GEM_HOME" => "#{root}/gems", "GEMRC" => "#{root}/rc:#{root}/esc/text",
              "BUNDLE_APP_CONFIG" => "#{root}/esc", "BUNDLE_USER_CONFIG" => "#{root}/a/esc/config", "XDG_DATA_HOME" => "#{root}/esc"}
-      [true, false].each do |links_out|
+      [everywhere, nil].each do |links_out|
         described_class.copy(root, env: env, secrets: Reanimator::Secrets.new(paths: secrets), links_out: links_out) do |copy|
           expect(File.exist?("#{copy}/keep")).to be(true)
           contents = Dir.glob("**/*", File::FNM_DOTMATCH, base: copy).map { |path| "#{copy}/#{path}" }.select { |path| File.file?(path) && !File.symlink?(path) }

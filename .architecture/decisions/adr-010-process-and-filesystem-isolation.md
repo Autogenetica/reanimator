@@ -484,7 +484,8 @@ failure.
       linked to `/usr/bin/mount`, names with newlines, 1500 gemrc files. The
       proof is now planned from the account's home and what it plants, never
       from the variables a run is planned from, since `balanced` runs
-      unconfined where it fails. What a repository puts in the way of a
+      unconfined where it fails. TMPDIR was one more (round 9): the proof's
+      files, and the setup's, are made in `/tmp`. What a repository puts in the way of a
       check's own setup makes that check an error. Every path goes through
       the manifests, whatever bytes it holds, and no system program or
       library is taken for a credential file.
@@ -593,14 +594,26 @@ failure.
       repository. Confined, nothing outside is writable, and on main a
       check already followed them by the checkout's own path, which was
       visible. So they give it no reach it lacked, and leaving them out broke
-      a venv and a shared `vendor/bundle`. The run says how many there are.
-      Unconfined, they stay out.
+      a venv and a shared `vendor/bundle`. The run names them. Round 9
+      showed the cost: a `coverage` or `tmp` linked to `/tmp` dangled, and a
+      suite that makes its own could not. A link stays out when the check
+      cannot reach what it leads to. A `log` linked to a directory outside
+      is put back and is read-only, where on main the suite made its own;
+      nothing tells it from a shared `vendor/bundle`, and it fails plainly.
+      Unconfined, all stay out.
     - **The repository chooses no mount.** A toolchain directory under home
       is bound back only if no step of its path, link by link, passes through
       the checkout, or through the repository around it and out again. Round
       7 committed `.direnv/ruby -> ~/.ssh` under a `GEM_HOME` in the
       checkout, and the keys were bound back; a `shims` directory did the
-      same on main.
+      same on main. Round 9 got them again: RubyGems resolves GEM_HOME, and
+      the resolved path, `~/.ssh`, no longer said how it was reached. Paths
+      are judged as they were written, and what a rejected one leads to is
+      rejected by every name.
+    - **A repair's patch is graded in the checkout's place too.** It is
+      graded in a copy of a copy, and until round 9 the second stood in the
+      place of the first, so the checkout was in reach and its links went
+      unjudged.
     - **Where the place meets the masks.** Home, `/tmp`, kept toolchain
       directories and everything hidden are mounted first, and the copy last,
       so a checkout under home, under `/tmp`, or that is home itself is

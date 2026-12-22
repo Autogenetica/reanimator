@@ -20,6 +20,8 @@ module ConfinementStub
 
     def description = "confined to its workspace by a stand-in backend"
 
+    def reaches?(_path, _origin) = true
+
     def prefix(**plan)
       @calls << plan
       inner = @prefix.respond_to?(:call) ? @prefix.call(**plan) : @prefix

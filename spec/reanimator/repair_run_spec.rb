@@ -44,6 +44,20 @@ RSpec.describe Reanimator::RepairRun do
   end
 
   # The agent's workspace is a copy too, and no confinement holds the agent.
+  # Review of #36, round 9: the grading knew only its own copy, so the
+  # checkout stayed readable, and a link in it could choose a mount.
+  it "grades the patch in the checkout's place, with the checkout's links" do
+    backend = confine_with
+    path = broken_repo(repair: :allowed)
+    File.symlink("/usr", File.join(path, "out"))
+    File.write(File.join(path, "check.rb"), CHECK + %(raise "no link" unless File.symlink?("out")\n))
+
+    expect(run_for(path).outcome).to eq(:draft_pr)
+    origins = backend.calls.map { |plan| plan[:origin] }
+    expect(origins.grep(/reanimator-iso/)).to be_empty
+    expect(origins.count(path)).to eq(2) # before the patch, and after it
+  end
+
   it "gives neither the agent nor the grading a declared secret, nor links that lead out" do
     confine_with
     path = broken_repo(repair: :allowed)

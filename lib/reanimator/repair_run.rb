@@ -99,7 +99,8 @@ module Reanimator
     def evaluate_isolated(patch)
       Isolation.copy(@contract.repository.path, secrets: @contract.secrets) do |eval_dir|
         patch.apply(eval_dir)
-        BaselineRunner.new(EffectivePolicyResolver.new(Repository.at(eval_dir)).resolve, execute: true).run
+        BaselineRunner.new(EffectivePolicyResolver.new(Repository.at(eval_dir)).resolve, execute: true,
+          checkout: @contract.repository.path).run
       end
     end
 

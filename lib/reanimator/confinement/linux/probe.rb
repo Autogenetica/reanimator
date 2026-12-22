@@ -88,7 +88,7 @@ module Reanimator
         attr_reader :backend, :net
 
         def probe
-          Dir.mktmpdir("reanimator-probe") { |dir| run(dir) }
+          Dir.mktmpdir("reanimator-probe", Linux.temporary_directory) { |dir| run(dir) }
         rescue SystemCallError, IOError => e
           "the probe could not run (#{e.message})"
         end
@@ -300,7 +300,7 @@ module Reanimator
         # refused fork writes no count: that is the limit holding. Reading the
         # limit proves nothing for root, whom the kernel exempts.
         def crowded
-          Dir.mktmpdir("reanimator-probe") do |dir|
+          Dir.mktmpdir("reanimator-probe", Linux.temporary_directory) do |dir|
             copy, checkout = %w[copy checkout].map { |name| File.realpath(FileUtils.mkdir_p(File.join(dir, name)).first) }
             File.write(File.join(copy, "copied"), "")
             File.write(File.join(checkout, "original"), "")
