@@ -37,6 +37,18 @@ report_death() {
 }
 if [ "$mode" = check ]; then trap report_death EXIT; fi
 
+# Main's copies are the only ones trusted, so nothing else may answer for main.
+# Git exports GIT_DIR and the like to hooks, and they override `git -C`; a
+# replace ref swaps one commit's files for another's; and a tag or branch
+# named origin/main, which fetching a fork can bring in, wins over the short
+# name. The fetch names the ref too, since a clone of one branch would
+# otherwise leave it as it was.
+names=$(git rev-parse --local-env-vars)
+for name in $names; do unset "$name"; done
+export GIT_NO_REPLACE_OBJECTS=1
+unset CDPATH
+MAIN=refs/remotes/origin/main
+
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 
 say() { [ "$quiet" = 1 ] || printf '%s\n' "$*"; }
@@ -46,7 +58,7 @@ problems=0
 install_from_main() {
   local path=$1 target=$2 tmp
   tmp=$(mktemp)
-  if ! git -C "$root" show "origin/main:$path" >"$tmp" 2>/dev/null; then
+  if ! git -C "$root" show "$MAIN:$path" >"$tmp" 2>/dev/null; then
     rm -f "$tmp"
     echo "setup: origin/main has no $path yet; merge the safety PR first" >&2
     exit 1
@@ -61,13 +73,13 @@ install_from_main() {
     say "unchanged  $target"
   else
     install -m 0555 "$tmp" "$target"
-    say "installed  $target (from origin/main $(git -C "$root" rev-parse --short origin/main))"
+    say "installed  $target (from origin/main $(git -C "$root" rev-parse --short "$MAIN"))"
   fi
   rm -f "$tmp"
 }
 
 if [ "$mode" = install ]; then
-  git -C "$root" fetch --quiet origin main || {
+  git -C "$root" fetch --quiet origin "+refs/heads/main:$MAIN" || {
     echo "setup: could not fetch origin/main, so there is no trusted copy to install" >&2
     exit 1
   }
@@ -99,8 +111,8 @@ check_installed() {
   local name=$1 target=$2
   if [ ! -x "$target" ]; then
     problem "$name is not installed: run script/safety/setup"
-  elif git -C "$root" show "origin/main:script/safety/$name" 2>/dev/null | cmp -s - "$target"; then
-    say "ok         $name installed and matches origin/main ($(git -C "$root" rev-parse --short origin/main), as last fetched)"
+  elif git -C "$root" show "$MAIN:script/safety/$name" 2>/dev/null | cmp -s - "$target"; then
+    say "ok         $name installed and matches origin/main ($(git -C "$root" rev-parse --short "$MAIN"), as last fetched)"
   else
     problem "the installed $name differs from origin/main's: run script/safety/setup"
   fi

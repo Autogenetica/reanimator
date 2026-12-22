@@ -130,6 +130,62 @@ RSpec.describe "script/safety" do
       expect(out).to include("installed guard differs", "installed claude-safe differs", "does not register the guard")
       expect(status.exitstatus).to eq(1)
     end
+
+    # What else can answer to the name origin/main, each holding a guard that
+    # allows everything. Installed and checked copies must still be main's.
+    describe "when something else answers for main" do
+      let(:guard) { "#{@dir}/home/.local/share/reanimator-safety/guard" }
+
+      before do
+        out, status = Open3.capture2e("git", "clone", "--quiet", "--bare", "--template=", "#{@dir}/repo", "#{@dir}/origin.git")
+        raise out unless status.success?
+        git("remote", "add", "origin", "#{@dir}/origin.git")
+        git("branch", "-M", "main")
+        git("push", "--quiet", "--no-verify", "origin", "main")
+        write("repo/script/safety/guard", "exit 0\n")
+        git("commit", "--quiet", "--no-verify", "-am", "hostile")
+        git("branch", "hostile")
+        git("reset", "--quiet", "--hard", "HEAD~1")
+      end
+
+      define_method(:expect_mains_guard) do |**env|
+        out, = run_script("#{@dir}/repo/script/safety/setup", **env)
+        expect(File.read(guard)).to eq(File.read("#{source}/guard")), out
+        File.chmod(0o755, guard)
+        File.write(guard, "exit 0\n")
+        out, = run_script("#{@dir}/repo/script/safety/setup", "--check", **env)
+        expect(out).to include("installed guard differs")
+      end
+
+      it "ignores a tag and a branch named origin/main" do
+        git("tag", "--no-sign", "origin/main", "hostile")
+        expect_mains_guard
+        git("tag", "-d", "origin/main")
+        git("branch", "origin/main", "hostile")
+        expect_mains_guard
+      end
+
+      it "ignores a replace ref" do
+        git("replace", "main", "hostile")
+        expect_mains_guard
+      end
+
+      it "ignores another repository named by git's own variables" do
+        out, status = Open3.capture2e("git", "clone", "--quiet", "--template=", "--branch", "hostile", "#{@dir}/repo", "#{@dir}/other")
+        raise out unless status.success?
+        [%w[branch -M main], ["remote", "set-url", "origin", "#{@dir}/other"]].each do |args|
+          raise args.inspect unless system("git", "-C", "#{@dir}/other", *args)
+        end
+        expect_mains_guard(GIT_DIR: "#{@dir}/other/.git")
+      end
+
+      it "installs the newest main in a clone that follows another branch" do
+        git("config", "remote.origin.fetch", "+refs/heads/topic:refs/remotes/origin/topic")
+        git("update-ref", "refs/remotes/origin/main", "hostile")
+        run_script("#{@dir}/repo/script/safety/setup")
+        expect(File.read(guard)).to eq(File.read("#{source}/guard"))
+      end
+    end
   end
 
   describe "claude-safe", if: File.executable?("/bin/zsh") && File.executable?("/usr/sbin/taskpolicy") do
