@@ -15,10 +15,11 @@ Placeholders:
   obfuscation is a recorded limit, and a hostile file never takes the run
   down".
 - `{ADR}`: the decision records that state what is claimed.
-- `{CATALOGUE}`: `catalogue-confinement.md`, `catalogue-contract.md`, or
-  both.
+- `{CATALOGUE}`: whichever apply of `catalogue-confinement.md`,
+  `catalogue-contract.md` and `catalogue-tooling.md`.
 - `{PLATFORMS}`: where to reproduce (macOS host, Linux via
-  `script/review/linux`, as a user and as root).
+  `script/review/linux` as a user; confinement as root needs a throwaway
+  Linux VM, since `--root` there keeps Docker's restrictions).
 
 Every brief ends with the shared tail below.
 

@@ -47,9 +47,12 @@
 # tree under adversarial review goes through --linux.
 #
 # Outcomes:
-#   killed         the command failed with a failing example, or RSpec could
+#   killed         the command failed, and the last RSpec summary it printed
+#                  counts a failure and names the example, or says RSpec could
 #                  not load the suite (the unmutated copy passed, so the
-#                  mutation is what broke it)
+#                  mutation is what broke it). A suite that wants to can
+#                  always fail because the text changed, so a hostile tree's
+#                  "killed" is worth no more than its specs
 #   SURVIVED       the command passed: no spec defends the guard
 #   TIMEOUT        the command ran past --timeout and was stopped
 #   ERROR          the command failed some other way (it crashed, or Docker,
@@ -75,6 +78,8 @@
 # The command runs in a process group of its own. When it exits, anything
 # it left behind in that group is killed; a process that left the group
 # (setsid) is out of reach, and the report says it may still be running.
+# Of a command's output the last 4 MB are kept, and control characters are
+# removed from what is reported, so it cannot rewrite a verdict.
 # Ctrl-C or TERM stops the running command (TERM, then KILL), removes the
 # container it started under --linux, and only then deletes the copy.
 #
@@ -112,8 +117,21 @@ module Review
   # Runs origin/main's copy of the review tools in place of this one.
   module Trust
     TOOLS = %w[mutate linux].freeze
+    # The directory a trusted copy runs from. It is recognised by where this
+    # script is, never by a variable, which could name anything.
+    COPY_PREFIX = "reanimator-review-main."
 
     module_function
+
+    # Git exports GIT_DIR and the like to hooks, and they override `git -C`.
+    def forget_git_environment
+      IO.popen(%w[git rev-parse --local-env-vars], &:readlines).each { |name| ENV.delete(name.chomp) }
+    end
+
+    def remove_own_copy
+      dir = File.expand_path("../..", __dir__)
+      FileUtils.rm_rf(dir) if File.basename(dir).start_with?(COPY_PREFIX)
+    end
 
     # @return [String] the checkout this was started from
     def ensure!(argv, untrusted:)
@@ -124,26 +142,26 @@ module Review
         warn "mutate: running this checkout's copies of mutate and linux (--self). UNTRUSTED: the tree under review can change them."
         return root
       end
-      trusted = show(root, "mutate") or
-        abort "mutate: origin/main has no script/review/mutate to trust; pass --self to run this checkout's copy, untrusted."
-      if trusted == File.binread(__FILE__)
+      trusted = TOOLS.to_h { |tool| [tool, show(root, tool)] }
+      missing = trusted.key(nil) and
+        abort "mutate: origin/main has no script/review/#{missing} to trust; pass --self to run this checkout's copy, untrusted."
+      if trusted.all? { |tool, text| File.file?(File.join(__dir__, tool)) && text == File.binread(File.join(__dir__, tool)) }
         warn "mutate: running origin/main's copy."
         return root
       end
       abort "mutate: origin/main's copy does not match itself; refusing to loop." if ENV["REANIMATOR_REVIEW_TRUSTED"]
-      exec_trusted(root, argv)
+      exec_trusted(root, argv, trusted)
     end
 
-    def exec_trusted(root, argv)
-      dir = Dir.mktmpdir("reanimator-review")
+    def exec_trusted(root, argv, trusted)
+      dir = Dir.mktmpdir(COPY_PREFIX)
       FileUtils.mkdir_p(File.join(dir, "script/review"))
-      TOOLS.each do |tool|
-        text = show(root, tool) or next
+      trusted.each do |tool, text|
         File.binwrite(File.join(dir, "script/review", tool), text)
         File.chmod(0o755, File.join(dir, "script/review", tool))
       end
       warn "mutate: this checkout's copy differs from origin/main's; running origin/main's instead. Pass --self to run this one, untrusted."
-      env = {"REANIMATOR_REVIEW_TRUSTED" => "1", "REANIMATOR_REVIEW_ROOT" => root, "REANIMATOR_REVIEW_TMP" => dir}
+      env = {"REANIMATOR_REVIEW_TRUSTED" => "1", "REANIMATOR_REVIEW_ROOT" => root}
       exec(env, RbConfig.ruby, File.join(dir, "script/review/mutate"), *argv)
     end
 
@@ -166,7 +184,7 @@ module Review
     # @return [Array(String, Array<Mutation>)] the plan's command (or nil)
     #   and its mutations
     def load(path)
-      raw = path.end_with?(".rb") ? eval(File.read(path), TOPLEVEL_BINDING, path) : YAML.safe_load_file(path) # standard:disable Security/Eval - the reviewer's own plan
+      raw = read(path)
       raw = {"mutations" => raw} if raw.is_a?(Array)
       raise PlanError, "#{path} is not a mapping of `command` and `mutations`" unless raw.is_a?(Hash)
       raw = raw.transform_keys(&:to_s)
@@ -177,7 +195,15 @@ module Review
       mutations = list.each_with_index.map { |entry, i| mutation(entry, i + 1) }
       repeated = mutations.map(&:name).tally.select { |_, n| n > 1 }.keys
       raise PlanError, "#{path} names more than one mutation #{repeated.join(", ")}" unless repeated.empty?
+      raise PlanError, "#{path}: `command` is not text" unless raw["command"].nil? || raw["command"].is_a?(String)
       [raw["command"], mutations]
+    end
+
+    def read(path)
+      return YAML.safe_load_file(path) unless path.end_with?(".rb")
+      eval(File.read(path), TOPLEVEL_BINDING, path) # standard:disable Security/Eval - the reviewer's own plan
+    rescue StandardError, ScriptError => e # Psych's and Errno's included
+      raise PlanError, "could not read the plan #{path}: #{e.message}"
     end
 
     def mutation(entry, number)
@@ -201,6 +227,7 @@ module Review
     LINUX = File.expand_path("linux", __dir__)
     HARNESS_FAILED = 125 # script/review/linux's exit when it could not set up
     STOP_GRACE = 10 # seconds between TERM and KILL
+    KEPT = 4_000_000 # bytes of output kept, the last ones
     DRAIN_GRACE = 2 # seconds to finish reading output after the command exits
 
     def initialize(root:, src:, command:, timeout:, linux: false, linux_args: nil, untrusted: false)
@@ -229,7 +256,7 @@ module Review
       collector.join(DRAIN_GRACE)
       signal_group(pid, "KILL") # whatever it left behind in its group
       escaped = collector.join(DRAIN_GRACE).nil?
-      Run.new(status, output, timed_out, escaped)
+      Run.new(status, printable(output), timed_out, escaped)
     rescue SignalException # Interrupt included
       quietly { stop(pid, waiter) } if waiter
       raise
@@ -276,9 +303,19 @@ module Review
     end
 
     def drain(reader, output)
-      loop { output << reader.readpartial(65_536) }
+      loop do
+        output << reader.readpartial(65_536)
+        output.replace(output.byteslice(-KEPT, KEPT)) if output.bytesize > 2 * KEPT
+      end
     rescue IOError # EOFError included
       nil # the command closed its output, or we closed ours
+    end
+
+    # The end of the output as text that cannot move the cursor, hide what
+    # follows it, or fail to join a mutation's name.
+    def printable(output)
+      kept = (output.bytesize > KEPT) ? output.byteslice(-KEPT, KEPT) : output.dup
+      kept.force_encoding(Encoding::UTF_8).scrub("?").gsub(/[[:cntrl:]&&[^\n\t]]/, "")
     end
 
     def stop(pid, waiter)
@@ -333,15 +370,18 @@ module Review
 
     def select(mutations)
       only = @options[:only] or return mutations
+      raise PlanError, "--only names no mutation" if only.all? { |name| name.to_s.empty? }
       unknown = only - mutations.map(&:name)
       raise PlanError, "no mutation named #{unknown.join(", ")}" unless unknown.empty?
       mutations.select { |m| only.include?(m.name) }
     end
 
+    # Files and links only: a path git tracks can be a directory here (a
+    # submodule over an ignored tmp/), whose contents are not tracked.
     def tracked_files(src)
       listed = IO.popen(["git", "-C", src, "ls-files", "-z"], err: File::NULL, &:read)
       raise PlanError, "#{src} is not a git work tree; only its tracked files are copied" unless $?.success?
-      listed.split("\0").select { |f| File.exist?(File.join(src, f)) || File.symlink?(File.join(src, f)) }
+      listed.split("\0").select { |f| File.file?(File.join(src, f)) || File.symlink?(File.join(src, f)) }
     end
 
     # A fresh copy of the tracked files for one run, removed afterwards.
@@ -367,7 +407,7 @@ module Review
       else "fails"
       end
       warn "mutate: the command #{why} on the unmutated tree, so no mutant can be judged:"
-      warn run.output.lines.last(20).join
+      warn run.output.lines.last(20).map { |line| "  | #{line}" }.join
       false
     end
 
@@ -413,15 +453,20 @@ module Review
       run.output.lines.map(&:strip).reject(&:empty?).last.to_s[0, 160]
     end
 
+    # Only the last summary counts: an earlier one can belong to a suite the
+    # command ran before it crashed, or to a fixture's.
     def specs_failed?(output)
-      output[/\d+ examples?, (\d+) failures?/, 1].to_i.positive? ||
-        output.match?(/An error occurred while loading|errors? occurred outside of examples/)
+      last = last_summary(output) or return false
+      return true if last.match?(/, \d+ errors? occurred outside of examples/)
+      last[/, (\d+) failures?/, 1].to_i.positive? && failing_examples(output).any?
     end
 
+    def last_summary(output) = output.scan(/^\d+ examples?, \d+ failures?[^\n]*/).last
+
+    def failing_examples(output) = output.scan(%r{^rspec '?\./[^\s']+}).map { |line| line.sub(/\Arspec '?/, "") }
+
     def summary(run)
-      counts = run.output[/\d+ examples?, \d+ failures?[^\n]*/]
-      failing = run.output.scan(%r{^rspec \./spec/\S+}).first(3).map { |l| l.delete_prefix("rspec ") }
-      [counts, *failing].compact.join(" ")
+      [last_summary(run.output), *failing_examples(run.output).first(3)].compact.join(" ")
     end
 
     def report(mutation, (outcome, detail))
@@ -439,9 +484,10 @@ module Review
 end
 
 if $PROGRAM_NAME == __FILE__
+  Review::Trust.forget_git_environment
   untrusted = ARGV.include?("--self")
   root = Review::Trust.ensure!(ARGV.reject { |a| a == "--self" }, untrusted: untrusted)
-  at_exit { FileUtils.rm_rf(ENV["REANIMATOR_REVIEW_TMP"]) if ENV["REANIMATOR_REVIEW_TMP"] }
+  at_exit { Review::Trust.remove_own_copy }
   options = {root: root, src: root, timeout: 600, self: untrusted}
   parser = OptionParser.new do |o|
     o.banner = "Usage: script/review/mutate PLAN [options] (see the header of this file)"

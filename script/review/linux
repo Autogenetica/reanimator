@@ -23,6 +23,8 @@
 # What is copied: a git work tree contributes its tracked files only, as they
 # are in the working tree (uncommitted edits to tracked files included;
 # untracked and ignored files such as .env, .claude/ or tmp/ never). A
+# submodule is left out: git lists it as one path, and what is in that
+# directory is not this tree's. A
 # directory that is not in a git work tree (mutate's copies) is copied whole.
 # A subdirectory of a work tree, or one whose .git git cannot read, is
 # refused, since copying it whole would take the untracked files too.
@@ -45,7 +47,8 @@
 #
 # Limits: the container gets at most 2048 processes, 4 GB of memory (no swap)
 # and 4 CPUs, so a fork bomb or a memory hog ends in the container and not in
-# the machine's process table. No option lifts them.
+# the machine's process table. No option lifts them. Disk, time and output
+# are not limited here; mutate limits the last two for its runs.
 #
 # Hostile fixtures: a payload meant to do damage must refuse to run anywhere
 # but here, because a check that was meant to be confined can end up running
@@ -59,7 +62,12 @@
 # the payload did not run: it is never evidence that something held.
 #
 # Options:
-#   --root              run COMMAND (and setup) as root instead of "runner"
+#   --root              run COMMAND (and setup) as root instead of "runner",
+#                       under Docker's default restrictions (implies
+#                       --default-seccomp): with /proc unmasked, root in the
+#                       container could rewrite the kernel settings of the
+#                       machine or VM Docker runs on. Confinement as root is
+#                       therefore not testable here; use a throwaway VM
 #   --network           keep the network on for COMMAND (and setup)
 #   --online-setup      let bundle install fetch gems (see 2. above)
 #   --default-seccomp   keep Docker's default seccomp, AppArmor and /proc
@@ -118,9 +126,13 @@
 # does can write the seed: it is mounted read-only, and copied only if bin/ci
 # marked it complete.
 #
-# Each flag loosens only the throwaway container, never the host. This is
+# Each flag loosens only the throwaway container, never the host. COMMAND's
+# output is passed through as it is, escape sequences included. This is
 # review tooling and is not shipped in the gem.
 set -euo pipefail
+
+# Git exports GIT_DIR and the like to hooks, and they override `git -C`.
+for var in $(git rev-parse --local-env-vars); do unset "$var"; done
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; }
 die() {
@@ -158,10 +170,13 @@ namespaces=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined
 # As in bin/ci: see "Limits" above.
 caps=(--pids-limit 2048 --memory 4g --memory-swap 4g --cpus 4)
 original=("$@")
+# The directory a trusted copy runs from. It is recognised by where this
+# script is, never by a variable, which could name anything.
+copy_prefix=reanimator-review-main
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --root) as=root ;;
+    --root) as=root; namespaces=() ;;
     --network) network=1 ;;
     --online-setup) online=1 ;;
     --default-seccomp) namespaces=() ;;
@@ -203,10 +218,10 @@ else
     fail "origin/main has no script/review/linux to trust; pass --self to run this checkout's copy, untrusted."
   if [ "$trusted" != "$(cat "$0")" ]; then
     [ -z "${REANIMATOR_REVIEW_TRUSTED:-}" ] || fail "origin/main's copy does not match itself; refusing to loop."
-    dir="$(mktemp -d "${TMPDIR:-/tmp}/reanimator-review.XXXXXX")"
+    dir="$(mktemp -d "${TMPDIR:-/tmp}/$copy_prefix.XXXXXX")"
     printf '%s\n' "$trusted" >"$dir/linux"
     echo "script/review/linux: this checkout's copy differs from origin/main's; running origin/main's instead. Pass --self to run this one, untrusted." >&2
-    REANIMATOR_REVIEW_TRUSTED=1 REANIMATOR_REVIEW_ROOT="$checkout" REANIMATOR_REVIEW_TMP="$dir" \
+    REANIMATOR_REVIEW_TRUSTED=1 REANIMATOR_REVIEW_ROOT="$checkout" \
       exec bash "$dir/linux" "${original[@]}"
   fi
   echo "script/review/linux: running origin/main's copy." >&2
@@ -219,11 +234,18 @@ elif docker container inspect "$name" >/dev/null 2>&1; then
 fi
 
 staged=""
+creating=""
 # shellcheck disable=SC2329 # invoked by the traps below
 cleanup() {
+  local dir
+  trap '' INT TERM
+  # A container still being created cannot be removed yet, and its client
+  # would create it after the removal: let it finish first.
+  [ -z "$creating" ] || wait "$!" || true
   docker rm -f "$name" >/dev/null 2>&1 || true
   [ -z "$staged" ] || rm -rf "$staged"
-  [ -z "${REANIMATOR_REVIEW_TMP:-}" ] || rm -rf "$REANIMATOR_REVIEW_TMP"
+  dir="$(cd "$(dirname "$0")" && pwd)"
+  case "$(basename "$dir")" in "$copy_prefix".*) rm -rf "$dir" ;; esac
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -234,13 +256,24 @@ trap 'exit 143' TERM
 # directory has other spellings (a symbolic link, another case on macOS).
 if prefix="$(git -C "$src" rev-parse --show-prefix 2>/dev/null)"; then
   [ -z "$prefix" ] || die "--src $src is inside a git work tree but is not its top; give the top, so that only tracked files are copied"
-  staged="$(mktemp -d "${TMPDIR:-/tmp}/reanimator-review-src.XXXXXX")"
-  git -C "$src" ls-files -z | (
+  # Named before it is made, so an interrupt in between still removes it.
+  dir="${TMPDIR:-/tmp}/reanimator-review-src.$$.$RANDOM$RANDOM"
+  if [ -e "$dir" ] || [ -L "$dir" ]; then fail "$dir already exists; run this again"; fi
+  staged="$dir"
+  mkdir -m 700 "$staged"
+  # Only files and links, and no recursion: a path git tracks can be a
+  # directory here (a submodule, mode 160000, over an ignored tmp/), and
+  # nothing says its contents are tracked.
+  git -C "$src" ls-files -s -z | (
     cd "$src"
-    while IFS= read -r -d '' f; do
-      if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\0' "$f"; fi
+    while IFS= read -r -d '' entry; do
+      f="${entry#*$'\t'}"
+      case "$entry" in
+        160000\ *) echo "script/review/linux: warning: leaving out the submodule $(printf '%q' "$f")." >&2; continue ;;
+      esac
+      if [ -f "$f" ] || [ -L "$f" ]; then printf '%s\0' "$f"; fi
     done
-  ) | tar -C "$src" --null -T - -cf - | tar -xf - -C "$staged" || fail "could not copy the tracked files of $src"
+  ) | tar -C "$src" --no-recursion --null -T - -cf - | tar -xf - -C "$staged" || fail "could not copy the tracked files of $src"
   src="$staged"
 elif [ -e "$src/.git" ] || [ -L "$src/.git" ]; then
   fail "git cannot read the work tree $src, so its tracked files cannot be told from the rest"
@@ -296,7 +329,8 @@ if [ "$AS" = root ]; then bash -c "$install"; else runuser -u runner -- bash -c 
 # also PID 1's child, but started later, so has a higher number) and this
 # shell, then plant the secrets.
 # shellcheck disable=SC2016 # expanded inside the container, not here
-settle='sleeper=$(tr " " "\n" </proc/1/task/1/children | sort -n | head -1)
+settle='set -e
+sleeper=$(tr " " "\n" </proc/1/task/1/children | sort -n | head -1)
 keep=" 1 $sleeper $$ "
 for pass in 1 2 3; do
   for d in /proc/[0-9]*; do
@@ -312,8 +346,12 @@ left=$(for d in /proc/[0-9]*; do
   [ "$state" = Z ] || echo "$p"
 done)
 [ -z "$left" ] || { echo "script/review/linux: setup left processes that would not die: $left" >&2; exit 125; }
-if [ "$SECRETS" = 1 ]; then
-  for h in /home/runner /root; do
+# Each home by its own user: setup ran as runner, so root must not follow
+# links the tree left there.
+plant() {
+  set -e
+  umask 077
+  for h in "$1"; do
     mkdir -p $h/.ssh $h/.gem $h/.local/share/gem $h/.bundle $h/.config/gh
     echo "FAKE-SSH-PRIVATE-KEY-SECRET" > $h/.ssh/id_rsa
     echo ":rubygems_api_key: rubygems_SECRET_KEY" > $h/.gem/credentials
@@ -323,7 +361,10 @@ if [ "$SECRETS" = 1 ]; then
     printf "github.com:\n  oauth_token: gho_FAKE_SECRET\n" > $h/.config/gh/hosts.yml
     chmod 700 $h/.ssh; chmod 600 $h/.ssh/id_rsa $h/.netrc
   done
-  chown -R runner /home/runner
+}
+if [ "$SECRETS" = 1 ]; then
+  runuser -u runner -- bash -c "$(declare -f plant); plant /home/runner" && (plant /root) \
+    || { echo "script/review/linux: could not plant the fake secrets" >&2; exit 125; }
 fi'
 
 # A job in the background so a trapped signal interrupts the wait at once;
@@ -341,8 +382,17 @@ offline() {
 }
 
 if [ -n "$packages" ] || [ "$online" = 1 ] || [ "$network" = 1 ]; then start_net=(); else start_net=(--network none); fi
-foreground docker run -d --name "$name" --init "${caps[@]}" "${start_net[@]+"${start_net[@]}"}" "${namespaces[@]+"${namespaces[@]}"}" "${mounts[@]}" \
-  "ruby:$ruby" sleep infinity >/dev/null || fail "could not start the container"
+docker image inspect "ruby:$ruby" >/dev/null 2>&1 || foreground docker pull --quiet "ruby:$ruby" >/dev/null || fail "could not pull ruby:$ruby"
+# Created in its own process group (set -m), out of Ctrl-C's reach, and
+# started separately: see cleanup.
+creating=1
+set -m
+docker create --name "$name" --init "${caps[@]}" "${start_net[@]+"${start_net[@]}"}" "${namespaces[@]+"${namespaces[@]}"}" "${mounts[@]}" \
+  "ruby:$ruby" sleep infinity >/dev/null &
+set +m
+wait "$!" || fail "could not create the container"
+creating=""
+foreground docker start "$name" >/dev/null || fail "could not start the container"
 if [ -n "$packages" ]; then
   # shellcheck disable=SC2016 # expanded inside the container, not here
   foreground docker exec -e PACKAGES="$packages" "$name" bash -c '

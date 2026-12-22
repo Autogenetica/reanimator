@@ -9,6 +9,8 @@ is briefed, and the catalogues of attack classes earlier rounds found.
 - [`catalogue-confinement.md`](catalogue-confinement.md): executed-check
   confinement, egress and the safety floor.
 - [`catalogue-contract.md`](catalogue-contract.md): reading `.reanimator.yml`.
+- [`catalogue-tooling.md`](catalogue-tooling.md): `bin/ci` and the review
+  harnesses, which judge a tree that wants to pass.
 - `script/review/linux`: a throwaway Linux container with an unprivileged
   user, planted fake secrets, no network and a gem cache of its own.
 - `script/review/mutate`: applies one-line mutations to a copy and reports
@@ -62,7 +64,7 @@ do not trust, start main's copy rather than the checkout's:
 ```bash
 # from the checkout under test; the copy goes outside it, never into tmp/,
 # where the change under test controls every path
-d="$(mktemp -d)" && git fetch -q origin main && git show origin/main:bin/ci >"$d/ci" && bash "$d/ci"; rm -rf "$d"
+(d="$(mktemp -d)" && trap 'rm -rf "$d"' EXIT && git fetch -q origin main && git show origin/main:bin/ci >"$d/ci" && bash "$d/ci")
 ```
 
 and run `script/review/linux` and `script/review/mutate` from a checkout of
@@ -95,7 +97,8 @@ enforced limits and the rules. For a review they come to this:
 
 - At most one agent using Docker or a VM at a time, and two agents in all.
 - `bin/ci` and `script/review/linux` cap every container they start
-  (processes, memory, CPUs). A container started any other way needs the
+  (processes, memory, CPUs). Neither limits disk, so a hostile payload that
+  fills it needs a bound of its own. A container started any other way needs the
   same caps.
 - A payload meant to do damage starts with
   `[ -e /etc/reanimator-review-sandbox ] || exit 99`. Only
