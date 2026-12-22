@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Print the commands that create a dedicated, low-privilege macOS account for
+# work that runs hostile code on purpose (confinement reviews, fork bombs,
+# Apple container tests). It only prints: every step needs sudo or a
+# password, which stays with the owner. See .architecture/review/SAFETY.md.
+#
+# Why an account: macOS limits processes per user, so a fork bomb in the lab
+# account exhausts the lab's slots, not yours; and the lab cannot read your
+# home directory. Agents reach it over SSH to localhost with a key that can
+# only log in to the lab.
+set -euo pipefail
+LAB=${1:-reanimator-lab}
+KEY="$HOME/.ssh/${LAB}_ed25519"
+
+cat <<EOF
+# 1. Create the account (a standard user, not an administrator):
+sudo sysadminctl -addUser $LAB -fullName "Reanimator lab" -password - -home /Users/$LAB
+sudo createhomedir -c -u $LAB
+
+# 2. Keep it from reading your home (it should already be 0700; make sure):
+chmod 700 "$HOME"
+
+# 3. Turn on Remote Login for that account only:
+#    System Settings > General > Sharing > Remote Login: on,
+#    "Allow access for": Only these users -> $LAB
+
+# 4. A key that only logs in to the lab:
+ssh-keygen -t ed25519 -N '' -f "$KEY" -C "$LAB"
+sudo mkdir -p /Users/$LAB/.ssh
+sudo cp "$KEY.pub" /Users/$LAB/.ssh/authorized_keys
+sudo chown -R $LAB:staff /Users/$LAB/.ssh
+sudo chmod 700 /Users/$LAB/.ssh && sudo chmod 600 /Users/$LAB/.ssh/authorized_keys
+
+# 5. As the lab user, start Apple container and pull the pinned image:
+ssh -i "$KEY" $LAB@localhost 'container system start && container image pull docker.io/library/ruby@sha256:b4412f52b305201f13b9e4b7c6b3596b9cdc8c86de7c5ded37baa4af80ac2da9'
+
+# 6. Check: this should print the lab's uid and fail to list your home:
+ssh -i "$KEY" $LAB@localhost 'id; ls /Users/$(whoami) 2>&1 | head -1'
+EOF

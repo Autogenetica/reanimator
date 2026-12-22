@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Install, or check, the limits that keep Claude Code's agents from taking
+# this machine down. See .architecture/review/SAFETY.md for why.
+#
+#   script/safety/setup           install (idempotent) and then check
+#   script/safety/setup --check   only report whether this session is protected
+#   script/safety/setup --quiet   with --check: print only problems
+#
+# It installs origin/main's copies, never the working tree's, so a checked-out
+# branch cannot install a weakened guard:
+#   ~/.local/share/reanimator-safety/guard   the PreToolUse hook
+#   ~/.local/bin/claude-safe                 the launcher
+# .claude/settings.json (committed) registers the hook and the deny rules.
+# This script never edits your shell configuration; it prints the alias line.
+#
+# Exit status: 0 protected (or installed), 1 a problem was found, 64 usage.
+set -euo pipefail
+IFS=$'\n\t'
+
+SHARE="$HOME/.local/share/reanimator-safety"
+BIN="$HOME/.local/bin"
+mode=install
+quiet=0
+for arg in "$@"; do
+  case "$arg" in
+    --check) mode=check ;;
+    --quiet) quiet=1 ;;
+    *) echo "usage: script/safety/setup [--check [--quiet]]" >&2; exit 64 ;;
+  esac
+done
+
+# --quiet hides everything but problems, so a check that dies must say so.
+report_death() {
+  [ "${finished:-0}" = 1 ] && return
+  echo "reanimator safety: the check itself failed, so this session may be unprotected"
+  exit 1
+}
+if [ "$mode" = check ]; then trap report_death EXIT; fi
+
+root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+
+say() { [ "$quiet" = 1 ] || printf '%s\n' "$*"; }
+problem() { printf 'reanimator safety: %s\n' "$*"; problems=$((problems + 1)); }
+problems=0
+
+install_from_main() {
+  local path=$1 target=$2 tmp
+  tmp=$(mktemp)
+  if ! git -C "$root" show "origin/main:$path" >"$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    echo "setup: origin/main has no $path yet; merge the safety PR first" >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "$target")"
+  if [ -L "$target" ]; then
+    echo "setup: $target is a symlink; refusing to write through it" >&2
+    rm -f "$tmp"
+    exit 1
+  fi
+  if [ -f "$target" ] && cmp -s "$tmp" "$target"; then
+    say "unchanged  $target"
+  else
+    install -m 0555 "$tmp" "$target"
+    say "installed  $target (from origin/main $(git -C "$root" rev-parse --short origin/main))"
+  fi
+  rm -f "$tmp"
+}
+
+if [ "$mode" = install ]; then
+  git -C "$root" fetch --quiet origin main || {
+    echo "setup: could not fetch origin/main, so there is no trusted copy to install" >&2
+    exit 1
+  }
+  install_from_main script/safety/guard "$SHARE/guard"
+  install_from_main script/safety/claude-safe "$BIN/claude-safe"
+  case ":$PATH:" in
+    *":$BIN:"*) ;;
+    *) say "note       $BIN is not on your PATH; add it in your shell configuration" ;;
+  esac
+  say "next       add to ~/.zshrc:  alias claude=claude-safe"
+  say "           then quit Claude and start it again with: claude-safe"
+fi
+
+# --- check -------------------------------------------------------------------
+trap report_death EXIT
+# risky=1 means the guard itself refuses risky commands until this is fixed.
+risky=0
+hard=$(ulimit -Hu)
+if [ "$hard" != unlimited ] && [ "$hard" -le 4000 ]; then
+  say "ok         hard process limit $hard (low enough for the guard to allow risky commands)"
+elif [ "$mode" = install ]; then
+  say "note       this terminal has no hard process limit; a Claude started with claude-safe will"
+else
+  problem "this shell has no hard process limit ($hard): Claude was not started with claude-safe"
+  risky=1
+fi
+
+check_installed() {
+  local name=$1 target=$2
+  if [ ! -x "$target" ]; then
+    problem "$name is not installed: run script/safety/setup"
+  elif git -C "$root" show "origin/main:script/safety/$name" 2>/dev/null | cmp -s - "$target"; then
+    say "ok         $name installed and matches origin/main ($(git -C "$root" rev-parse --short origin/main), as last fetched)"
+  else
+    problem "the installed $name differs from origin/main's: run script/safety/setup"
+  fi
+}
+check_installed guard "$SHARE/guard"
+check_installed claude-safe "$BIN/claude-safe"
+
+# The checkout's settings are what make Claude call the guard, so a branch cut
+# before they existed has no guard at all.
+if grep -q 'reanimator-safety/guard' "$root/.claude/settings.json" 2>/dev/null; then
+  say "ok         this checkout registers the guard"
+else
+  problem "this checkout's .claude/settings.json does not register the guard: merge main into the branch"
+fi
+
+# Docker runs outside Claude's limits, so OrbStack's own caps are the limit.
+check_cap() {
+  local what=$1 value=$2 host=$3
+  if ! [[ "$value" =~ ^[0-9]{1,9}$ && "$host" =~ ^[1-9][0-9]{0,8}$ ]]; then
+    problem "could not read OrbStack's $what cap"
+  elif [ "$value" -eq 0 ] || [ "$value" -ge "$host" ]; then
+    problem "OrbStack's $what is not capped ($value of $host): lower it in OrbStack's settings, then restart OrbStack"
+  else
+    say "ok         OrbStack $what capped at $value of $host"
+  fi
+}
+# A hung OrbStack must not hold up the session.
+within_5s() { perl -e 'alarm 5; exec @ARGV' "$@" 2>/dev/null || true; }
+if command -v orb >/dev/null 2>&1; then
+  config=$(within_5s orb config show)
+  cpu=$(awk '$1 == "cpu:" { print $2 }' <<<"$config" || true)
+  memory=$(awk '$1 == "memory_mib:" { print $2 }' <<<"$config" || true)
+  host_bytes=$(sysctl -n hw.memsize 2>/dev/null || true)
+  check_cap CPU "$cpu" "$(sysctl -n hw.ncpu 2>/dev/null || true)"
+  [[ "$host_bytes" =~ ^[1-9][0-9]{6,16}$ ]] || host_bytes=0
+  check_cap "memory (MiB)" "$memory" "$((host_bytes / 1048576))"
+  # A saved setting applies only after a restart, so ask a running engine too.
+  status=$(within_5s orb status)
+  if [ "$status" != Stopped ]; then
+    # The engine reports slightly less memory than its cap, never more.
+    running=$(within_5s docker --context orbstack info --format '{{.NCPU}} {{.MemTotal}}')
+    if ! [[ "$running" =~ ^([0-9]{1,9})\ ([0-9]{1,17})$ ]]; then
+      problem "OrbStack (${status:-status unknown}) did not say what it was given, so its caps are unconfirmed"
+    elif [ "${BASH_REMATCH[1]}" != "$cpu" ] || [ "$((BASH_REMATCH[2] / 1048576))" -gt "${memory:-0}" ]; then
+      problem "the running OrbStack has ${BASH_REMATCH[1]} CPUs and $((BASH_REMATCH[2] / 1048576)) MiB, not the saved caps: restart OrbStack"
+    fi
+  fi
+fi
+
+finished=1
+if [ "$problems" -gt 0 ]; then
+  if [ "$quiet" = 1 ] && [ "$risky" = 1 ]; then
+    echo "reanimator safety: risky commands (--execute, repair, bin/ci, script/review, docker, container, rspec, rake) are blocked until this is fixed"
+  fi
+  exit 1
+fi
+exit 0
