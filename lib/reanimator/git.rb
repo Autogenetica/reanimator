@@ -139,7 +139,7 @@ module Reanimator
     def trusted_path(root)
       trees = repositories(root)
       CheckEnvironment.entries(ENV.fetch("PATH", SystemTools.search_path)).select do |dir|
-        dir.start_with?("/") && [File.expand_path(dir), real(dir)].compact.none? { |place| trees.any? { |tree| within?(place, tree) } }
+        dir.start_with?("/") && [File.expand_path(dir), real(dir)].compact.none? { |place| held?(place, trees) }
       end
     rescue SystemCallError
       []
@@ -151,7 +151,7 @@ module Reanimator
     def executable(root)
       trees = repositories(root)
       trusted_path(root).map { |dir| File.join(dir, "git") }
-        .find { |path| File.file?(path) && File.executable?(path) && trees.none? { |tree| within?(real(path), tree) } }
+        .find { |path| File.file?(path) && File.executable?(path) && !held?(real(path), trees) }
     rescue SystemCallError
       nil
     end
@@ -216,6 +216,24 @@ module Reanimator
 
     # As bytes, since a path need not be text.
     def within?(path, dir) = path.to_s.b == dir.b || path.to_s.b.start_with?("#{dir}/".b)
+
+    # Whether a place is in one of these directories, by name or because a
+    # directory above it is the same one: macOS shows /Users under
+    # /System/Volumes/Data as well, and a bind mount gives a second name too.
+    def held?(place, dirs)
+      return true if dirs.any? { |dir| within?(place, dir) }
+
+      known = dirs.filter_map { |dir| identity_of(dir) }
+      above = [place.to_s]
+      above << File.dirname(above.last) until ["/", "."].include?(above.last)
+      above.any? { |dir| dir != "/" && known.include?(identity_of(dir)) }
+    end
+
+    def identity_of(path)
+      File.stat(path).then { |stat| [stat.dev, stat.ino] }
+    rescue SystemCallError
+      nil
+    end
 
     def real(path)
       File.realpath(path)

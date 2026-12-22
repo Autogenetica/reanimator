@@ -26,6 +26,7 @@ module Reanimator
           "Trigger:  #{@run.trigger}",
           "Policy:   #{@run.policy_version}"
         ]
+        lines << "Mode:     #{@run.mode}" if @run.mode
         lines << "Objective: #{@run.objective.id} — #{@run.objective.claim}" if @run.objective
         lines << "Agent:    #{@run.provider}" if @run.provider
         lines << "Evidence: #{@run.pre_state} → #{@run.post_state}" if @run.post_state

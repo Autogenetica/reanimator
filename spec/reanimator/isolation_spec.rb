@@ -233,6 +233,26 @@ RSpec.describe Reanimator::Isolation do
     described_class.copy(copied, links_of: checkout) { |copy| expect(File.dirname(copy)).to eq("/tmp") }
   end
 
+  it "makes no copy inside a checkout that is itself a temporary directory" do
+    tmp = File.realpath("/tmp")
+    allow(Dir).to receive(:tmpdir).and_return("/tmp")
+    expect(described_class.temporary_directory(tmp)).to eq("/var/tmp")
+    expect { described_class.temporary_directory("/") }.to raise_error(Reanimator::PolicyViolation, /holds every temporary directory/)
+  end
+
+  # Review of #36, round 11: a copy never has a .git, so its links were
+  # taken for ones the first copy was made without.
+  it "gives a copy of a copy none of the links of the checkout's .git" do
+    allow(Reanimator.logger).to receive(:warn)
+    checkout, copied = make_repo(files: {".git/hooks/x" => "", "a" => ""}), make_repo(files: {"a" => ""})
+    ["#{checkout}/.git/hooks/post", "#{checkout}/out"].each { |link| File.symlink("/usr", link) }
+    linked = make_repo(files: {"a" => ""})
+    File.symlink("#{checkout}/.git", "#{linked}/.git")
+
+    expect(described_class.links_missing(copied, checkout)).to eq("out" => "/usr")
+    expect(described_class.links_missing(copied, linked)).to eq({})
+  end
+
   it "names files in a warning whatever their encodings" do
     expect(described_class.names(["caf\u00e9", "caf\xE9", "caf\xE9".b, "\e[31m"])).to eq("caf\u00e9, caf?, ?[31m")
   end

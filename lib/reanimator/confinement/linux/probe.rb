@@ -192,7 +192,7 @@ module Reanimator
           home = Linux.home_of(environment)
           return unless home
 
-          kept = Linux.toolchain(environment).filter_map { |path| Linux.real(path) }
+          kept = Linux.toolchain(own_environment).filter_map { |path| Linux.real(path) }
           Dir.children(home).sort.map { |name| File.join(home, name) }
             .find { |entry| kept.none? { |path| Linux.inside?(path, entry) } }
         end

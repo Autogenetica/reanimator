@@ -168,6 +168,17 @@ RSpec.describe Reanimator::Git do
       Dir.chdir("/") { expect(described_class.trusted_path(asked)).to eq(["#{here}/bin", "/usr/bin"]) }
     end
 
+    it "are known by any name their directory has, as macOS and a bind mount give a second" do
+      root = File.realpath(make_repo(files: {".git/HEAD" => "", "bin/git" => ""}))
+      File.chmod(0o755, "#{root}/bin/git")
+      stub_const("ENV", ENV.to_h.merge("PATH" => "/other#{root}/bin:/usr/bin"))
+      expect(described_class.trusted_path(root)).to eq(["/other#{root}/bin", "/usr/bin"])
+      allow(described_class).to receive(:identity_of).and_wrap_original { |identity, path| identity.call(path.delete_prefix("/other")) }
+      expect(described_class.trusted_path(root)).to eq(["/usr/bin"])
+      expect(described_class.held?("/other#{root}/bin/git", [root])).to be(true)
+      expect(described_class.held?("/usr/bin", ["/"])).to be(false)
+    end
+
     it "are all named before the first is read" do
       ran = File.join(make_repo, "ran")
       first, second = 2.times.map { File.realpath(make_repo(files: {"a" => "", "bin/git" => "#!/bin/sh\necho \"$*\" >> #{ran}\nexec /usr/bin/git \"$@\"\n"})) }

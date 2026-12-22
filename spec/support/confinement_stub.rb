@@ -20,7 +20,7 @@ module ConfinementStub
 
     def description = "confined to its workspace by a stand-in backend"
 
-    def reaches?(_path, _origin) = true
+    def reaches?(_path, _origin, secrets:) = true
 
     def prefix(**plan)
       @calls << plan

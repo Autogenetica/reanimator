@@ -80,7 +80,7 @@ disclosure timeline.
     anyway, and nothing behind them is writable, so a check that writes to a
     `log` linked outside fails there. One that leads to where the check has
     a private directory instead (`/tmp`, the hidden home) is left out, as is
-    one that leads to nothing. None of them
+    one that leads to nothing or to a declared secret. None of them
     chooses what is bound back: a toolchain directory that is reached through
     the repository's own files is not. For an unconfined check they are left
     out of the copy.
@@ -196,7 +196,8 @@ disclosure timeline.
     without unprivileged user namespaces, or running as root), Reanimator
     refuses to execute and says why.
   - `balanced` and `custom` confine where it is proven and otherwise run
-    checks unconfined, and the `Mode:` line says so. Such a check runs as
+    checks unconfined, and the `Mode:` line says so, in the reports of
+    `baseline`, `portfolio`, `gates` and `repair`. Such a check runs as
     you, can read your home directory and Reanimator's own environment
     (`/proc/<ppid>/environ`, `ps eww`), write outside its copy and signal
     your processes, and a process it starts in a session of its own can

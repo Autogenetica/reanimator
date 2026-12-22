@@ -296,6 +296,7 @@ bounded, in a disposable copy, so an upstream change triggers downstream checks
 ```console
 $ reanimator gates ~/src/* --execute
 Family gates — slimer
+Mode: executed (bounded, read-only; network not restricted; …; confined to its workspace by Linux namespaces, …)
   ✗ slimer -> slimer-example-docker (deployment example) — bin/smoke failed.
 BROKEN EDGE: slimer -> slimer-example-docker (deployment example)
 ```
@@ -510,7 +511,7 @@ clamps to diagnose; merge is always off in v1.
 $ reanimator portfolio ~/src/* --name codenamev
 REANIMATOR BASELINE
 Portfolio: codenamev
-Mode: read-only
+Mode: read-only (planned)
 
 ALIVE
   agentic

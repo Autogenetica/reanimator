@@ -119,9 +119,11 @@ module Reanimator
 
     # Never inside the checkout, where the copy would be copied into itself,
     # nor under /dev, which confinement replaces.
+    # @raise [PolicyViolation] when the checkout holds every such directory
     def temporary_directory(*checkouts)
-      dir = File.realpath(Dir.tmpdir)
-      ([*checkouts.map { |root| File.realpath(root) }, "/dev"].any? { |place| Git.within?(dir, place) }) ? "/tmp" : Dir.tmpdir
+      held = [*checkouts.map { |root| File.realpath(root) }, "/dev"]
+      [Dir.tmpdir, "/tmp", "/var/tmp"].find { |dir| (real = Git.real(dir)) && held.none? { |place| Confinement::Linux.inside?(real, place) } } ||
+        raise(PolicyViolation, "#{names(checkouts)} holds every temporary directory, so no disposable copy can be made outside it.")
     end
 
     # Whether an entry's directory, through every link, is in the copy.
@@ -207,10 +209,11 @@ module Reanimator
         .to_h { |relative| [relative, File.readlink(File.join(top, relative))] }
     end
 
-    # The links of a checkout that a copy of it was made without.
+    # The links of a checkout that a copy of it was made without, but for
+    # those of its .git, which no copy has.
     # @return [Hash{String=>String}] as {drop_links_out}
     def links_missing(copy, checkout)
-      links_in(checkout).reject { |relative| File.join(copy, relative).then { |path| File.symlink?(path) || File.exist?(path) } }
+      links_in(checkout).reject { |relative| relative.b.split("/").first == ".git" || File.join(copy, relative).then { |path| File.symlink?(path) || File.exist?(path) } }
         .to_h { |relative| [relative, File.readlink(File.join(checkout, relative))] }
     end
 

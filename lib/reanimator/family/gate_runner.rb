@@ -46,19 +46,19 @@ module Reanimator
 
       def run_check(gate, member, check)
         boundary = boundary_of(member)
-        return result(gate, :skipped, detail: "Not run in #{member.full_name}: #{boundary.refusal}.") if boundary.refused?
+        return result(gate, :skipped, mode: boundary.mode, detail: "Not run in #{member.full_name}: #{boundary.refusal}.") if boundary.refused?
 
         outcome = Isolation.copy(member.path, secrets: boundary.secrets, links_out: boundary.links_out(member.path)) do |workspace|
           boundary.run(check, workspace: workspace, origin: member.path, timeout: timeout)
         end
 
         if outcome.success?
-          result(gate, :verified, detail: "#{check} passed in #{member.full_name}.", duration: outcome.duration)
+          result(gate, :verified, detail: "#{check} passed in #{member.full_name}.", duration: outcome.duration, mode: boundary.mode)
         elsif (unproven = boundary.unproven(outcome))
-          result(gate, :error, detail: "#{check} in #{member.full_name}: #{unproven}", duration: outcome.duration)
+          result(gate, :error, detail: "#{check} in #{member.full_name}: #{unproven}", duration: outcome.duration, mode: boundary.mode)
         else
           reason = outcome.timed_out? ? "timed out after #{timeout}s" : "failed"
-          result(gate, :failed, detail: "#{check} #{reason} in #{member.full_name}.", duration: outcome.duration)
+          result(gate, :failed, detail: "#{check} #{reason} in #{member.full_name}.", duration: outcome.duration, mode: boundary.mode)
         end
       end
 
@@ -98,9 +98,9 @@ module Reanimator
         result(gate, :missing_evidence, detail: detail)
       end
 
-      def result(gate, status, detail: nil, duration: nil)
+      def result(gate, status, detail: nil, duration: nil, mode: nil)
         GateResult.new(
-          gate: gate, status: status, detail: Printable.text(detail), duration: duration,
+          gate: gate, status: status, detail: Printable.text(detail), duration: duration, mode: mode,
           relationship: family.relationship_between(gate.on, gate.requires_repository)
         )
       end

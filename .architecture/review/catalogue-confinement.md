@@ -140,6 +140,19 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   the check a single program (exec'd, so it is PID 1) and exceed its CPU
   limit; the report must still say why it ended. (#33 r3)
 
+- **A path a library has resolved, or a value it read from the process,
+  stands in for the one that was judged.** Test: for each function that is
+  given an environment, find what it reads from the process instead
+  (`Gem.path`, `Gem.user_dir`, `Dir.home`, `Dir.tmpdir`); set each variable
+  behind it, relative and absolute, to a committed link to `~/.ssh` and to a
+  file, and run the check and the proof. (#36 r9, r11)
+- **Two places decide the same question apart.** Test: where one part says a
+  check can reach a path and another mounts it, find a path they disagree
+  on. (#36 r11)
+- **A command runs checks and does not say how they were held.** Test: run
+  every command that takes `--execute`, and `repair`, on a host that cannot
+  confine, and look for the statement. (#36 r11)
+
 ## Lifetime
 
 - **Interrupting or killing Reanimator leaves the check running.** Test:

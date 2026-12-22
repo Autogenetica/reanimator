@@ -228,12 +228,7 @@ module Reanimator
         needed, declared = declared.partition { |path| needs(path) }
         covering, hidden = declared.partition { |path| inside?(workspace, path) || path == place }
         around, hidden = hidden.partition { |path| inside?(place, path) }
-        chosen, keep = keep.partition { |path| origin && chosen_by_repository?(path, origin) }
-        chosen = chosen.filter_map { |path| real(path) }
-        # What a rejected path leads to stays out by any other name as well.
-        keep = keep.filter_map { |path| real(path) }.reject { |path| chosen.any? { |dir| inside?(path, dir) } }
-          .select { |path| homes.any? { |home| inside?(path, home) && path != home } }
-          .reject { |path| (hidden + around).any? { |secret| inside?(path, secret) } }
+        keep = kept(keep, origin: origin, homes: homes, secrets: hidden + around)
         holding = (origin && inside?(workspace, origin)) ? origin : nil
         # A checkout that holds the workspace stops the check, so it is not
         # searched (it could be all of /tmp).
@@ -264,15 +259,29 @@ module Reanimator
         }
       end
 
+      # The toolchain directories bound back under a home: none the
+      # repository chose, nor what one of those leads to by any other name,
+      # nor any in a declared secret. {reaches?} asks the same.
+      # @param dirs [Array<String>] as written, see {toolchain}
+      # @param secrets [Array<String>] real paths
+      # @return [Array<String>] real paths
+      def kept(dirs, origin:, homes:, secrets: [])
+        dirs = dirs.filter_map { |path| expanded(path) }
+        chosen, dirs = dirs.partition { |path| origin && chosen_by_repository?(path, origin) }
+        chosen = chosen.filter_map { |path| real(path) }
+        dirs.filter_map { |path| real(path) }.reject { |path| (chosen + secrets).any? { |dir| inside?(path, dir) } }
+          .select { |path| homes.any? { |home| inside?(path, home) && path != home } }
+      end
+
       # Whether a toolchain path is one the repository could have pointed
       # elsewhere: it passes through the checkout, whose links are the
       # repository's, or through another repository of this run (around it, or
       # beside it in a portfolio) and out again. The checkout's own directories are in the copy, so nothing is lost.
       def chosen_by_repository?(path, origin)
         steps = steps(File.expand_path(path))
-        return true if steps.any? { |step| inside?(step, origin) }
+        return true if steps.any? { |step| Git.held?(step, [origin]) }
 
-        Git.repositories(origin).any? { |tree| steps.any? { |step| inside?(step, tree) } && !inside?(steps.last, tree) }
+        Git.repositories(origin).any? { |tree| steps.any? { |step| Git.held?(step, [tree]) } && !Git.held?(steps.last, [tree]) }
       rescue SystemCallError, ArgumentError
         true
       end
@@ -414,13 +423,19 @@ module Reanimator
       end
 
       # Where a check finds what a link leads to, if it does: not in a
-      # directory the setup replaces, nor in the hidden home outside the
-      # toolchain. The checkout's own places are in the copy.
+      # directory the setup replaces, nor in the hidden home outside what is
+      # {kept}, nor in a declared secret. The checkout's own places are in the
+      # copy.
       # @param path [String] a real path
-      def reaches?(path, origin, env = CheckEnvironment.base)
-        return true if inside?(path, real(origin) || origin)
-        if homes(env).any? { |home| inside?(path, home) }
-          return toolchain(env).any? { |dir| !chosen_by_repository?(dir, origin) && inside?(path, real(dir) || dir) }
+      def reaches?(path, origin, env = CheckEnvironment.base, secrets: Secrets.none)
+        origin = real(origin) || origin
+        return true if inside?(path, origin)
+
+        homes = homes(env)
+        declared = secrets.expanded_paths(env["HOME"].to_s.empty? ? homes.first : env["HOME"]).filter_map { |secret| real(secret) }
+        return false if declared.any? { |secret| inside?(path, secret) }
+        if homes.any? { |home| inside?(path, home) }
+          return kept(toolchain(env), origin: origin, homes: homes, secrets: declared).any? { |dir| inside?(path, dir) }
         end
 
         %w[/tmp /var/tmp /dev/shm].filter_map { |dir| real(dir) }.none? { |dir| inside?(path, dir) }
@@ -493,26 +508,32 @@ module Reanimator
       end
 
       # Directories a Ruby check needs that may live under $HOME, and only
-      # these: the running Ruby's prefix, its gem directories (Gem.path,
-      # GEM_HOME, GEM_PATH), BUNDLE_PATH, RBENV_ROOT and RUBY_ROOT, and the
-      # root of a version manager behind a `shims` PATH entry (rbenv's and
-      # asdf's shims call into it). Other PATH directories under home, such
-      # as ~/bin, stay hidden. Known credential files inside these are masked
-      # again ({credential_files}).
+      # these: the running Ruby's prefix, its gem directories ({gem_path}),
+      # BUNDLE_PATH, RBENV_ROOT and RUBY_ROOT, and the root of a version
+      # manager behind a `shims` PATH entry (rbenv's and asdf's shims call
+      # into it). Other PATH directories under home, such as ~/bin, stay
+      # hidden. Known credential files inside these are masked again
+      # ({credential_files}).
+      # @return [Array<String>] absolute, and otherwise as written
       def toolchain(env)
-        [RbConfig::CONFIG["prefix"], *gem_path(env), env["GEM_HOME"], *CheckEnvironment.entries(env["GEM_PATH"]),
-          env["BUNDLE_PATH"], env["RUBY_ROOT"], *manager_roots(env)].compact.reject(&:empty?)
+        [RbConfig::CONFIG["prefix"], *gem_path(env), env["BUNDLE_PATH"], env["RUBY_ROOT"], *manager_roots(env)]
+          .filter_map { |path| expanded(path) }.uniq
       end
 
-      # Where RubyGems looks for gems by default, and where this process
-      # does, which `bundle exec` may have pointed at the bundle a check needs
-      # too. Not for the proof: that can be the repository's. GEM_HOME and
-      # GEM_PATH are left to the caller, as written: RubyGems resolves links,
-      # and a path that has been resolved no longer says that it went through
-      # the repository.
+      # Where RubyGems looks for gems: what the environment names, what this
+      # process's own does, which `bundle exec` has pointed at the bundle a
+      # check needs too, and the defaults, one of which follows HOME and
+      # XDG_DATA_HOME. Every one is as written. Never Gem.path, Gem.dir or
+      # Gem::PathSupport: they resolve links, and a resolved path no longer
+      # says that it went through the repository.
+      #
+      # For the proof, only this Ruby's own: the rest is read from this
+      # process, whatever `env` holds, and may lead into the repository.
       def gem_path(env)
-        path = Gem::PathSupport.new(env.except("GEM_HOME", "GEM_PATH")).path
-        env.key?(PROOF) ? path : (path | Gem.path)
+        return [Gem.default_dir] if env.key?(PROOF)
+
+        [env, ENV].flat_map { |from| [from["GEM_HOME"], *CheckEnvironment.entries(from["GEM_PATH"])] }
+          .concat(Gem.default_path).filter_map { |path| expanded(path) }.uniq
       end
 
       # The roots of version managers: RBENV_ROOT, and what stands above a
@@ -643,10 +664,10 @@ module Reanimator
         (cached + around).filter_map { |path| real(path) }.uniq
       end
 
-      # GEM_HOME, the gem path, BUNDLE_PATH, and the gem directories of
+      # The gem path, BUNDLE_PATH, and the gem directories of
       # every Ruby of a version manager whose root is bound back.
       def gem_dirs(env)
-        [env["GEM_HOME"], *gem_path(env), *CheckEnvironment.entries(env["GEM_PATH"]), expanded(env["BUNDLE_PATH"]),
+        [*gem_path(env), expanded(env["BUNDLE_PATH"]),
           *installed_rubies(env).flat_map { |ruby| Dir.glob("lib/ruby/gems/*", base: ruby).map { |dir| File.join(ruby, dir) } }]
       end
 

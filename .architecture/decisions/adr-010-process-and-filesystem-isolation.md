@@ -490,7 +490,9 @@ failure.
       proof is now planned from the account's home and what it plants, never
       from the variables a run is planned from, since `balanced` runs
       unconfined where it fails. TMPDIR was one more (round 9): the proof's
-      files, and the setup's, are made in `/tmp`. What a repository puts in the way of a
+      files, and the setup's, are made in `/tmp`. RubyGems' default path was
+      another (round 11), read from Reanimator's own process whatever the
+      proof was given: the proof takes only this Ruby's own gem directory. What a repository puts in the way of a
       check's own setup makes that check an error. Every path goes through
       the manifests, whatever bytes it holds, and no system program or
       library is taken for a credential file.
@@ -588,7 +590,9 @@ failure.
     checkout's `bin/git` ran. It is asked of the run now (`Git.distrust`):
     every repository named to the command, before any is read, the one
     Reanimator was started in, and every one that owns or contains them. The
-    rule for what is bound back asks the same.
+    rule for what is bound back asks the same. Round 11 named the checkout
+    as macOS also does, under `/System/Volumes/Data`: a directory is compared
+    by what it is, not only by its name.
 
 25. **A confined check runs in the copy, mounted at the checkout's path.**
     The setup moves the copy over the checkout and starts the check there,
@@ -622,7 +626,13 @@ failure.
       same on main. Round 9 got them again: RubyGems resolves GEM_HOME, and
       the resolved path, `~/.ssh`, no longer said how it was reached. Paths
       are judged as they were written, and what a rejected one leads to is
-      rejected by every name.
+      rejected by every name. Round 11 got them through RubyGems once more:
+      its default path follows `XDG_DATA_HOME` and `HOME`, and `Gem.path`
+      gives that resolved too; and a relative `GEM_HOME` was rejected without
+      what it led to. No path RubyGems has resolved is used now. The
+      variables and its defaults are read as written and made absolute, and
+      one list (`Linux.kept`) decides what is bound back and which links are
+      worth putting back.
     - **A repair's patch is graded in the checkout's place too.** It is
       graded in a copy of a copy, and until round 9 the second stood in the
       place of the first, so the checkout was in reach and its links went

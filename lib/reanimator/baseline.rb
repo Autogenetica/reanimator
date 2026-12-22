@@ -40,6 +40,11 @@ module Reanimator
     # requires - denied egress, confinement - cannot be had on this host.
     def execution_refused? = boundary&.refused? || false
 
+    # What actually happened: an executed run says whether egress was denied,
+    # whether checks were confined and under which limits, and a refused run
+    # says why nothing ran.
+    def mode = (execution_refused? || executed?) ? boundary.mode : "read-only (planned)"
+
     def egress = boundary&.egress
 
     def confinement = boundary&.confinement

@@ -28,7 +28,7 @@ module Reanimator
           "REANIMATOR BASELINE",
           "Portfolio: #{@name}",
           "Generated: #{@generated_at.strftime("%Y-%m-%d %H:%M %Z")}",
-          "Mode: read-only",
+          *Reports.modes(@baselines.map { |baseline| [baseline.repository.name, baseline.mode] }),
           "",
           "SELECTED FOR CONTINUOUS CARE",
           Reports.count(@baselines.size, "repository", "repositories")

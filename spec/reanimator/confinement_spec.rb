@@ -328,13 +328,24 @@ RSpec.describe Reanimator::Confinement do
         origin = "#{real_home}/work/app"
         File.symlink("../../../.ssh", "#{origin}/.direnv/ruby")
         inside = "#{origin}/.direnv/ruby"
-        allow(Gem).to receive(:path).and_return([File.realpath(inside)]) # as RubyGems has it, from the same variable
+        kept = ->(host) { described_class.layout(workspace: workspace, host: host, secrets: Reanimator::Secrets.none, origin: origin, keep: described_class.toolchain(host))[:keep].grep(/\.ssh/) }
+        here = env.except("GEM_HOME", "GEM_PATH")
 
         {"GEM_HOME" => inside, "GEM_PATH" => "/gems:#{inside}", "BUNDLE_PATH" => inside, "RBENV_ROOT" => inside, "RUBY_ROOT" => inside, "PATH" => "#{inside}/shims:/bin"}.each do |name, value|
-          host = env.merge("GEM_HOME" => inside, name => value)
-          plan = described_class.layout(workspace: workspace, host: host, secrets: Reanimator::Secrets.none, origin: origin, keep: described_class.toolchain(host))
-          expect(plan[:keep].grep(/\.ssh/)).to be_empty, name
+          expect(kept.call(here.merge(name => value))).to be_empty, name
+          relative = value.gsub("#{origin}/", "")
+          stub_const("ENV", ENV.to_h.merge("GEM_HOME" => File.realpath(inside))) # as Bundler sets it, from the same variable
+          Dir.chdir(origin) { expect(kept.call(here.merge(name => relative))).to be_empty, "relative #{name}" } unless name == "PATH"
+          stub_const("ENV", ENV.to_h.except("GEM_HOME"))
         end
+        # Review of round 11: the default path follows XDG_DATA_HOME and HOME.
+        allow(Gem).to receive(:user_dir).and_return(inside)
+        expect(kept.call(here)).to be_empty
+        File.delete(inside)
+        File.symlink("../../../.gem", inside)
+        expect(described_class.toolchain(here)).to include(inside)
+        allow(Gem).to receive(:user_dir).and_return("#{real_home}/.gem/ruby")
+        expect(described_class.layout(workspace: workspace, host: here, secrets: Reanimator::Secrets.none, origin: origin, keep: described_class.toolchain(here))[:keep]).to include("#{real_home}/.gem/ruby")
       end
 
       it "binds back nothing another repository of the run, or a superproject, leads to" do
@@ -370,6 +381,22 @@ RSpec.describe Reanimator::Confinement do
         reaches = ->(path) { described_class.reaches?(path, "#{real_home}/co", env.merge("GEM_HOME" => "#{real_home}/gems")) }
         ["/usr/bin/env", "/srv/shared", "#{real_home}/co/a", "#{real_home}/gems/shared"].each { |path| expect(reaches.call(path)).to be(true), path }
         [File.realpath("/tmp"), "#{File.realpath("/tmp")}/cov", "#{real_home}/scratch", real_home].each { |path| expect(reaches.call(path)).to be(false), path }
+      end
+
+      # Review of #36, round 11: such a link was put back, and dangled.
+      it "takes a link for one a check can follow only where what it leads to is bound back" do
+        real_home = File.realpath(home)
+        FileUtils.mkdir_p(%w[.ssh co gems/private].map { |dir| "#{real_home}/#{dir}" })
+        File.symlink("../.ssh", "#{real_home}/co/ruby")
+        reaches = ->(path, gems, **options) { described_class.reaches?(path, "#{real_home}/co", env.merge("GEM_HOME" => gems), **options) }
+
+        expect(reaches.call("#{real_home}/.ssh", "#{real_home}/co/ruby")).to be(false)
+        host = env.merge("GEM_HOME" => "#{real_home}/co/ruby", "BUNDLE_PATH" => "#{real_home}/.ssh")
+        expect(described_class.reaches?("#{real_home}/.ssh", "#{real_home}/co", host)).to be(false)
+        secrets = Reanimator::Secrets.new(paths: ["~/gems/private", "/usr/bin"])
+        expect(reaches.call("#{real_home}/gems/private", "#{real_home}/gems", secrets: secrets)).to be(false)
+        expect(reaches.call(File.realpath("/usr/bin/env"), "#{real_home}/gems", secrets: secrets)).to be(false)
+        expect(reaches.call("#{real_home}/gems", "#{real_home}/gems", secrets: secrets)).to be(true)
       end
 
       it "makes nothing of the setup's where TMPDIR says" do
@@ -440,11 +467,15 @@ RSpec.describe Reanimator::Confinement do
       end
 
       it "looks for gems where this process does too, but not to plan the proof" do
-        allow(Gem).to receive(:path).and_return(["/repository/vendor/bundle"])
-        expect(described_class.gem_path({})).to include("/repository/vendor/bundle")
-        expect(described_class.gem_path({described_class::PROOF => "1"})).not_to include("/repository/vendor/bundle")
-        gems = File.realpath(make_repo) # named by the caller, as written, and never resolved here
-        expect(described_class.gem_path({"GEM_HOME" => gems, "GEM_PATH" => gems})).not_to include(gems)
+        stub_const("ENV", ENV.to_h.merge("GEM_HOME" => "/repository/vendor/bundle", "GEM_PATH" => "/repository/gems"))
+        allow(Gem).to receive(:user_dir).and_return("/repository/.data/gem")
+        expect(described_class.gem_path({"GEM_PATH" => "/a:/b"})).to include("/a", "/b", "/repository/vendor/bundle", "/repository/gems", "/repository/.data/gem", Gem.default_dir)
+        expect(described_class.gem_path({described_class::PROOF => "1"})).to eq([Gem.default_dir])
+        gems = make_repo # and never resolves one
+        File.symlink("/usr", "#{gems}/link")
+        found = described_class.gem_path({"GEM_HOME" => "#{gems}/link"})
+        expect(found).to include("#{gems}/link")
+        expect(found).not_to include("/usr")
       end
 
       it "looks for the gemrc a distribution's Ruby reads" do
@@ -703,6 +734,11 @@ RSpec.describe Reanimator::Confinement do
       ["#{repo}/.bundle/config", "#{repo}/rc", "#{repo}/gems/cache/bundler/git/x/config", "#{repo}/home/.gemrc", "#{repo}/home/.netrc"].each { |link| File.symlink("/usr/bin/mount", link) }
       allow(Reanimator::CheckEnvironment).to receive(:base).and_return(Reanimator::CheckEnvironment.base.merge("BUNDLE_APP_CONFIG" => "#{repo}/.bundle",
         "GEM_HOME" => "#{repo}/gems", "GEM_PATH" => "#{repo}/gems", "BUNDLE_PATH" => "#{repo}/gems", "GEMRC" => "#{repo}/rc", "RBENV_ROOT" => "#{repo}/rbenv", "HOME" => "#{repo}/home"))
+      # What this process's own environment leads RubyGems to, whatever the
+      # probe is given (round 11): a file in home, which cannot be bound back.
+      account = Reanimator::Confinement::Linux.homes({}).first
+      File.symlink(Dir.children(account).sort.map { |name| File.join(account, name) }.find { |path| File.file?(path) }, "#{repo}/user-gems")
+      allow(Gem).to receive(:user_dir).and_return("#{repo}/user-gems")
       File.symlink("/dev/shm", "#{repo}/tmp")
       allow(Dir).to receive(:tmpdir).and_return("#{repo}/tmp")
       planned = []

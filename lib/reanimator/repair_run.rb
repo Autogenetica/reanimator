@@ -180,7 +180,7 @@ module Reanimator
         outcome: outcome, repository: @contract.repository, policy_version: @contract.policy_version,
         trigger: @trigger, objective: objective, provider: provider, access: {tools: tools},
         pre_state: pre&.state&.to_sym, post_state: post&.state&.to_sym,
-        cost_usd: cost, proposed_change: proposed_change, reason: reason
+        cost_usd: cost, proposed_change: proposed_change, reason: reason, mode: (post || pre)&.mode
       )
     end
   end

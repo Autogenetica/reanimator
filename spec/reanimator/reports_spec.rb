@@ -57,6 +57,18 @@ RSpec.describe "reports" do
       expect(out).to include("UNPROVEN", "SLEEPING")
       expect(out).to include("NO SOURCE CHANGES WERE MADE", "No coding agent was required.")
     end
+
+    # Review of #36, round 11: it said "read-only" of checks that had run
+    # unconfined.
+    it "says how the checks of each repository ran" do
+      files = ->(posture) { {".reanimator.yml" => "version: 1\nintent: maintain\nprofile: generic\nsecurity: {posture: #{posture}}\nacceptance:\n  checks:\n    - {id: t, claim: c, run: 'true', required: true}\n"} }
+      unconfinable("no namespaces here")
+      paths = make_portfolio({"open" => files.call("balanced"), "held" => files.call("strict")})
+      open, held = paths.map { |path| Reanimator.baseline(path, execute: true) }
+
+      expect(described_class.new([open]).render).to match(/^Mode: executed .*not confined \(no namespaces here\)/)
+      expect(described_class.new([open, held]).render).to match(/^Mode:\n  open: executed .*not confined.*\n  held: not executed — the strict posture requires/)
+    end
   end
 
   describe Reanimator::Reports::Inventory do

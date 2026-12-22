@@ -52,6 +52,9 @@ module Reanimator
       "#{egress.reason}; #{confinement.reason}; #{limits.describe(confined: confinement.confined?)}"
     end
 
+    # What a run held by this did, as a report's Mode line states it.
+    def mode = refused? ? "not executed — #{refusal}" : "executed (bounded, read-only; #{summary})"
+
     # Whether checks run confined, in the copy but at the checkout's path.
     def confined? = confinement.confined?
 
@@ -60,7 +63,7 @@ module Reanimator
     # @return [Proc, nil]
     def links_out(origin)
       origin = File.expand_path(checkout || origin)
-      ->(target) { confinement.backend.reaches?(target, origin) } if confined?
+      ->(target) { confinement.backend.reaches?(target, origin, secrets: secrets) } if confined?
     end
 
     # Runs one command inside the boundary.

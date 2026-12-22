@@ -37,6 +37,13 @@ RSpec.describe Reanimator::RepairRun do
     expect(run_for(path).outcome).to eq(:no_op)
   end
 
+  it "says how its checks were held" do
+    unconfinable("no namespaces here")
+    run = run_for(broken_repo(repair: :allowed))
+    expect(Reanimator::Reports::Run.new(run).render).to match(/^Mode:     executed .*not confined \(no namespaces here\)/)
+    expect(run.to_h[:mode]).to eq(run.mode)
+  end
+
   it "escalates when repair autonomy is not enabled" do
     run = run_for(broken_repo(repair: :disabled))
     expect(run.outcome).to eq(:escalation)
