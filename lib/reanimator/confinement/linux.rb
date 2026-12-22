@@ -514,10 +514,9 @@ module Reanimator
       # into it). Other PATH directories under home, such as ~/bin, stay
       # hidden. Known credential files inside these are masked again
       # ({credential_files}).
-      # @return [Array<String>] absolute, and otherwise as written
+      # @return [Array<String>] as written, for {kept} to judge
       def toolchain(env)
-        [RbConfig::CONFIG["prefix"], *gem_path(env), env["BUNDLE_PATH"], env["RUBY_ROOT"], *manager_roots(env)]
-          .filter_map { |path| expanded(path) }.uniq
+        [RbConfig::CONFIG["prefix"], *gem_path(env), env["BUNDLE_PATH"], env["RUBY_ROOT"], *manager_roots(env)].compact.uniq
       end
 
       # Where RubyGems looks for gems: what the environment names, what this

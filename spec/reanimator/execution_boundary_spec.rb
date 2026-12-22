@@ -37,6 +37,14 @@ RSpec.describe Reanimator::ExecutionBoundary do
 
   # Review of #36, round 5: the checks of a run share one copy, and one moved
   # a masked secret's directory for the next to read.
+  it "asks which links a check can follow with the secrets it declares" do
+    backend = confine_with
+    secrets = Reanimator::Secrets.new(paths: ["/srv/private"])
+    allow(backend).to receive(:reaches?).and_return(false)
+    described_class.for(Reanimator::SecurityPosture[:balanced], secrets: secrets).links_out("/co").call("/srv/private")
+    expect(backend).to have_received(:reaches?).with("/srv/private", "/co", secrets: secrets)
+  end
+
   it "keeps a declared secret in the checkout from every check of a run" do
     confine_with
     root = make_repo(files: {"config/master.key" => "K"})
