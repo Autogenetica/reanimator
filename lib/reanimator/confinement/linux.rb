@@ -69,6 +69,10 @@ module Reanimator
         .gem/credentials .local/share/gem/credentials .config/gem/credentials .netrc
       ].freeze
 
+      # Where a version manager keeps its Rubies, under its root: rbenv, and
+      # asdf and mise.
+      RUBY_INSTALLS = %w[versions/* installs/ruby/*].freeze
+
       # What a check is shown in place of a gemrc.
       EMPTY_GEMRC = "--- {}\n"
 
@@ -467,29 +471,41 @@ module Reanimator
       end
 
       # The config of every git source Bundler cached where Reanimator can
-      # tell it installs: GEM_HOME, the gem path, BUNDLE_PATH (from the
-      # environment, a located config file or one of the checkout's own),
-      # every Ruby of a version manager whose root is bound back, and
-      # Bundler's user cache under each home, BUNDLE_USER_HOME or
-      # BUNDLE_USER_CACHE. The bare clone's `url` holds the credential
-      # Bundler fetched it with. A path the checkout names is only filtered
-      # for what it holds, never bound back.
+      # tell it installs or caches. The bare clone's `url` holds the
+      # credential Bundler fetched it with.
       def git_caches(env, homes = homes(env), origin: nil)
-        configs = bundler_configs(env, homes) + (origin ? BundlerConfig.under(origin, app_config: env["BUNDLE_APP_CONFIG"]) : [])
-        configured = configs.flat_map { |path| BundlerConfig.install_paths(BundlerConfig.read(path)&.text) }
-        dirs = [env["GEM_HOME"], *Gem.path, *env["GEM_PATH"].to_s.split(File::PATH_SEPARATOR), expanded(env["BUNDLE_PATH"]),
-          *configured, *installed_rubies(env).flat_map { |ruby| Dir.glob("lib/ruby/gems/*", base: ruby).map { |dir| File.join(ruby, dir) } },
-          expanded(env["BUNDLE_USER_HOME"]), expanded(env["BUNDLE_USER_CACHE"]), *homes.map { |home| File.join(home, ".bundle") }]
+        dirs = gem_dirs(env) + configured_dirs(env, homes, origin) + user_cache_dirs(env, homes)
         dirs.filter_map { |dir| real(dir.to_s) }.uniq.flat_map { |dir| BundlerConfig.git_caches_in(dir) }
           .filter_map { |path| real(path) }.uniq
       end
 
-      # Every Ruby installed under a version manager's root that
-      # {toolchain} binds back whole: rbenv's versions/*, and asdf's and
-      # mise's installs/ruby/*.
+      # GEM_HOME, the gem path, BUNDLE_PATH, and the gem directories of
+      # every Ruby of a version manager whose root is bound back.
+      def gem_dirs(env)
+        [env["GEM_HOME"], *Gem.path, *env["GEM_PATH"].to_s.split(File::PATH_SEPARATOR), expanded(env["BUNDLE_PATH"]),
+          *installed_rubies(env).flat_map { |ruby| Dir.glob("lib/ruby/gems/*", base: ruby).map { |dir| File.join(ruby, dir) } }]
+      end
+
+      # Where a located config file, or one of the checkout's own, has
+      # Bundler install. A path the checkout names is only filtered for what
+      # it holds, never bound back.
+      def configured_dirs(env, homes, origin)
+        configs = bundler_configs(env, homes)
+        configs += BundlerConfig.under(origin, app_config: env["BUNDLE_APP_CONFIG"]) if origin
+        configs.flat_map { |path| BundlerConfig.install_paths(BundlerConfig.read(path)&.text) }
+      end
+
+      # Bundler's user cache, under each home, BUNDLE_USER_HOME or
+      # BUNDLE_USER_CACHE.
+      def user_cache_dirs(env, homes)
+        [expanded(env["BUNDLE_USER_HOME"]), expanded(env["BUNDLE_USER_CACHE"]), *homes.map { |home| File.join(home, ".bundle") }]
+      end
+
+      # Every Ruby installed under a version manager's root, which
+      # {toolchain} binds back whole.
       def installed_rubies(env)
         manager_roots(env).flat_map do |root|
-          %w[versions/* installs/ruby/*].flat_map { |pattern| Dir.glob(pattern, base: root).map { |dir| File.join(root, dir) } }
+          RUBY_INSTALLS.flat_map { |pattern| Dir.glob(pattern, base: root).map { |dir| File.join(root, dir) } }
         end
       end
 
