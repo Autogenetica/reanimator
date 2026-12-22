@@ -131,6 +131,20 @@ RSpec.describe Reanimator::Isolation do
     expect(File.read("#{root}/settings")).to eq(config)
   end
 
+  it "leaves the credential out of the files beside a loop of links, which it survives" do
+    allow(Reanimator.logger).to receive(:warn)
+    config = %(BUNDLE_X__COM: "x:APPTOKEN"\n)
+    git = "[http]\n\textraheader = APPTOKEN\n"
+    root = File.realpath(make_repo(files: {"s1" => config, "s2" => git, "a/.bundle/x" => "", "v/cache/bundler/git/g-1/x" => "", "loops/x" => ""}))
+    {"a/.bundle/config" => "#{root}/s1", "v/cache/bundler/git/g-1/config" => "#{root}/s2", "v/cache/bundler/git/bad" => "bad",
+     "loops/.bundle" => ".bundle", "loops/cache" => "cache", "loops/config" => "config", "loops/ci" => "ci"}.each { |link, target| File.symlink(target, "#{root}/#{link}") }
+
+    described_class.copy(root, app_config: "ci") do |copy|
+      expect(File.read("#{copy}/s1")).to eq("")
+      expect(File.read("#{copy}/s2")).to eq("[http]\n")
+    end
+  end
+
   # Review of #36, round 3: these kept a token, or stopped every run.
   it "leaves the credential out of a bare clone in vendor/cache, a nested checkout and a read-only config" do
     allow(Reanimator.logger).to receive(:warn)

@@ -164,10 +164,10 @@ module Reanimator
     # are listed too, so a caller can replace one.
     # @return [Array<String>] absolute paths
     def under(root, app_config: nil)
-      patterns = ["**/.bundle/config"]
+      places = [".bundle/config"]
       app_config = Pathname.new(app_config.b).cleanpath.to_s if relative?(app_config)
-      patterns << "**/#{app_config.gsub(/[*?\[\]{}\\]/) { |c| "\\#{c}" }}/config" if relative?(app_config) && !app_config.start_with?("..")
-      (in_tree(root, patterns) + in_tree(root, ["**/config"]).select { |path| written_by_bundler?(path) }).uniq
+      places << "#{app_config}/config" if relative?(app_config) && !app_config.start_with?("..")
+      (in_tree(root, places) + in_tree(root, ["config"]).select { |path| written_by_bundler?(path) }).uniq
     end
 
     # Whether a file named `config` starts as Bundler writes one, so a
@@ -185,8 +185,8 @@ module Reanimator
     # known by the HEAD beside it. A nested .git is one too: actions/checkout
     # leaves a token in its `extraheader`.
     def git_caches_under(root)
-      in_tree(root, ["**/cache/bundler/git/*/config"]) +
-        in_tree(root, ["**/config", "**/config.worktree"], git: true).select { |path| File.file?(File.join(File.dirname(path), "HEAD")) }
+      in_tree(root, ["cache/bundler/git/*/config"]) +
+        in_tree(root, ["config", "config.worktree"], git: true).select { |path| File.file?(File.join(File.dirname(path), "HEAD")) }
     end
 
     # Every cached git source's config Bundler keeps directly under an
@@ -230,12 +230,32 @@ module Reanimator
       []
     end
 
+    # Every file or link at one of these places in any directory of a tree. A
+    # part of a place may be a link, or `*`. Walked rather than globbed: on
+    # Linux Dir.glob raises at a loop of links, and one that a repository
+    # commits must neither stop the run nor hide the files beside it.
     # Names are compared as bytes, since a file name need not be text.
-    def in_tree(root, patterns, git: false)
-      patterns.flat_map { |pattern| Dir.glob(pattern, File::FNM_DOTMATCH, base: root) }.uniq
-        .reject { |relative| !git && relative.b.split("/").include?(".git") }
-        .map { |relative| File.join(root.b, relative.b) }
-        .select { |path| File.symlink?(path) || File.file?(path) }
+    def in_tree(root, places, git: false)
+      directories = Dir.glob("**/*", File::FNM_DOTMATCH, base: root).map(&:b)
+        .select { |relative| git || !relative.split("/").include?(".git") }
+        .map { |relative| File.join(root.b, relative) }.select { |path| File.directory?(path) && !File.symlink?(path) }
+      [root.b, *directories.map { |path| path.delete_suffix("/.") }].uniq
+        .flat_map { |dir| places.flat_map { |place| at(dir, place.b.split("/")) } }.uniq
+    end
+
+    def at(dir, parts)
+      name, *rest = parts
+      names = (name == "*") ? children(dir) : [name]
+      paths = names.map { |entry| File.join(dir, entry) }
+      return paths.flat_map { |path| at(path, rest) } unless rest.empty?
+
+      paths.select { |path| File.symlink?(path) || File.file?(path) }
+    end
+
+    def children(dir)
+      Dir.children(dir).map(&:b)
+    rescue SystemCallError
+      []
     end
 
     def relative?(app_config) = !app_config.to_s.empty? && !app_config.start_with?("/")
