@@ -59,15 +59,31 @@ say() { [ "$quiet" = 1 ] || printf '%s\n' "$*"; }
 problem() { printf 'reanimator safety: %s\n' "$*"; problems=$((problems + 1)); }
 problems=0
 
+# Whether checking out a branch could change an installed file: its directory
+# is this checkout's, or is setup's own and a link. (~/.local/bin may well be
+# a link, into dotfiles say.)
+changeable() {
+  local dir top
+  [ ! -L "$SHARE" ] || [ "$(dirname "$1")" != "$SHARE" ] || return 0
+  dir=$(cd "$(dirname "$1")" 2>/dev/null && pwd -P) || return 1
+  top=$(cd "$root" && pwd -P)
+  case "$dir/" in "$top"/*) return 0 ;; *) return 1 ;; esac
+}
+
 install_from_main() {
   local path=$1 target=$2 tmp
   tmp=$(mktemp)
   if ! git -C "$root" show "$main:$path" >"$tmp" 2>/dev/null; then
     rm -f "$tmp"
-    echo "setup: origin/main has no $path yet; merge the safety PR first" >&2
+    echo "setup: could not read $path from origin/main (${main:0:7})" >&2
     exit 1
   fi
   mkdir -p "$(dirname "$target")"
+  if changeable "$target"; then
+    echo "setup: $target is reached through a link, or is in this checkout, where a branch could change it; refusing to install there" >&2
+    rm -f "$tmp"
+    exit 1
+  fi
   if [ -L "$target" ] || [ -d "$target" ]; then
     echo "setup: $target is a symlink or a directory; refusing to write through it" >&2
     rm -f "$tmp"
@@ -119,10 +135,14 @@ check_installed() {
   local name=$1 target=$2
   if [ -L "$target" ]; then
     problem "the installed $name is a symlink, so what it points to can change it: remove it and run script/safety/setup"
+  elif changeable "$target"; then
+    problem "the installed $name is reached through a link, or is in this checkout, where a branch can change it: remove the link and run script/safety/setup"
   elif [ ! -x "$target" ]; then
     problem "$name is not installed: run script/safety/setup"
   elif [ -z "$main" ]; then
     problem "origin/main was never fetched here, so the installed $name cannot be checked: run script/safety/setup"
+  elif ! git -C "$root" cat-file -e "$main:script/safety/$name" 2>/dev/null; then
+    problem "could not read $name from origin/main (${main:0:7}), so the installed one cannot be checked: run script/safety/setup"
   elif git -C "$root" show "$main:script/safety/$name" 2>/dev/null | cmp -s - "$target"; then
     say "ok         $name installed and matches origin/main (${main:0:7}, as last fetched)"
   else
@@ -159,7 +179,8 @@ within_5s() {
     if (!$pid) { setpgrp; exec @ARGV; exit 127 }
     $SIG{ALRM} = sub { kill "KILL", -$pid, $pid };
     alarm 5;
-    1 while waitpid($pid, 0) == -1 && $!{EINTR};' "$@" 2>/dev/null || true
+    1 while waitpid($pid, 0) == -1 && $!{EINTR};
+    kill "KILL", -$pid; # a helper it left would hold our output open' "$@" 2>/dev/null || true
 }
 if command -v orb >/dev/null 2>&1; then
   config=$(within_5s orb config show)

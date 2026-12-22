@@ -264,6 +264,10 @@ command="$*"
 
 # Run origin/main's copy of this script unless this one is it (or --self).
 if [ -z "${REANIMATOR_REVIEW_SEED_KEY:-}" ]; then
+  # Without a remote called origin, git would take the word for a directory,
+  # and the tree under review can hold a repository there.
+  git -C "$checkout" config --get remote.origin.url >/dev/null ||
+    fail "this checkout has no remote called origin, so there is no main to trust"
   git -C "$checkout" fetch --quiet origin "+refs/heads/main:$MAIN" 2>/dev/null ||
     echo "script/review/linux: warning: could not fetch origin/main; trusting the last one fetched." >&2
 fi

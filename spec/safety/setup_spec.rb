@@ -173,6 +173,42 @@ RSpec.describe "script/safety" do
         expect_mains_guard
       end
 
+      # `git show :path` reads the index, so an empty commit would let the
+      # checked-out branch vouch for its own guard.
+      it "does not let the checked-out branch vouch for a guard when main was never fetched" do
+        git("checkout", "--quiet", "hostile")
+        git("update-ref", "-d", "refs/remotes/origin/main")
+        FileUtils.rm_f(guard)
+        write("home/.local/share/reanimator-safety/guard", "exit 0\n")
+        out, status = run_script("#{@dir}/repo/script/safety/setup", "--check")
+        expect([status.exitstatus, out]).to match([1, /installed guard cannot be checked/])
+      end
+
+      it "says so when it cannot read main's copy" do
+        write("bin/git", "#!/bin/sh\ncase \"$*\" in *cat-file*|*' show '*) exit 1 ;; esac\nPATH=\"${PATH#*:}\" exec git \"$@\"\n")
+        expect(run_script("#{@dir}/repo/script/safety/setup", "--check").first).to include("could not read guard from origin/main")
+        expect(run_script("#{@dir}/repo/script/safety/setup").first).to include("could not read script/safety/guard from origin/main")
+      end
+
+      it "neither installs nor vouches for a guard a checkout can change" do
+        share = File.dirname(guard)
+        FileUtils.rm_rf(share)
+        File.symlink("#{@dir}/repo/script/safety", share)
+        expect(run_script("#{@dir}/repo/script/safety/setup", "--check").first).to include("guard is reached through a link")
+        out, status = run_script("#{@dir}/repo/script/safety/setup")
+        expect([status.exitstatus, out]).to match([1, /refusing to install there/])
+
+        FileUtils.rm_f(share)
+        FileUtils.cp_r("#{@dir}/repo/script/safety", "#{@dir}/elsewhere") # another worktree, say
+        File.symlink("#{@dir}/elsewhere", share)
+        expect(run_script("#{@dir}/repo/script/safety/setup", "--check").first).to include("guard is reached through a link")
+
+        FileUtils.rm_f(share)
+        FileUtils.rm_rf("#{@dir}/home/.local/bin")
+        File.symlink("#{@dir}/repo/script/safety", "#{@dir}/home/.local/bin")
+        expect(run_script("#{@dir}/repo/script/safety/setup").first).to match(/claude-safe is reached.*refusing to install/)
+      end
+
       it "ignores a replace ref" do
         git("replace", "main", "hostile")
         expect_mains_guard
@@ -186,6 +222,8 @@ RSpec.describe "script/safety" do
         end
         expect_mains_guard(GIT_DIR: "#{@dir}/other/.git")
         expect_mains_guard(GIT_REFERENCE_BACKEND: "files://#{@dir}/other/.git")
+        git("push", "--quiet", "--no-verify", "origin", "hostile:refs/namespaces/x/refs/heads/main")
+        expect_mains_guard(GIT_NAMESPACE: "x")
       end
 
       it "installs the newest main in a clone that follows another branch" do
@@ -214,12 +252,21 @@ RSpec.describe "script/safety" do
         FileUtils.rm_f(guard)
         File.symlink("#{@dir}/repo/script/safety/guard", guard)
         expect(run_script("#{@dir}/repo/script/safety/setup", "--check").first).to include("installed guard is a symlink")
+        out, status = run_script("#{@dir}/repo/script/safety/setup")
+        expect([status.exitstatus, out]).to match([1, /refusing to write/])
         FileUtils.rm_f(guard)
         FileUtils.mkdir_p(guard)
         out, status = run_script("#{@dir}/repo/script/safety/setup")
         expect([status.exitstatus, out]).to match([1, /refusing to write/])
         expect(Dir.children(guard)).to be_empty
       end
+    end
+
+    it "does not wait for a helper that outlives an OrbStack command" do
+      tool("orb", "[ \"$1\" != status ] || { echo Stopped; exit; }; printf 'cpu: 8\\nmemory_mib: 16384\\n'; sleep 30 &")
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      expect(check("--quiet").first).to eq("")
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 20
     end
 
     it "gives up on an OrbStack that hangs and ignores the alarm" do

@@ -152,6 +152,10 @@ module Review
       else
         warn "mutate: main and the default source tree come from #{root} (REANIMATOR_REVIEW_ROOT)."
       end
+      # Without a remote called origin, git would take the word for a
+      # directory, and the tree under review can hold a repository there.
+      system("git", "-C", root, "config", "--get", "remote.origin.url", out: File::NULL) or
+        abort "mutate: this checkout has no remote called origin, so there is no main to trust."
       system("git", "-C", root, "fetch", "--quiet", "origin", "+refs/heads/main:#{MAIN}", err: File::NULL) or
         warn "mutate: warning: could not fetch origin/main; trusting the last one fetched."
       if untrusted

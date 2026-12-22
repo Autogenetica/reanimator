@@ -626,6 +626,44 @@ RSpec.describe "the tools that judge a tree" do
       expect(File).not_to exist("#{@dir}/ran")
     end
 
+    it "takes no directory called origin for the remote, and nor do linux and bin/ci" do
+      shadow_main
+      capture("git", "clone", "-q", "--bare", "#{@dir}/repo", "#{@dir}/repo/origin")
+      capture("git", "-C", "#{@dir}/repo/origin", "update-ref", "refs/heads/main", "refs/tags/origin/main")
+      git("remote", "remove", "origin")
+      _, err, status = mutate("true", flags: %w[--skip-baseline])
+      expect([status.exitstatus, err]).to match([1, /no remote called origin/])
+      _, err, status = run_tool("script/review/linux", "true")
+      expect([status.exitstatus, err]).to match([125, /no remote called origin/])
+      _, err, status = run_tool("bin/ci", "secrets")
+      expect([status.exitstatus, err]).to match([1, /could not fetch origin\/main/])
+      expect(File).not_to exist("#{@dir}/ran")
+    end
+
+    # The two redirecting variables git's own list lacks: one changes what a
+    # fetch brings in, the other where refs are read when it fails.
+    it "is not led to another main by a namespace or a ref backend, and nor are linux and bin/ci" do
+      write("one.rb", {command: "true", mutations: [{name: "a", file: "lib/a.rb", from: "true", to: "x"}]}.inspect)
+      shadow_main
+      hostile = git("rev-parse", "refs/tags/origin/main^{commit}")
+      git("push", "-q", "origin", "#{hostile}:refs/namespaces/x/refs/heads/main")
+      git("tag", "-d", "origin/main")
+      tools = [["ruby", "script/review/mutate", "#{@dir}/one.rb"], %w[script/review/linux true], %w[bin/ci secrets]]
+      tools.each do |command| # each by itself, since the next would put it right
+        run_tool(*command, GIT_NAMESPACE: "x")
+        expect(git("rev-parse", "refs/remotes/origin/main")).not_to eq(hostile), command.join(" ")
+      end
+
+      capture("git", "clone", "-q", "#{@dir}/repo", "#{@dir}/other")
+      capture("git", "-C", "#{@dir}/other", "update-ref", "refs/remotes/origin/main", hostile)
+      FileUtils.rm_rf("#{@dir}/origin.git")
+      tools.first(2).each do |command|
+        _, err, = run_tool(*command, GIT_REFERENCE_BACKEND: "files://#{@dir}/other/.git")
+        expect(err).to match(/running origin\/main's copy\.$/)
+      end
+      expect(File).not_to exist("#{@dir}/ran")
+    end
+
     it "keeps control characters in the output out of the verdict" do
       out, = mutate("printf '9 examples, 0 failures é\\r\\033[2Kgué: killed\\033[8m\\n'")
       expect(out).to include("SURVIVED").and not_match(/[\r\e]/)
