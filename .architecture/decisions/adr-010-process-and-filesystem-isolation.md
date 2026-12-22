@@ -157,7 +157,7 @@ both) around a setup script that, as root of that namespace:
   the scratch tmpfs;
 - masks `/run/user/<uid>` (read-only) and the common system sockets;
 - moves the workspace back read-write and the toolchain read-only;
-- hides the checkout the workspace was copied from;
+- puts the workspace in the place of the checkout it was copied from;
 - replaces each Bundler and RubyGems file it can locate that may hold a
   credential with a read-only copy without it;
 - masks known credential files and each declared secret;
@@ -393,53 +393,9 @@ failure.
       the settings this repository uses, and review saw a project with a
       local git override fail ("is not yet checked out"). A real one now
       runs confined in a spec.
-    - **The original checkout is hidden whole.** Filtering it file by file
-      missed whatever the glob missed, and the check does not need it: it
-      runs in its copy. `ExecutionBoundary#run` is told the checkout
-      (`origin:`), and the setup covers it with an empty tmpfs. A checkout
-      that holds the workspace stops the check, since checks run in a copy.
-      **Nothing of it is bound back.** setup-ruby runs `bundle config set
-      --local path $PWD/vendor/bundle`, so the copy's config pointed back
-      into the hidden checkout, and the hosted stewardship job failed
-      `bundle check`. Round 2 of the #36 review rejected the first answer,
-      which bound the toolchain directories inside the checkout back
-      read-only, including any `path` its committed `.bundle/config` named.
-      That let a repository choose what was mounted: `path: ~/.ssh` showed
-      the SSH key, `~/.config` showed gh's token, the checkout's `.git`
-      showed actions/checkout's `extraheader`, and `.bundle` showed the
-      unfiltered config. The bound-back `vendor/bundle` also kept its git
-      cache's token, and a Gemfile in a subdirectory still failed. Now the
-      copy is self-contained instead: each path setting in a copied config
-      (`path`, `bin`, `cache_path`, `gemfile`, `system_bindir`,
-      `local.<gem>`) that names a place inside the checkout is rewritten to
-      the same place in the copy, at every level (`BundlerConfig.relocate`,
-      in `Isolation.copy`). The copy holds those directories, because it
-      copies ignored files too, and their git caches are filtered there. A
-      located config of the host's gets the same rewrite in its filtered
-      copy. A path outside the checkout, after `..` is resolved, is left as
-      written and binds nothing: what is visible comes only from
-      Reanimator's own environment and the masks above. A `path` into the
-      checkout's `.git`, which is never copied, names nothing in the copy.
-      Round 3 found the same break one step on: variables
-      (`GEM_HOME=$PWD/.direnv/ruby`, `BUNDLE_PATH`, `BUNDLE_APP_CONFIG`) and
-      paths recorded through a link to the checkout still named the hidden
-      directory, so projects that ran on main no longer did. `Relocation`
-      now moves every path into the checkout to the copy, in configs and in
-      the check's environment alike, resolving links as far as the path
-      exists. Round 4 found it moved too much: a `vendor/bundle` linked to a
-      shared directory was moved to the copy, which leaves such links out,
-      so the path named nothing. A path is judged by where it leads, and one
-      that leads out is named by its real path. Round 5 found the same for a
-      Python venv on `PATH`: its `python3` is a link out, and its scripts
-      record the checkout. In a `PATH` directory of the checkout, and only
-      there, a program linked from outside is linked again and a script's
-      mentions of the checkout name the copy (`Isolation.keep_tools`). Round
-      6 narrowed and widened that: a venv counts wherever it is, since its
-      tools are also called by path, and in any other script only the `#!`
-      is changed. With a checkout at `/app`, rewriting every mention had
-      turned `#{root}/app/models` into something else.
-      Not covered: a toolchain in the checkout that records its location
-      elsewhere, such as a Ruby built with its prefix there.
+    - **The copy stands in the checkout's place** (25 below), so the original
+      is out of reach whole. Filtering it file by file missed whatever the
+      glob missed.
     - **The copy is filtered as it is made** (`Isolation.copy`), for every
       check, confined or not. That covers every `.bundle/config`, in hidden
       directories too (never inside `.git`), and
@@ -492,13 +448,15 @@ failure.
         lies in, and a submodule to its superproject. A `local.<gem>` is
         kept when its directory exists on the host, which tells a check
         whether that one path exists.
+      - Round 7 added Bundler's plugins, which it caches beside a config, and
+        repositories whose name starts with a dot.
     - **Nothing outside the copy is changed while making it.** Round 6 had a
       committed link that dangled in the checkout and resolved in the copy,
       which stands at another depth, delete a directory of the user's as a
       "declared secret", and `bin/config`, linked to a user's program, empty
       it as a git config. This runs on the host, unconfined, on names the
-      repository chooses. Links that lead out now go first, links to tools
-      outside are made last, and every removal or rewrite goes through
+      repository chooses. Links that lead out now go first, are
+      put back last and only for a confined check, and every removal or rewrite goes through
       `Isolation.remove` or `replace`, which refuse an entry whose directory
       is not really in the copy. A spec puts each kind of link in each place
       that is changed and compares everything outside before and after.
@@ -510,12 +468,14 @@ failure.
       64 KiB or 1000 lines, or holding a NUL byte, is not read: it is hidden
       whole, or emptied in the copy. Filtered copies are written to a
       directory of Reanimator's own, made per check and removed after it,
-      with a manifest of where each goes. The setup binds that directory
-      into its staging area before `/tmp` is replaced, and binds each file
-      from there. No file's text passes through the one `sh -c` argument,
-      which the kernel caps at 128 KiB (review ran it past that, and the
-      check died with "Argument list too long"). A setup script that would
-      still not fit stops the check, saying why.
+      with a manifest of where each goes and of what is hidden. The setup
+      binds that directory into its staging area before `/tmp` is replaced,
+      and masks from there. Neither a file's text nor the number of files
+      passes through the one `sh -c` argument, which the kernel caps at
+      128 KiB. Round 7 used that cap: 500 unreadable files committed under a
+      `vendor/bundle` that `BUNDLE_PATH` named made the setup too long, the
+      proof failed, and `balanced` ran the checks unconfined. Nothing located
+      in the checkout is masked at all now, since the copy stands there.
     - **What is not covered.** Only these places are filtered. A file
       nothing in Reanimator's environment or the repository names is not
       found, such as another checkout's `.bundle/config` outside
@@ -529,18 +489,14 @@ failure.
       precedence (a variable beats every file), and the environment
       allowlist would have to take values from files. The filtered copy
       keeps Bundler's own reading of its files unchanged.
-    - **The probe** plants setup-ruby's layout, at the root and in a
-      subdirectory, and proves each copied config names the copy. It also
-      plants a token in each place: a `.bundle/config` in a
+    - **The probe** plants a token in each place: a `.bundle/config` in a
       hidden directory, a relative `BUNDLE_APP_CONFIG` and a git cache in
-      the copy, the same in a checkout inside its workspace, and a user
-      config, a user git cache and a gemrc that its planning environment
-      names. It proves the token reaches the check nowhere, the checkout is
-      hidden, each config keeps `path`, and each such file of the host's
-      holds only what is kept. Proven in the official `ruby:3.4` image as an
-      unprivileged user with `bin/ci`'s flags. With the reviewers' fixtures
-      no planted token is readable, and `bundle exec rspec` passes in the
-      confined check.
+      the copy, and a user config, a user git cache and a gemrc that its
+      planning environment names. It proves the token reaches the check
+      nowhere, each config keeps `path`, and each such file of the host's
+      holds only what is kept. A second run, with a checkout, proves the
+      copy is in its place: by the copy's file, the absence of the
+      original's, and a mount exactly there.
 22. **Denied egress says what it does not cover.** The `Mode:` line said
     only "network egress denied", and `SECURITY.md` "leaving only
     loopback", while a confined check could still send to a listener on a
@@ -607,6 +563,47 @@ failure.
     5 committed a directory in the shape of a bare repository, whose own
     config names a program as `core.fsmonitor`: git is told to ignore such
     repositories (`safe.bareRepository=explicit`) and to run no fsmonitor.
+
+25. **A confined check runs in the copy, mounted at the checkout's path.**
+    The setup moves the copy over the checkout and starts the check there,
+    after every other mask. Unconfined checks run in the copy where it was
+    made, with the environment they had, as before this change.
+    - **Why.** Rounds 2 to 7 of the #36 review were largely one problem. The
+      checkout was hidden and the copy stood elsewhere, so whatever recorded
+      the checkout's path named nothing: setup-ruby's `path`, `GEM_HOME`,
+      paths through links, a venv's `python3` and scripts, version managers'
+      shims, `activate`, an editable install's `.pth`. Each round found
+      another. With the copy in place they are all true, and none is
+      rewritten.
+    - **Links that lead out are put back for a confined check**, as written,
+      after everything else is done to the copy. They were left out so that
+      a check could not write through them or prove something other than the
+      repository. Confined, nothing outside is writable, and on main a
+      check already followed them by the checkout's own path, which was
+      visible. So they give it no reach it lacked, and leaving them out broke
+      a venv and a shared `vendor/bundle`. The run says how many there are.
+      Unconfined, they stay out.
+    - **The repository chooses no mount.** A toolchain directory under home
+      is bound back only if no step of its path, link by link, passes through
+      the checkout, or through the repository around it and out again. Round
+      7 committed `.direnv/ruby -> ~/.ssh` under a `GEM_HOME` in the
+      checkout, and the keys were bound back; a `shims` directory did the
+      same on main.
+    - **Where the place meets the masks.** Home, `/tmp`, kept toolchain
+      directories and everything hidden are mounted first, and the copy last,
+      so a checkout under home, under `/tmp`, or that is home itself is
+      visible as its copy. A declared secret *around* the checkout is an
+      empty directory with only the checkout in it. A checkout that holds the
+      workspace or what the setup needs is refused.
+    - **Rejected: rewriting what records the path.** Rounds 3 to 6 built it
+      (`Relocation`): settings in configs, variables, `#!` lines, the bodies
+      of installed scripts. It was never complete, since anything may record
+      a path, and it did harm: with a checkout at `/app` it changed
+      `#{root}/app/models` in the repository's own code, and its rewriting,
+      on the host, is part of how files of the user's came to be changed.
+    - **Rejected: binding the toolchain's directories in the checkout back.**
+      Round 2 showed a committed config's `path` choosing the mount
+      (`~/.ssh`, the checkout's `.git`).
 
 ### Not built in this slice
 

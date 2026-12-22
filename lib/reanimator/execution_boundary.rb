@@ -49,8 +49,10 @@ module Reanimator
       "#{egress.reason}; #{confinement.reason}; #{limits.describe(confined: confinement.confined?)}"
     end
 
-    # Runs one command inside the boundary. A variable that names a place in
-    # the checkout names the copy's to the check ({Relocation}).
+    # Whether checks run confined, in the copy but at the checkout's path.
+    def confined? = confinement.confined?
+
+    # Runs one command inside the boundary.
     # @param workspace [String] the disposable copy the command runs in
     # @param origin [String] the checkout it was copied from, whose Bundler
     #   config files the copy's were filtered from and the confinement
@@ -60,10 +62,10 @@ module Reanimator
       origin = File.expand_path(origin)
       nonce = SecureRandom.hex(16)
       outcome = Dir.mktmpdir("reanimator-filtered") do |filtered|
-        BoundedCommand.run(command, chdir: workspace, timeout: timeout, env: environment(workspace, origin),
+        BoundedCommand.run(command, chdir: workspace, timeout: timeout, env: CheckEnvironment.for(drop: secrets.env),
           prefix: prefix(workspace, origin, nonce, filtered), rlimits: limits.spawn_options)
       end
-      confinement.confined? ? started(outcome, nonce) : outcome
+      confined? ? started(outcome, nonce) : outcome
     end
 
     # Why a check that did not succeed proves nothing either way - the
@@ -72,18 +74,13 @@ module Reanimator
     # @param outcome [BoundedCommand::Result]
     def unproven(outcome)
       return if outcome.success? || outcome.timed_out?
-      return setup_failure(outcome) if confinement.confined? && !outcome.started
+      return setup_failure(outcome) if confined? && !outcome.started
 
       limit = limits.met_by(outcome)
       limits.explain(limit) if limit
     end
 
     private
-
-    def environment(workspace, origin)
-      moved = Relocation.new(from: origin, to: workspace).environment(CheckEnvironment.base)
-      CheckEnvironment.for(moved, drop: secrets.env)
-    end
 
     # One prefix does both jobs when confined: the confinement backend adds
     # the network namespace itself when egress is denied.
@@ -92,7 +89,7 @@ module Reanimator
     # Filtered copies of credential files are written to `filtered`, which
     # outlives the check and no longer.
     def prefix(workspace, origin, nonce, filtered)
-      return egress.prefix unless confinement.confined?
+      return egress.prefix unless confined?
 
       confinement.backend.prefix(workspace: workspace, host: CheckEnvironment.base, secrets: secrets, limits: limits,
         net: egress.denied?, nonce: nonce, origin: origin, filtered_dir: filtered)

@@ -118,7 +118,7 @@ Opt in to bounded execution to actually prove life:
 ```console
 $ reanimator baseline --execute
 State:   ALIVE — All due obligations have fresh passing evidence and no unapproved blocking risk.
-Mode:    executed (bounded, read-only; network not restricted; the balanced posture's package-registry allowlist is advisory; confined to its workspace by Linux namespaces, proven on this host: read-only system, home, the original checkout and declared secrets hidden, the Bundler and RubyGems credentials Reanimator can locate from its environment and the repository left out, private /tmp, only basic devices, no terminal, no capabilities, no process outlives its check or Reanimator; limits per process 1800s CPU, 4096 MiB address space, 1024 open files; per check 512 processes, 4096 MiB of scratch space; not limited: memory across processes, a tmpfs a check mounts in a user namespace of its own, disk in the workspace)
+Mode:    executed (bounded, read-only; network not restricted; the balanced posture's package-registry allowlist is advisory; confined to its workspace by Linux namespaces, proven on this host: read-only system, a copy in the checkout's place, home and declared secrets hidden, the Bundler and RubyGems credentials Reanimator can locate from its environment and the repository left out, private /tmp, only basic devices, no terminal, no capabilities, no process outlives its check or Reanimator; limits per process 1800s CPU, 4096 MiB address space, 1024 open files; per check 512 processes, 4096 MiB of scratch space; not limited: memory across processes, a tmpfs a check mounts in a user namespace of its own, disk in the workspace)
 Verified Vitality Rate: 100% (3/3 required)
   ✓* tests: Test suite passes. — bundle exec rspec (1.69s)
   ✓* build: Gem builds. — gem build widget.gemspec (0.32s)
@@ -143,9 +143,11 @@ Execution is held to the security posture, and the `Mode:` line says how:
     write lands;
   - `$HOME` is hidden, with the Ruby, gem and Bundler directories under it
     kept read-only and credential files in them masked;
-  - the original checkout is hidden, and the Bundler and RubyGems files
-    Reanimator can locate (config files, cached git sources, gemrc) keep
-    their settings and lose their credentials;
+  - the copy stands at the checkout's own path, so the original is out of
+    reach and what records that path still works;
+  - the Bundler and RubyGems files Reanimator can locate (config files,
+    cached git sources, gemrc) keep their settings and lose their
+    credentials;
   - `/tmp` is private;
   - it gets no terminal and no capabilities, and no process outlives it.
 
@@ -576,7 +578,7 @@ Two rules are **enforced**, not just documented:
 | 13 / 17 Bounded repair & run ledger | ✅ `RepairRun`, `Obligation`, `ProposedChange`, `Run` (no writes) |
 | 18 MVP slices 1–4 | ✅ Inventory→baseline→commissioning→bounded repair |
 | 10 Repository families & compatibility graphs | ✅ `Relationship`, `Family`, `FamilyInference`, `Family::GateRunner` |
-| 12 Security controls | ✅ `SecurityControl`, `SecurityPosture#obligations`, `Evaluators::SecurityEvidence`, `EgressControl` (denied egress enforced on Linux, refused elsewhere, filesystem Unix sockets not covered; the balanced registry allowlist is advisory), `Confinement` (checks confined to their workspace on Linux as an ordinary user, proven by probe; required by `strict`/`local` and by declared secrets, best effort under `balanced`; the original checkout hidden and located Bundler/RubyGems credentials left out; no terminal for any check; per-process limits; macOS, cgroup memory/disk limits not yet), `CheckEnvironment`, `ResourceLimits` |
+| 12 Security controls | ✅ `SecurityControl`, `SecurityPosture#obligations`, `Evaluators::SecurityEvidence`, `EgressControl` (denied egress enforced on Linux, refused elsewhere, filesystem Unix sockets not covered; the balanced registry allowlist is advisory), `Confinement` (checks confined to their workspace on Linux as an ordinary user, proven by probe; required by `strict`/`local` and by declared secrets, best effort under `balanced`; checks run in a copy in the checkout's place, located Bundler/RubyGems credentials left out; no terminal for any check; per-process limits; macOS, cgroup memory/disk limits not yet), `CheckEnvironment`, `ResourceLimits` |
 | 16 Escalation delivery | ✅ Exit status 2, `Reports::Annotations`, `ActionsSurface` (annotations + job summary); `SupportMatrix` catches narrowed support |
 | Draft-PR *submission* to GitHub | ⏸ Paused until Linux confinement (ADR-010) is merged and has passed review; it will then require a proven-confined `repair --propose` |
 | GitHub App, web UI | ⏳ Explicitly later (spec sections 03, 18) |

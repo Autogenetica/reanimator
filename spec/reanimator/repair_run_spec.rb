@@ -43,6 +43,26 @@ RSpec.describe Reanimator::RepairRun do
     expect(run.reason).to include("Repair is not enabled")
   end
 
+  # The agent's workspace is a copy too, and no confinement holds the agent.
+  it "gives neither the agent nor the grading a declared secret, nor links that lead out" do
+    confine_with
+    path = broken_repo(repair: :allowed)
+    File.write(File.join(path, "master.key"), "K")
+    File.symlink("/etc", File.join(path, "out"))
+    contract = File.read(File.join(path, ".reanimator.yml"))
+    File.write(File.join(path, ".reanimator.yml"), contract + "security:\n  secrets:\n    paths: [#{path}/master.key]\n")
+    given = []
+    allow(Reanimator::Isolation).to receive(:copy).and_wrap_original do |copy, root, **options, &block|
+      next copy.call(root, **options, &block) if root != path || options[:links_out] # a baseline's own
+      block ? copy.call(root, **options) { |dir| given << Dir.children(dir) && block.call(dir) } : copy.call(root, **options).tap { |dir| given << Dir.children(dir) }
+    end
+
+    expect(run_for(path).outcome).to eq(:draft_pr)
+    expect(given.size).to eq(2)
+    expect(given.flatten).to include("check.rb")
+    expect(given.flatten).not_to include("master.key", "out")
+  end
+
   it "proposes a verified draft PR without writing to the repository" do
     path = broken_repo(repair: :allowed)
     run = run_for(path)

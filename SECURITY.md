@@ -66,30 +66,28 @@ disclosure timeline.
     again (`~/.gem/credentials`, `~/.local/share/gem/credentials`,
     `~/.config/gem/credentials`, `~/.netrc`, `$GEM_HOME/credentials`, and
     `$XDG_DATA_HOME/gem/credentials`).
-  - The original checkout the disposable copy was made from is hidden
-    whole, so its untracked `.bundle/config` files and caches are out of
-    reach. Nothing of it is bound back. Instead, each path setting in the
-    copy's Bundler configs that names a place in the checkout (setup-ruby's
-    `path $PWD/vendor/bundle`, at any level) is rewritten to name the same
-    place in the copy, which holds those gems. A repository's config cannot
-    choose what a confined check sees. An environment variable that names a
-    place in the checkout (direnv's `GEM_HOME=$PWD/.direnv/ruby`, a `PATH`
-    entry) names the copy's to the check, too. A path that a link leads out
-    of the checkout (a shared `vendor/bundle`) is named by where it leads.
-    Programs in a `PATH` directory of the checkout, or in a Python venv in
-    it, work from the copy: links to programs outside are made again, a
-    `#!` that names the checkout names the copy, and so do the paths a
-    venv's scripts and a version manager's shims record. A toolchain
-    installed in the checkout that records its own location anywhere else
-    may not work. A
-    `HOME` inside the checkout is the copy's too, and holds what the copy
-    holds. A checkout that holds the workspace stops the check.
+  - The check runs in the disposable copy **at the checkout's own path**: the
+    copy is mounted over the checkout. So the original, with its untracked
+    `.bundle/config` files, its `.git` and its caches, is out of reach, and
+    whatever records the checkout's path (a Bundler config, direnv's
+    `GEM_HOME=$PWD/.direnv/ruby`, a Python venv's scripts) leads into the
+    copy. A checkout that holds the workspace, or something the setup needs
+    such as `/usr`, stops the check.
+  - Links in the checkout that lead outside it (a venv's `python3`, a
+    `vendor/bundle` linked to a shared one) lead there for a confined check
+    too, and the run says how many there are. They reach only what the check
+    can read anyway, nothing behind them is writable, and none of them
+    chooses what is bound back: a toolchain directory that is reached through
+    the repository's own files is not. For an unconfined check they are left
+    out of the copy.
   - Making the copy happens on the host, before any confinement, and what is
     changed in it is named by the repository. Every change goes through a
     check that refuses a place outside the copy, and links that lead out are
-    gone before the first one.
-  - `reanimator repair` grades its patch in a copy of a copy. The first copy
-    is hidden from that run's checks, and the checkout it came from is not.
+    gone before the first one and put back, for a confined check, after the
+    last.
+  - `reanimator repair` grades its patch in a copy of a copy. The second
+    takes the first one's place, so the checkout itself is not covered in
+    that run and its checks can read it.
   - Bundler and RubyGems credentials are left out wherever Reanimator can
     locate them from its own environment and the repository. Only these are
     covered:
@@ -104,10 +102,12 @@ disclosure timeline.
       mirrors and every unlisted key are left out.
     - Bundler's cached git sources under `GEM_HOME`, the gem path,
       `BUNDLE_PATH` (from the environment, those config files or the
-      checkout's own, relative or not, and a linked `vendor/bundle`), every Ruby under `RBENV_ROOT` or the root behind a
-      `shims` PATH entry, and its user cache (`~/.bundle/cache`,
-      `BUNDLE_USER_HOME/cache`, `BUNDLE_USER_CACHE`): the bare clone's `url`
-      loses its `user:password@`.
+      checkout's own, relative or not, and a linked `vendor/bundle`), every
+      Ruby under `RBENV_ROOT` or the root behind a `shims` PATH entry, its
+      user cache (`~/.bundle/cache`, `BUNDLE_USER_HOME/cache`,
+      `BUNDLE_USER_CACHE`), and its plugins' (`plugin/` beside a config it
+      reads, or `BUNDLE_USER_PLUGIN`): the bare clone's `url` loses its
+      `user:password@`.
     - The repository around the checkout, where it is a package in a
       monorepo, a linked worktree or a submodule: each `.bundle/config`
       above it and at the top of the main checkout or superproject, and each
@@ -143,8 +143,10 @@ disclosure timeline.
     can be identified, the check does not run.
   - Only the Ruby toolchain is bound back under home: the Ruby prefix, the
     gem directories, `BUNDLE_PATH`, `RBENV_ROOT`/`RUBY_ROOT` and the root
-    behind a `shims` PATH entry. Other PATH directories, such as `~/bin`,
-    stay hidden.
+    behind a `shims` PATH entry. One that passes through the checkout is not:
+    the copy holds what is really in it, and a link committed there could
+    otherwise name any directory of yours. Other PATH directories, such as
+    `~/bin`, stay hidden.
   - The check gets a `/dev` of its own with only `null`, `zero`, `full`,
     `random`, `urandom`, `tty`, its own terminals and `/dev/shm`, so no
     device node is reachable through the user's groups.

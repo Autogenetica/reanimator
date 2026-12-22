@@ -73,6 +73,18 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   at each depth, so that it dangles in the checkout and resolves in the copy;
   compare contents and modes outside, before and after. Throwaway files in a
   container only. (#36 r6)
+- **A committed link chooses what is bound back.** Test: for each variable
+  that names a toolchain directory, let it name a place in the checkout that
+  is a link to `~/.ssh`, directly, through a second link, and through the
+  repository around it; list the home from the check. (#36 r7)
+- **The repository makes the proof fail, and `balanced` runs unconfined.**
+  Test: under every variable that is searched while planning, commit
+  hundreds of unreadable files, a loop of links, and odd names; the Mode line
+  must still say confined. (#36 r7)
+- **Something records a path that confinement moved.** Test: run what
+  ordinary tools write into a checkout and outside it that names the
+  checkout (configs, `activate`, shims, `.pth`, shebangs), and compare with
+  an unconfined run. (#36 r2 to r7)
 - **A rewrite changes the repository's own code.** Test: a checkout at a
   short path such as `/app`, with scripts that mention it inside longer
   paths. (#36 r6)

@@ -48,17 +48,15 @@ module Reanimator
 
     SETTING = /\A(BUNDLE_[A-Z0-9_]+):[ \t]+(\S.*)\z/
 
-    # The settings whose value names a file or directory.
-    PATHS = %w[BUNDLE_PATH BUNDLE_BIN BUNDLE_CACHE_PATH BUNDLE_GEMFILE BUNDLE_LOCKFILE BUNDLE_SYSTEM_BINDIR].freeze
-
     # Larger than any file Bundler or git writes for one project.
     MAX_BYTES = 64 * 1024
     MAX_LINES = 1000
 
     # Where Bundler keeps its bare clones of git sources, under an install
     # directory (`<path>/ruby/<version>` or a GEM_HOME), and under its user
-    # cache (`~/.bundle/cache`, or BUNDLE_USER_CACHE itself).
-    GIT_CACHES = %w[cache/bundler/git/*/config ruby/*/cache/bundler/git/*/config cache/git/*/config git/*/config].freeze
+    # cache (`~/.bundle/cache`, or BUNDLE_USER_CACHE itself); and the same for
+    # its plugins, which it keeps in a `plugin` directory beside a config.
+    GIT_CACHES = ["", "plugin/"].product(%w[cache/bundler/git/*/config ruby/*/cache/bundler/git/*/config cache/git/*/config git/*/config]).map(&:join).freeze
 
     # Up to the last @ before the path, since a password may hold one too.
     USERINFO = %r{(\w[\w+.-]*://)([^/\s]*)@}
@@ -105,29 +103,6 @@ module Reanimator
       scheme.match?(/\A(git\+)?ssh:/i) ? "#{userinfo[/\A[^:]*/]}@" : ""
     end
 
-    # The config with each path setting that names a place inside `from`
-    # naming the same place inside `to`: a copy's config pointed back into
-    # the checkout it was copied from (setup-ruby's `path $PWD/vendor/bundle`)
-    # names its own copy of that directory instead. A path outside `from`,
-    # after `..` is resolved, is left as written.
-    # @param text [String] a filtered config ({filter})
-    # @return [String]
-    def relocate(text, from:, to:)
-      relocation = Relocation.new(from: from, to: to)
-      text.lines.map { |line| relocate_line(line, relocation) }.join
-    end
-
-    # One line, moved when it is a path setting naming a place in the
-    # checkout.
-    def relocate_line(line, relocation)
-      key, value = line.chomp.match(SETTING)&.captures
-      return line unless path_setting?(key)
-
-      path = unquoted(value)
-      moved = relocation.path(path)
-      (moved == path) ? line : "#{key}: #{value.sub(path) { moved }}\n"
-    end
-
     # The directories a config has Bundler install and cache into. Bundler
     # before 4 quotes every value; 4 does not. A relative one is read from
     # each directory given: the one with the Gemfile.
@@ -150,8 +125,6 @@ module Reanimator
     end
 
     def unquoted(value) = value[/\A(["'])(.*)\1\z/, 2] || value
-
-    def path_setting?(key) = !key.nil? && (PATHS.include?(key) || key.match?(LOCAL))
 
     # A file's lines as text, whatever bytes it held.
     def lines_of(text) = text.dup.force_encoding(Encoding::UTF_8).scrub("").lines
@@ -217,8 +190,16 @@ module Reanimator
     end
 
     # Every cached git source's config Bundler keeps directly under an
-    # install or cache directory.
-    def git_caches_in(dir) = GIT_CACHES.flat_map { |pattern| Dir.glob(pattern, base: dir).map { |path| File.join(dir, path) } }
+    # install or cache directory, a source whose name starts with a dot
+    # included. A directory that cannot be searched (a loop of links) cannot
+    # be read by a check either.
+    def git_caches_in(dir)
+      GIT_CACHES.flat_map do |pattern|
+        Dir.glob(pattern, File::FNM_DOTMATCH, base: dir).map { |path| File.join(dir, path) }
+      rescue SystemCallError
+        []
+      end
+    end
 
     # Names are compared as bytes, since a file name need not be text.
     def in_tree(root, patterns, git: false)

@@ -161,35 +161,48 @@ RSpec.describe Reanimator::Isolation do
       files = Dir.glob("**/*", File::FNM_DOTMATCH, base: copy).select { |path| File.file?(File.join(copy, path)) }
       expect(files).to eq(["keep"])
     end
-    expect(Reanimator.logger).to have_received(:warn).with(%r{Left the declared secret\(s\) config/master.key, certs, real.key, home/.token out})
+    expect(Reanimator.logger).to have_received(:warn).with(%r{Left the declared secret\(s\) config/master.key, home/.token, certs, real.key, link.key out})
     expect(Reanimator.logger).not_to have_received(:warn).with(/Rewrote/)
     expect(File.read("#{root}/config/master.key")).to eq("K")
   end
 
-  it "keeps the tools on a PATH directory in the checkout working from the copy" do
+  # A confined check runs in the copy at the checkout's path, where these
+  # links lead where they led; an unconfined one never gets them.
+  it "puts the links that lead out back as they were written, only when asked to" do
     allow(Reanimator.logger).to receive(:warn)
-    root = File.realpath(make_repo(files: {".venv/bin/pytest" => "", "shims/ruby" => "", "docs/x" => "", "bin/data" => "plain\n",
-                                           ".venv/pyvenv.cfg" => "", "off/venv/pyvenv.cfg" => "", "off/venv/bin/tool" => "", "bin/own" => ""}))
-    File.write("#{root}/off/venv/bin/tool", "#!#{root}/off/venv/bin/python\nhome = '#{root}/off'\n")
-    File.write("#{root}/bin/own", "#!#{root}/.venv/bin/python3\nputs '#{root}/data'\n")
-    File.write("#{root}/.venv/bin/pytest", "#!#{root}/.venv/bin/python3\nimport x\n")
-    File.write("#{root}/shims/ruby", "#!/bin/sh\nexec \"#{root}/libexec/rbenv\" exec \"$@\"\n")
-    File.chmod(0o755, "#{root}/.venv/bin/pytest", "#{root}/shims/ruby")
-    {".venv/bin/python3" => "/bin/sh", ".venv/bin/python" => "python3", ".venv/bin/hosts" => "/etc/hosts", ".venv/bin/gone" => "/no/such",
-     ".venv/bin/own" => "#{root}/shims/ruby", "docs/sh" => "/bin/sh", "off/venv/bin/python" => "/bin/sh"}.each { |name, target| File.symlink(target, "#{root}/#{name}") }
+    root = File.realpath(make_repo(files: {".venv/bin/tool" => "#!x\n", "a/keep" => "", "secret" => "K"}))
+    links = {".venv/bin/python3" => "/bin/sh", ".venv/bin/python" => "python3", "vendor" => "/no/such", "a/up" => "../../../x", "own" => "#{root}/a"}
+    links.each { |name, target| File.symlink(target, "#{root}/#{name}") }
 
-    tools = make_repo(files: {"mine" => "#!/bin/sh\nexec #{root}/bin/data\n"}) # the user's own, outside the checkout
-    described_class.copy(root, env: {"PATH" => "#{tools}:#{root}/.venv/bin:/usr/bin:#{root}/shims:#{root}/bin:#{root}/none"}) do |copy|
-      expect(links_in(copy)).to contain_exactly(".venv/bin/python3", ".venv/bin/python", ".venv/bin/own", "off/venv/bin/python")
-      expect(File.read("#{copy}/off/venv/bin/tool")).to eq("#!#{copy}/off/venv/bin/python\nhome = '#{copy}/off'\n") # not on PATH
-      expect(File.read("#{copy}/bin/own")).to eq("#!#{copy}/.venv/bin/python3\nputs '#{root}/data'\n") # its body is the repository's code
-      expect(File.realpath("#{copy}/.venv/bin/python")).to eq(File.realpath("/bin/sh"))
-      expect(File.readlink("#{copy}/.venv/bin/own")).to eq("#{copy}/shims/ruby")
-      expect(File.read("#{copy}/.venv/bin/pytest")).to eq("#!#{copy}/.venv/bin/python3\nimport x\n")
-      expect(File.read("#{copy}/shims/ruby")).to include("exec \"#{copy}/libexec/rbenv\"")
-      expect(File.executable?("#{copy}/shims/ruby")).to be(true)
-      expect(File.read("#{tools}/mine")).to include("exec #{root}/bin/data")
+    described_class.copy(root, links_out: true) do |copy|
+      expect(links_in(copy).to_h { |name| [name, File.readlink("#{copy}/#{name}")] }).to eq(links)
     end
+    expect(Reanimator.logger).to have_received(:warn).with(/5 link\(s\) lead outside the repository, and the check can follow them: /)
+    described_class.copy(root) { |copy| expect(links_in(copy)).to be_empty }
+  end
+
+  # Review of #36, round 7: the directory was removed first, and then the
+  # file in it could not be found in the copy.
+  it "leaves out a declared directory and a file in it, in either order" do
+    allow(Reanimator.logger).to receive(:warn)
+    root = File.realpath(make_repo(files: {"config/secrets/prod.key" => "K", "config/x" => ""}))
+    paths = ["#{root}/config/secrets", "#{root}/config/secrets/prod.key"]
+    [paths, paths.reverse].each do |order|
+      described_class.copy(root, secrets: Reanimator::Secrets.new(paths: order)) { |copy| expect(Dir.children("#{copy}/config")).to eq(["x"]) }
+    end
+  end
+
+  it "reads ~/ as the account's home when HOME is set to nothing" do
+    allow(Reanimator.logger).to receive(:warn)
+    root = File.realpath(make_repo(files: {"home/tok" => "K", "x" => ""}))
+    allow(Reanimator::Confinement::Linux).to receive(:homes).and_return(["#{root}/home"])
+    described_class.copy(root, env: {"HOME" => ""}, secrets: Reanimator::Secrets.new(paths: ["~/tok"])) do |copy|
+      expect(File.exist?("#{copy}/home/tok")).to be(false)
+    end
+  end
+
+  it "names files in a warning whatever their encodings" do
+    expect(described_class.names(["caf\u00e9", "caf\xE9", "caf\xE9".b, "\e[31m"])).to eq("caf\u00e9, caf?, ?[31m")
   end
 
   # Review of #36, round 6: a link that dangled in the checkout and resolved
@@ -223,10 +236,12 @@ RSpec.describe Reanimator::Isolation do
       secrets = places.flat_map { |place| [place, "#{place}/dir", "#{place}/deep", "#{place}/file"] }.map { |path| "#{root}/#{path}" }
       env = {"PATH" => "#{root}/bin:#{root}/esc:#{root}/venv/bin", "HOME" => root, "GEM_HOME" => "#{root}/gems", "GEMRC" => "#{root}/rc:#{root}/esc/text",
              "BUNDLE_APP_CONFIG" => "#{root}/esc", "BUNDLE_USER_CONFIG" => "#{root}/a/esc/config", "XDG_DATA_HOME" => "#{root}/esc"}
-      described_class.copy(root, env: env, secrets: Reanimator::Secrets.new(paths: secrets)) do |copy|
-        expect(File.exist?("#{copy}/keep")).to be(true)
-        contents = Dir.glob("**/*", File::FNM_DOTMATCH, base: copy).map { |path| "#{copy}/#{path}" }.select { |path| File.file?(path) && !File.symlink?(path) }
-        expect(contents.map { |path| File.binread(path) }.join).not_to include("T\"", "mine") # nor is any of it copied in
+      [true, false].each do |links_out|
+        described_class.copy(root, env: env, secrets: Reanimator::Secrets.new(paths: secrets), links_out: links_out) do |copy|
+          expect(File.exist?("#{copy}/keep")).to be(true)
+          contents = Dir.glob("**/*", File::FNM_DOTMATCH, base: copy).map { |path| "#{copy}/#{path}" }.select { |path| File.file?(path) && !File.symlink?(path) }
+          expect(contents.map { |path| File.binread(path) }.join).not_to include("T\"", "mine") # nor is any of it copied in
+        end
       end
       expect(snapshot.call).to eq(before), "changed by #{target}"
     end
@@ -264,44 +279,6 @@ RSpec.describe Reanimator::Isolation do
       end
     end
     expect(Reanimator.logger).to have_received(:warn).with(satisfy { |line| line.include?("a?[31m/.bundle/config") && !line.include?("\e") })
-  end
-
-  it "points the copy's configs at the copy when the checkout is reached through a link" do
-    allow(Reanimator.logger).to receive(:warn)
-    root = make_repo(files: {"vendor/bundle/gem.rb" => ""})
-    link = File.join(make_repo, "link")
-    File.symlink(root, link)
-    FileUtils.mkdir_p(File.join(root, ".bundle"))
-    File.write(File.join(root, ".bundle/config"), %(BUNDLE_PATH: "#{link}/vendor/bundle"\n))
-
-    [root, link].each do |given|
-      described_class.copy(given) do |copy|
-        expect(File.read(File.join(copy, ".bundle/config"))).to eq(%(BUNDLE_PATH: "#{copy}/vendor/bundle"\n))
-      end
-    end
-  end
-
-  # Review of #36, round 2: setup-ruby runs `bundle config set --local path
-  # $PWD/vendor/bundle`, at the root or in a subdirectory, so the copy's
-  # config pointed into the original checkout. It is rewritten to the same
-  # directory in the copy, which holds the gems, so nothing of the original
-  # need be bound back.
-  it "points the copy's Bundler paths at the copy, never the checkout it came from" do
-    allow(Reanimator.logger).to receive(:warn)
-    root = File.realpath(make_repo(files: {"vendor/bundle/gem.rb" => "", "sub/vendor/bundle/gem.rb" => "", "engines/foo/foo.rb" => ""}))
-    {".bundle/config" => %(BUNDLE_PATH: "#{root}/vendor/bundle"\nBUNDLE_GEMFILE: "#{root}/Gemfile"\nBUNDLE_LOCAL__FOO: "#{root}/engines/foo"\n),
-     "sub/.bundle/config" => %(BUNDLE_PATH: "#{root}/sub/vendor/bundle"\nBUNDLE_BIN: "#{root}-other/bin"\n),
-     "x/.bundle/config" => %(BUNDLE_PATH: "#{root}/../elsewhere"\nBUNDLE_CACHE_PATH: "#{root}"\n)}.each do |path, text|
-      FileUtils.mkdir_p(File.dirname(File.join(root, path)))
-      File.write(File.join(root, path), text)
-    end
-
-    described_class.copy(root) do |copy|
-      expect(File.read(File.join(copy, ".bundle/config")))
-        .to eq(%(BUNDLE_PATH: "#{copy}/vendor/bundle"\nBUNDLE_GEMFILE: "#{copy}/Gemfile"\nBUNDLE_LOCAL__FOO: "#{copy}/engines/foo"\n))
-      expect(File.read(File.join(copy, "sub/.bundle/config"))).to eq(%(BUNDLE_PATH: "#{copy}/sub/vendor/bundle"\nBUNDLE_BIN: "#{root}-other/bin"\n))
-      expect(File.read(File.join(copy, "x/.bundle/config"))).to eq(%(BUNDLE_PATH: "#{root}/../elsewhere"\nBUNDLE_CACHE_PATH: "#{copy}"\n))
-    end
   end
 
   it "leaves no copy behind when interrupted" do

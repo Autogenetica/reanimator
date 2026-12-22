@@ -17,18 +17,17 @@ module Reanimator
     # view of the filesystem in its own mount namespace:
     #
     # - every mount re-mounted read-only;
-    # - the disposable workspace bind-mounted back read-write;
+    # - the disposable copy bind-mounted read-write at the checkout's own
+    #   path, covering it: the check runs there, so every path that names the
+    #   checkout (a Bundler config's, direnv's GEM_HOME, a venv's scripts)
+    #   leads into the copy, and the original, with the untracked configs and
+    #   caches the copy was filtered of, is out of reach;
     # - /tmp, /var/tmp, /dev/shm and $HOME replaced by directories of one
     #   private scratch tmpfs, sized by the memory limit and shared, so the
     #   four together hold no more than that;
     # - the Ruby, gem and Bundler directories under $HOME bound back
     #   read-only so `bundle exec` works, with known credential files in
     #   them masked again;
-    # - the checkout the workspace was copied from hidden whole: the check
-    #   has its copy, and the original holds the untracked .bundle/config
-    #   files and caches the copy was filtered of. Nothing of it is bound
-    #   back, even a toolchain directory inside it: the copy's config names
-    #   the copy's own gems ({Isolation.copy});
     # - every Bundler and RubyGems file Reanimator can locate from its own
     #   environment that may hold a credential - Bundler's config files, its
     #   cached git sources, gemrc - replaced by a read-only copy without it
@@ -119,14 +118,20 @@ module Reanimator
           done
           mount --options-source disable -o "remount,bind,$f" "$1" 2>/dev/null || fail "could not make $1 read-only"
         }
-        filter_all() {
+        hide_at() {
+          if [ -d "$1" ]; then mount -t tmpfs -o ro,mode=0555,size=4k tmpfs "$1"
+          else mount --bind /dev/null "$1" && mount --options-source disable -o remount,bind,ro,nosuid,nodev,noexec "$1"; fi ||
+            fail "could not hide $1"
+        }
+        mask_all() {
           tab=$(printf '\\t')
           while IFS=$tab read -r n f; do
             [ -e "$f" ] || continue
+            if [ "$n" = - ]; then hide_at "$f"; continue; fi
             { mount --bind #{STAGE}/filtered/"$n" "$f" &&
               mount --options-source disable -o remount,bind,ro,nosuid,nodev,noexec "$f"; } ||
               fail "could not leave the credentials out of $f"
-          done < #{STAGE}/filtered/manifest
+          done < #{STAGE}/filtered/"$1"
         }
         ro_at() {
           o=
@@ -138,8 +143,8 @@ module Reanimator
       module_function
 
       def description
-        "confined to its workspace by Linux namespaces, proven on this host: read-only system, home, the original " \
-          "checkout and declared secrets hidden, the Bundler and RubyGems credentials Reanimator can locate from its " \
+        "confined to its workspace by Linux namespaces, proven on this host: read-only system, a copy in the " \
+          "checkout's place, home and declared secrets hidden, the Bundler and RubyGems credentials Reanimator can locate from its " \
           "environment and the repository left out, private /tmp, only basic devices, no terminal, no capabilities, " \
           "no process outlives its check or Reanimator"
       end
@@ -158,7 +163,7 @@ module Reanimator
       # @param keep [Array<String>, nil] directories under HOME to keep
       #   readable; by default the Ruby toolchain's
       # @param origin [String, nil] the checkout the workspace was copied
-      #   from, hidden whole
+      #   from, at whose path the check finds the workspace
       # @param filtered_dir [String, nil] an empty directory of Reanimator's
       #   own, outside the workspace, for the filtered copies; the caller
       #   removes it once the check has ended. Without one, a directory is
@@ -166,7 +171,7 @@ module Reanimator
       def prefix(workspace:, secrets:, limits:, net:, host: CheckEnvironment.base, nonce: SecureRandom.hex(16), keep: nil,
         origin: nil, filtered_dir: nil)
         layout = layout(workspace: workspace, host: host, secrets: secrets, keep: keep || toolchain(host), origin: origin)
-        layout[:staged] = stage_filtered(layout.delete(:filtered), filtered_dir)
+        layout[:staged] = stage(layout, filtered_dir)
         [tool("unshare"), *UNSHARE, *(net ? ["--net"] : []), tool("sh"), "-c",
           bounded(script(layout, limits, nonce: nonce), nonce), "reanimator-confine"]
       end
@@ -181,20 +186,26 @@ module Reanimator
           "#{MAX_SCRIPT} one argument can hold; declare fewer secret paths")}"
       end
 
-      # Writes each filtered copy into the directory, with a manifest of
-      # where each goes, so no file's text passes through the argument
-      # list. A target whose path holds a tab or newline, which the
-      # manifest cannot carry, is hidden whole instead.
-      # @return [Hash, nil] {dir:, hidden: [paths]}, nil when nothing is
-      #   filtered
-      def stage_filtered(filtered, dir)
-        return if filtered.empty?
-
+      # Writes each filtered copy into the directory, with two manifests: of
+      # what is masked before the workspace is put in its place, and of what
+      # is masked inside it, after. Each says where a filtered copy goes, or
+      # that a path is hidden, so neither a file's text nor the number of
+      # files passes through the argument list. A path that holds a tab or
+      # newline, which a manifest cannot carry, is hidden by the script.
+      # @return [Hash] {dir:, hidden: [paths]}
+      def stage(layout, dir)
         dir ||= Dir.mktmpdir("reanimator-filtered").tap { |made| at_exit { FileUtils.remove_entry(made, true) } }
-        plain, odd = filtered.partition { |path, _| !path.b.match?(/[\t\n]/) }
-        plain.each_with_index { |(_, text), index| File.write(File.join(dir, index.to_s), text) }
-        File.write(File.join(dir, "manifest"), plain.each_with_index.map { |(path, _), index| "#{index}\t#{path}\n" }.join)
-        {dir: File.realpath(dir), hidden: odd.map(&:first)}
+        masks = layout[:filtered].each_with_index.map do |(path, text), index|
+          File.write(File.join(dir, index.to_s), text)
+          [index.to_s, path]
+        end
+        masks += layout[:hidden].map { |path| ["-", path] }
+        plain, odd = masks.partition { |_, path| !path.b.match?(/[\t\n]/) }
+        inside, before = plain.partition { |_, path| inside?(path, layout[:place]) }
+        {"before" => before, "inside" => inside}.each do |name, entries|
+          File.write(File.join(dir, name), entries.map { |kind, path| "#{kind}\t#{path}\n".b }.join)
+        end
+        {dir: File.realpath(dir), hidden: odd.map(&:last)}
       end
 
       # Where each mount goes, as real paths (mount follows links).
@@ -202,19 +213,29 @@ module Reanimator
         workspace = File.realpath(workspace)
         homes = homes(host)
         origin = real(origin.to_s)
-        declared = secrets.expanded_paths(host["HOME"] || homes.first).filter_map { |path| real(path) }
+        place = origin || workspace
+        home = host["HOME"].to_s.empty? ? homes.first : host["HOME"]
+        declared = secrets.expanded_paths(home).filter_map { |path| real(path) }
         needed, declared = declared.partition { |path| needs(path) }
         covering, hidden = declared.partition { |path| inside?(workspace, path) }
-        keep = keep.filter_map { |path| real(path) }
+        around, hidden = hidden.partition { |path| inside?(place, path) }
+        keep = keep.reject { |path| origin && chosen_by_repository?(path, origin) }.filter_map { |path| real(path) }
           .select { |path| homes.any? { |home| inside?(path, home) && path != home } }
-          .reject { |path| hidden.any? { |secret| inside?(path, secret) } }
+          .reject { |path| (hidden + around).any? { |secret| inside?(path, secret) } }
         holding = (origin && inside?(workspace, origin)) ? origin : nil
         # A checkout that holds the workspace stops the check, so it is not
         # searched (it could be all of /tmp).
-        filtered, unreadable = credential_masks(host, homes, origin && [origin, workspace], (origin unless holding))
+        filtered, unreadable = credential_masks(host, homes, (origin unless holding))
+        located = credential_files(host, homes).filter_map { |path| real(path) } + unreadable
+        # The copy stands in the checkout's place, filtered as it was made:
+        # what was located in the checkout is not there to be masked, and how
+        # much of it there is would be the repository's to choose.
+        filtered, located = [filtered, located].map { |list| list.reject { |path, _| origin && inside?(path, origin) } }
         {
           workspace: workspace,
+          place: place,
           covering: covering,
+          around: around,
           needed: needed.map { |path| [path, needs(path)] },
           scratch: ["/tmp", "/var/tmp"].select { |dir| File.directory?(dir) },
           homes: homes,
@@ -222,13 +243,51 @@ module Reanimator
           sealed: [runtime_dir].compact,
           filtered: filtered,
           holding: holding,
-          hidden: (hidden + [(origin unless holding)].compact + credential_files(host, homes).filter_map { |path| real(path) } + unreadable + sockets).uniq
+          misplaced: (needs(origin) if origin),
+          hidden: (hidden + located + sockets).uniq
         }
+      end
+
+      # Whether a toolchain path is one the repository could have pointed
+      # elsewhere: it passes through the checkout, whose links are the
+      # repository's, or through the repository around it and out again. The
+      # checkout's own directories are in the copy, so nothing is lost.
+      def chosen_by_repository?(path, origin)
+        steps = steps(File.expand_path(path))
+        return true if steps.any? { |step| inside?(step, origin) }
+
+        Git.work_trees(origin).any? { |tree| steps.any? { |step| inside?(step, tree) } && !inside?(steps.last, tree) }
+      rescue SystemCallError, ArgumentError
+        true
+      end
+
+      # Every directory a path passes through, link by link, to where it ends.
+      # @raise [Errno::ELOOP]
+      def steps(path)
+        rest = path.split("/").reject(&:empty?)
+        seen = ["/"]
+        links = 0
+        while (name = rest.shift)
+          next seen << File.dirname(seen.last) if name == ".."
+          next if name == "."
+
+          seen << File.join(seen.last, name)
+          next unless File.symlink?(seen.last)
+          raise Errno::ELOOP, path if (links += 1) > 40
+
+          target = File.readlink(seen.last)
+          rest = target.split("/").reject(&:empty?) + rest
+          seen << (target.start_with?("/") ? "/" : File.dirname(seen.last))
+        end
+        seen
       end
 
       # The setup script, run as root in the outer namespace.
       def script(layout, limits, nonce: SecureRandom.hex(16))
         held = [layout[:workspace], *layout[:keep]]
+        place = layout[:place] || layout[:workspace]
+        staged = layout[:staged]
+        around = layout[:around].to_a
         [
           search_path,
           "nonce=#{q nonce}",
@@ -237,11 +296,12 @@ module Reanimator
           *layout[:needed].map { |path, what| refuse_needed(path, what) },
           *(layout[:homes].empty? ? ["fail 'no home directory could be identified to hide'"] : []),
           *(layout[:holding] ? [refuse_holding(layout[:holding])] : []),
+          *(layout[:misplaced] ? [refuse_misplaced(place, layout[:misplaced])] : []),
           "[ -d #{STAGE} ] || fail 'there is no #{STAGE} to stage mounts in'",
           "mount -t proc proc /proc || fail 'could not mount /proc for the check'",
           "mount -t tmpfs -o mode=0700,size=1m reanimator-stage #{STAGE} || fail 'could not stage mounts'",
           make_scratch(limits[:memory_mb]),
-          *(layout[:staged] ? ["mkdir #{STAGE}/filtered && mount --bind #{q layout[:staged][:dir]} #{STAGE}/filtered " \
+          *(staged ? ["mkdir #{STAGE}/filtered && mount --bind #{q staged[:dir]} #{STAGE}/filtered " \
             "|| fail 'could not hold the filtered credential files'"] : []),
           *held.each_with_index.map do |path, index|
             readonly = index.zero? ? "" : " && ro_at #{STAGE}/#{index}"
@@ -260,11 +320,13 @@ module Reanimator
           *layout[:sealed].map { |dir| tmpfs(dir, "ro,mode=0700,size=4k") },
           *layout[:homes].map { |home| scratch(home, "home") },
           *held.each_with_index.drop(1).map { |path, index| move(index, path) },
-          move(0, layout[:workspace]),
-          *(layout[:staged] ? ["filter_all"] : []),
-          *(layout[:hidden] + (layout[:staged] ? layout[:staged][:hidden] : [])).map { |path| hide(path) },
+          *(staged ? ["mask_all before"] : []),
+          *around.map { |path| tmpfs(path, "mode=0555,size=64k") },
+          move(0, place),
+          *(staged ? ["mask_all inside", *staged[:hidden].map { |path| "[ ! -e #{q path} ] || hide_at #{q path}" }] : []),
+          *around.map { |path| "mount --options-source disable -o remount,bind,ro #{q path} || fail #{q("could not seal #{path}")}" },
           *own_devices,
-          "cd #{q layout[:workspace]} || fail 'could not enter the workspace'",
+          "cd #{q place} || fail 'could not enter the workspace'",
           *start_check(limits, nonce)
         ].join("\n")
       end
@@ -368,19 +430,16 @@ module Reanimator
         "mkdir -p #{q path} && mount --move #{STAGE}/#{index} #{q path} || fail #{q("could not place #{path}")}"
       end
 
-      # A path still visible is masked: a directory by an empty read-only
-      # tmpfs, anything else by /dev/null, read-only and unopenable (nodev).
-      # A path no longer visible is already hidden by an earlier mask.
-      def hide(path)
-        "if [ -d #{q path} ]; then mount -t tmpfs -o ro,mode=0555,size=4k tmpfs #{q path} || fail #{q("could not hide #{path}")}; " \
-          "elif [ -e #{q path} ]; then { mount --bind /dev/null #{q path} && " \
-          "mount --options-source disable -o remount,bind,ro,nosuid,nodev,noexec #{q path}; } || fail #{q("could not hide #{path}")}; fi"
-      end
-
       # Checks run in a copy, so a checkout that holds the workspace means
       # the check would run in the original; it does not start.
       def refuse_holding(path)
         "fail #{q("the checkout #{path} holds the check's workspace; checks run in a disposable copy of it")}"
+      end
+
+      # The copy is mounted over the checkout, so a checkout that holds what
+      # the setup or the check needs cannot be covered.
+      def refuse_misplaced(path, what)
+        "fail #{q("the checkout #{path} holds #{what}, which confinement itself needs, so the copy cannot take its place")}"
       end
 
       # Directories a Ruby check needs that may live under $HOME, and only
@@ -452,8 +511,14 @@ module Reanimator
         listed << File.join(expanded(env["BUNDLE_USER_HOME"]), "config") if expanded(env["BUNDLE_USER_HOME"])
         listed.concat(homes.map { |home| File.join(home, ".bundle/config") })
         listed << File.join(env["GEM_HOME"], "config") if absolute?(env["GEM_HOME"])
-        listed.concat(enclosing(origin).map { |dir| File.join(dir, ".bundle/config") }) if origin
+        listed.concat(enclosing(origin).map { |dir| File.join(dir, ".bundle/config") } + linked_configs(origin, env)) if origin
         listed.filter_map { |path| real(path) }.uniq
+      end
+
+      # The checkout's own configs that are links: one that leads out is put
+      # back in the copy, and what it leads to is masked as a located file is.
+      def linked_configs(origin, env)
+        BundlerConfig.under(origin, app_config: env["BUNDLE_APP_CONFIG"]).select { |path| File.symlink?(path) }
       end
 
       # The directories above a checkout, as far as the top of the outermost
@@ -533,7 +598,8 @@ module Reanimator
       # Bundler's user cache, under each home, BUNDLE_USER_HOME or
       # BUNDLE_USER_CACHE.
       def user_cache_dirs(env, homes)
-        [expanded(env["BUNDLE_USER_HOME"]), expanded(env["BUNDLE_USER_CACHE"]), *homes.map { |home| File.join(home, ".bundle") }]
+        [expanded(env["BUNDLE_USER_HOME"]), expanded(env["BUNDLE_USER_CACHE"]), expanded(env["BUNDLE_USER_PLUGIN"]),
+          expanded(env["BUNDLE_APP_CONFIG"]), *homes.map { |home| File.join(home, ".bundle") }]
       end
 
       # Every Ruby installed under a version manager's root, which
@@ -541,6 +607,8 @@ module Reanimator
       def installed_rubies(env)
         manager_roots(env).flat_map do |root|
           RUBY_INSTALLS.flat_map { |pattern| Dir.glob(pattern, base: root).map { |dir| File.join(root, dir) } }
+        rescue SystemCallError # a loop of links
+          []
         end
       end
 
@@ -562,20 +630,12 @@ module Reanimator
       # needs no gem source of the user's, and RubyGems reads an empty hash
       # without a warning.
       # @return [Array(Array<Array(String, String)>, Array<String>)]
-      # A located config's path into the checkout names the workspace instead,
-      # as the copy's own do.
-      def credential_masks(env, homes, moved = nil, origin = nil)
-        planned = bundler_configs(env, homes, origin: origin).map { |path| [path, relocated(BundlerConfig.read(path)&.text, moved)] } +
+      def credential_masks(env, homes, origin = nil)
+        planned = bundler_configs(env, homes, origin: origin).map { |path| [path, BundlerConfig.read(path)&.text] } +
           git_caches(env, homes, origin: origin).map { |path| [path, BundlerConfig.read_git(path)&.text] } +
           gemrc_files(env, homes).map { |path| [path, File.file?(path) ? EMPTY_GEMRC : nil] }
         filtered, unreadable = planned.uniq(&:first).partition { |_, text| text }
         [filtered, unreadable.map(&:first)]
-      end
-
-      def relocated(text, moved)
-        return text unless text && moved
-
-        BundlerConfig.relocate(text, from: moved[0], to: moved[1])
       end
 
       # Nil for one that is unset, or starts with the ~ of a user who does

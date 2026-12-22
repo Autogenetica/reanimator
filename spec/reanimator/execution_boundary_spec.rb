@@ -59,6 +59,19 @@ RSpec.describe Reanimator::ExecutionBoundary do
     expect(result.result_for(:read).status).to eq(:failed)
   end
 
+  it "gives a confined check the links that lead out of the checkout, and an unconfined one none" do
+    check = "test -L out"
+    linked = lambda do
+      contract = contract_for(:balanced, run: check)
+      File.symlink("/etc", File.join(contract.repository.path, "out"))
+      Reanimator::BaselineRunner.new(contract, execute: true).run.result_for(:suite).status
+    end
+    confine_with
+    expect(linked.call).to eq(:verified)
+    unconfinable
+    expect(linked.call).to eq(:failed)
+  end
+
   it "tells the confinement the checkout's full path, however it was given" do
     backend = confine_with
     root = File.realpath(make_repo(files: {"a" => ""}))
@@ -68,21 +81,6 @@ RSpec.describe Reanimator::ExecutionBoundary do
       Reanimator::Isolation.copy(".") { |copy| boundary.run("true", workspace: copy, origin: ".", timeout: 20) }
     end
     expect(backend.calls.first[:origin]).to eq(root)
-  end
-
-  # Review of #36, round 3: the checkout is hidden, so a GEM_HOME in it named
-  # nothing, and a project using direnv could not run confined.
-  it "gives a check the copy's place for a variable that names one in the checkout" do
-    root = make_repo(files: {".direnv/ruby/x" => ""})
-    allow(Reanimator::CheckEnvironment).to receive(:base).and_return(ENV.to_h.merge("GEM_HOME" => "#{root}/.direnv/ruby",
-      "PATH" => "#{root}/bin:#{ENV["PATH"]}"))
-    boundary = described_class.new(egress: Reanimator::EgressControl.for(Reanimator::SecurityPosture[:balanced]),
-      confinement: Reanimator::Confinement.for(Reanimator::SecurityPosture[:balanced], secrets: Reanimator::Secrets.none, net: false))
-
-    Reanimator::Isolation.copy(root) do |copy|
-      output = boundary.run('echo "$GEM_HOME ${PATH%%:*}"; ls "$GEM_HOME"', workspace: copy, origin: root, timeout: 20).output
-      expect(output).to eq("#{copy}/.direnv/ruby #{copy}/bin\nx\n")
-    end
   end
 
   describe "under strict and local" do

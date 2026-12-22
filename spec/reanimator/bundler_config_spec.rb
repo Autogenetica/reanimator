@@ -98,15 +98,11 @@ RSpec.describe Reanimator::BundlerConfig do
 
   # Review of #36, round 3: Bundler 4 writes values without quotes, and the
   # caches under such a path were never found.
-  it "reads and moves a path however Bundler spelled it" do
+  it "reads a path however Bundler spelled it" do
     text = %(BUNDLE_PATH: /four\nBUNDLE_CACHE_PATH: "/two"\nBUNDLE_BIN: '/bin'\nBUNDLE_JOBS: "4"\n)
     expect(described_class.install_paths(text)).to eq(["/four", "/two"])
     expect(described_class.install_paths("BUNDLE_PATH: vendor\n")).to eq([])
     expect(described_class.install_paths(nil)).to eq([])
-
-    root = make_repo
-    expect(described_class.relocate(%(BUNDLE_PATH: #{root}/v\nBUNDLE_BIN: "#{root}/b"\n), from: root, to: "/copy"))
-      .to eq(%(BUNDLE_PATH: /copy/v\nBUNDLE_BIN: "/copy/b"\n))
   end
 
   it "reads a relative path from each directory that may hold the Gemfile" do
@@ -127,7 +123,6 @@ RSpec.describe Reanimator::BundlerConfig do
     expect(named - described_class::SETTINGS).to be_empty
     four = %(BUNDLE_LOCKFILE: "alt.lock"\nBUNDLE_SIMULATE_VERSION: "4.0.0"\nBUNDLE_COOLDOWN: "7"\n) # whatever version runs here
     expect(described_class.filter(four).text).to eq(four)
-    expect(described_class.relocate("BUNDLE_LOCKFILE: /nowhere/alt.lock\n", from: "/nowhere", to: "/copy")).to eq("BUNDLE_LOCKFILE: /copy/alt.lock\n")
   end
 
   it "drops a local override that names a user who does not exist" do
@@ -140,6 +135,19 @@ RSpec.describe Reanimator::BundlerConfig do
       expect(described_class.under(root, app_config: spelling)).to eq([File.join(root, "a/.ci/config")])
     end
     expect(described_class.under(root, app_config: "../b")).to eq([])
+  end
+
+  # Review of #36, round 7: Bundler keeps its plugins' sources beside a
+  # config, and names a clone after the repository, leading dot and all.
+  it "finds the git sources of plugins, and of a repository whose name starts with a dot" do
+    dir = make_repo(files: %w[cache/bundler/git/.dot-1 plugin/cache/bundler/git/p-1 plugin/ruby/3.4.0/cache/bundler/git/q-1].to_h { |path| ["#{path}/config", "x"] })
+    expect(described_class.git_caches_in(dir).size).to eq(3)
+  end
+
+  it "takes a loop of links for a directory with nothing in it" do
+    dir = make_repo
+    File.symlink("cache", "#{dir}/cache")
+    expect(described_class.git_caches_in(dir)).to eq([])
   end
 
   it "finds every git repository in a tree, a nested checkout's included" do

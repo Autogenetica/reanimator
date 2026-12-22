@@ -23,7 +23,9 @@ module Reanimator
       #   toolchain is not visible (a home under /tmp would be hidden by the
       #   private /tmp alone, so a fake home could not prove the mask);
       # - each credential file this host has is unreadable;
-      # - the checkout the workspace came from is hidden whole;
+      # - the copy stands in the checkout's place, by its own file, the
+      #   absence of the original's, and a mount exactly there (under /tmp
+      #   alone, the private /tmp would hide the original too);
       # - no credential planted where Bundler and RubyGems keep one reaches
       #   the check: a `.bundle/config` in a hidden directory and a relative
       #   BUNDLE_APP_CONFIG in the copy, a cached git source's URL under its
@@ -59,7 +61,6 @@ module Reanimator
         KEPT_SETTING = 'BUNDLE_PATH: "kept"'
         CREDENTIAL = "reanimator-probe-credential"
         APP_CONFIG = "ci-bundle"
-        SETUP_RUBY = [".", "sub"].freeze
 
         def initialize(backend, net:)
           @backend = backend
@@ -127,38 +128,23 @@ module Reanimator
           File.write(File.join(workspace, "secret-file"), "token")
           File.write(File.join(workspace, "secret-dir", "credentials"), "token")
           workspace = File.realpath(workspace)
-          origin = File.join(workspace, "origin")
           plant_bundler(workspace)
-          plant_setup_ruby(workspace, origin)
-          Isolation.filter_bundler_files(workspace, APP_CONFIG, origin: origin)
-          plant_bundler(origin)
+          Isolation.filter_bundler_files(workspace, APP_CONFIG)
           host = plant_host(workspace)
           File.write(File.join(workspace, "git-caches"), Linux.git_caches(host).map { |path| "#{path}\n" }.join)
-          {workspace: workspace, home_entry: home_entry, origin: File.join(workspace, "origin"), host: host}
+          {workspace: workspace, home_entry: home_entry, host: host}
         end
 
         # Where Bundler keeps a credential in a checkout: a `.bundle/config`
         # in a hidden directory, a relative BUNDLE_APP_CONFIG, and the URL of
         # a git source cached under vendor/bundle. Planted in the workspace
-        # (filtered as a copy is) and in the checkout it came from, which
-        # stands inside the workspace, bound back, so the private /tmp cannot
-        # be what hides it.
+        # and filtered as a copy is.
         def plant_bundler(root)
           config = "---\n#{KEPT_SETTING}\nBUNDLE_PROBE__EXAMPLE: \"x:#{CREDENTIAL}\"\n"
           {".tools/.bundle/config" => config, "#{APP_CONFIG}/config" => config,
            "vendor/bundle/ruby/0/cache/bundler/git/probe-0/config" => git_config}.each do |path, text|
             FileUtils.mkdir_p(File.dirname(File.join(root, path)))
             File.write(File.join(root, path), text)
-          end
-        end
-
-        # setup-ruby's layout, at the root and in a subdirectory: `bundle
-        # config set --local path $PWD/vendor/bundle` in the checkout, copied
-        # with the gems it names.
-        def plant_setup_ruby(workspace, origin)
-          SETUP_RUBY.each do |dir|
-            FileUtils.mkdir_p([File.join(workspace, dir, ".bundle"), File.join(workspace, dir, "vendor/bundle")])
-            File.write(File.join(workspace, dir, ".bundle/config"), %(---\nBUNDLE_PATH: "#{File.expand_path(File.join(origin, dir, "vendor/bundle"))}"\n))
           end
         end
 
@@ -204,7 +190,7 @@ module Reanimator
 
         def prefix(layout)
           secrets = Secrets.new(paths: %w[secret-file secret-dir].map { |name| File.join(layout[:workspace], name) })
-          backend.prefix(workspace: layout[:workspace], secrets: secrets, limits: limits, net: net, origin: layout[:origin],
+          backend.prefix(workspace: layout[:workspace], secrets: secrets, limits: limits, net: net,
             host: layout[:host], filtered_dir: layout[:filtered_dir])
         end
 
@@ -272,7 +258,7 @@ module Reanimator
           SH
         end
 
-        # The checkout is hidden; no planted credential is anywhere in the
+        # No planted credential is anywhere in the
         # workspace; each planted config keeps its setting; and each file of
         # the host's, as the check sees it, holds only what is kept. A file
         # the check cannot read (grep's status 2) shows it nothing.
@@ -281,13 +267,7 @@ module Reanimator
           settings = "^(---|(#{BundlerConfig::KEPT.join("|")}|BUNDLE_LOCAL__[A-Z0-9_]+):[[:space:]]+[^[:space:]].*)$"
           planted = [".tools/.bundle/config", "#{APP_CONFIG}/config", "user-config"]
           [
-            "[ -z \"$(ls -A origin)\" ] || no 'the checkout the workspace was copied from was visible'",
             "f=$(grep -rlsF #{CREDENTIAL} . | head -n 1); [ -z \"$f\" ] || no \"the credential in $f reached the check\"",
-            *SETUP_RUBY.map do |dir|
-              config = File.join(dir, ".bundle/config")
-              "grep -qxF #{Linux.q(%(BUNDLE_PATH: "#{File.expand_path(File.join(layout[:workspace], dir, "vendor/bundle"))}"))} #{Linux.q(config)} || " \
-                "no #{Linux.q("the Bundler config file #{config} still points into the checkout it was copied from")}"
-            end,
             *planted.map do |path|
               "grep -qxF #{Linux.q(KEPT_SETTING)} #{path} || no #{Linux.q("the Bundler config file #{path} lost its settings, which bundle exec needs")}"
             end,
@@ -304,18 +284,23 @@ module Reanimator
           ]
         end
 
-        # Starts twice as many processes as the probe's limit allows, in a
-        # run of its own (its sleepers would starve the other checks of
-        # forks), and counts what ran with shell builtins. A shell that gives
-        # up at a refused fork writes no count: that is the limit holding.
-        # Reading the limit proves nothing for root, whom the kernel exempts.
+        # A second run, with a checkout: the copy must stand in its place.
+        # Then it starts twice as many processes as the probe's limit allows
+        # (its sleepers would starve the first run's checks of forks), and
+        # counts what ran with shell builtins. A shell that gives up at a
+        # refused fork writes no count: that is the limit holding. Reading the
+        # limit proves nothing for root, whom the kernel exempts.
         def crowded
           Dir.mktmpdir("reanimator-probe") do |dir|
+            copy, checkout = %w[copy checkout].map { |name| File.realpath(FileUtils.mkdir_p(File.join(dir, name)).first) }
+            File.write(File.join(copy, "copied"), "")
+            File.write(File.join(checkout, "original"), "")
             outcome = BoundedCommand.run(
-              "(for i in $(seq #{PROCESSES * 2}); do sleep 2 & done; set -- /proc/[0-9]*; echo $# > processes) " \
+              "#{in_place(checkout)}\n(for i in $(seq #{PROCESSES * 2}); do sleep 2 & done; set -- /proc/[0-9]*; echo $# > processes) " \
                 ">/dev/null 2>&1; n=0; [ ! -f processes ] || read -r n < processes; echo \"processes=$n\"",
-              chdir: dir, timeout: TIMEOUT, env: probe_environment,
-              prefix: backend.prefix(workspace: dir, secrets: Secrets.none, limits: limits, net: net)
+              chdir: copy, timeout: TIMEOUT, env: probe_environment,
+              prefix: backend.prefix(workspace: copy, secrets: Secrets.none, limits: limits, net: net, origin: checkout,
+                filtered_dir: FileUtils.mkdir_p(File.join(dir, "filtered")).first)
             )
             count = outcome.output[/processes=(\d+)/, 1]
             if count.nil?
@@ -324,6 +309,18 @@ module Reanimator
               "the process limit did not hold (#{count} processes ran under a limit of #{PROCESSES})"
             end
           end
+        end
+
+        def in_place(checkout)
+          <<~SH
+            no() { echo "reanimator-probe: $*"; exit 1; }
+            [ "$PWD" = #{Linux.q(checkout)} ] || no "the check did not run at the checkout's path"
+            [ -e #{Linux.q(checkout)}/copied ] || no "the copy was not in the checkout's place"
+            [ ! -e #{Linux.q(checkout)}/original ] || no "the checkout the workspace was copied from was visible"
+            found=
+            while read -r _ _ _ _ mp _; do [ "$(printf '%b' "$mp")" = #{Linux.q(checkout)} ] && found=1; done < /proc/self/mountinfo
+            [ -n "$found" ] || no "nothing was mounted at the checkout's path"
+          SH
         end
 
         # The kernel exempts root from the process limit, and root in the
