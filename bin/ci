@@ -62,7 +62,7 @@ trap 'exit 141' PIPE
 # from a hook, everything meant for the throwaway clone would happen in the
 # real repository instead.
 names="$(git rev-parse --local-env-vars)" # on its own, so that a failure ends the run
-for name in $names; do unset "$name"; done
+for name in $names GIT_NAMESPACE GIT_REFERENCE_BACKEND; do unset "$name"; done # git's list lacks the last two
 # A replace ref would swap main's files for another commit's, full name or not.
 export GIT_NO_REPLACE_OBJECTS=1
 unset CDPATH # it makes cd print, and go elsewhere
@@ -89,6 +89,13 @@ for arg in "$@"; do
     *) jobs+=("$arg") ;;
   esac
 done
+
+# Without a remote called origin, git would take the word for a directory, and
+# the tree under test can hold a repository there.
+fetch_main() {
+  git -C "$ROOT" config --get remote.origin.url >/dev/null &&
+    git -C "$ROOT" fetch --quiet origin "+refs/heads/main:$MAIN"
+}
 
 # The directory a trusted copy runs from. It is recognised by where this
 # script is, never by a variable, which could name anything.
@@ -148,7 +155,7 @@ exposure() {
 # copy is written to a fresh directory outside the checkout, never into it:
 # the commit under test controls every path there, symlinks included.
 trusted_copy() {
-  if ! git -C "$ROOT" fetch --quiet origin "+refs/heads/main:$MAIN"; then
+  if ! fetch_main; then
     echo "bin/ci: could not fetch origin/main, so there is no trusted bin/ci to run." >&2
     exit 1
   fi
@@ -313,7 +320,7 @@ build_tree() {
     exit 1
   fi
 
-  if ! git -C "$ROOT" fetch --quiet origin "+refs/heads/main:$MAIN"; then
+  if ! fetch_main; then
     echo "bin/ci: could not fetch origin/main, so there is nothing to test the merge against." >&2
     exit 1
   fi
