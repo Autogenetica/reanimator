@@ -282,8 +282,8 @@ module Reanimator
         steps = steps(File.expand_path(path))
         return true if steps.any? { |step| Git.held?(step, [origin]) }
 
-        links = steps.select { |step| File.symlink?(step) }
-        Git.repositories(origin).any? { |tree| links.any? { |link| link != tree && Git.held?(link, [tree]) } }
+        holders = steps.select { |step| File.symlink?(step) }.map { |link| File.dirname(link) }
+        Git.repositories(origin).any? { |tree| holders.any? { |dir| Git.held?(dir, [tree]) } }
       rescue SystemCallError, ArgumentError
         true
       end
