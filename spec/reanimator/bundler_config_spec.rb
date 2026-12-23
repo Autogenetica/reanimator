@@ -115,7 +115,7 @@ RSpec.describe Reanimator::BundlerConfig do
   # alone could read was not searched.
   it "finds every place the running Bundler would read, however the config is written" do
     require "bundler/yaml_serializer"
-    [%(BUNDLE_PATH: "../x"), %( BUNDLE_PATH: "../x"), "BUNDLE_PATH: ../x#y", %(BUNDLE_PATH: "../x#y"), %(BUNDLE_PATH: "../x" # note), "BUNDLE_PATH:   ../x", "BUNDLE_PATH: ../x ",
+    [%(BUNDLE_PATH: "../x"), %( BUNDLE_PATH: "../x"), "BUNDLE_PATH: ../x#y", %(BUNDLE_PATH: "../x#y"), %(BUNDLE_PATH: "../x" # note), %(BUNDLE_PATH: "#x"), "BUNDLE_PATH:   ../x", "BUNDLE_PATH: ../x ",
       %(BUNDLE_PATH: '../x'), %(BUNDLE_PATH: "../x), %(BUNDLE_PATH: ../caf\xE9), "#{"# note\n" * 5000}BUNDLE_PATH: ../x", "# \0\nBUNDLE_PATH: ../x", "BUNDLE_PATH: ../a\r\nBUNDLE_PATH: ../x\r\n"].each do |text|
       read = Bundler::YAMLSerializer.load(text.b)["BUNDLE_PATH"]
       expect(read.to_s).not_to eq(""), text
