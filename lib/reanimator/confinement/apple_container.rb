@@ -185,9 +185,10 @@ module Reanimator
       # or nil. Only a failed check is read this way, so a misreading turns
       # a failure into an error - both block - and never anything into a pass.
       def unmet(outcome)
-        return unless outcome.output.match?(GEMS_MISSING)
+        # 127 is the shell's word for a program that is not there.
+        return unless outcome.exit_code == 127 || outcome.output.match?(GEMS_MISSING)
 
-        "The check could not load the code it needs: confinement on macOS runs the image's Ruby with no gems " \
+        "The check could not find the code or the program it needs: confinement on macOS runs the image's Ruby with no gems " \
           "installed (ADR-010 decision 7), so whether the code works is unknown."
       end
 
@@ -300,7 +301,7 @@ module Reanimator
 
       # Why the pinned image cannot be used, or nil.
       def image_missing
-        return "the contract declares no Ruby floor, so no toolchain image can be chosen" unless ruby
+        return "no Ruby floor could be read from the repository (none is declared, or a declaration of it is not plain), so no toolchain image can be chosen" unless ruby
         return "no image is pinned for Ruby #{ruby} (pinned: #{IMAGES.keys.join(", ")})" unless image
 
         found = query(cli, "image", "inspect", image)

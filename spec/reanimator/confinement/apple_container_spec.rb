@@ -178,6 +178,8 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
       expect(backend.unmet(result("Bundler::GemNotFound: Could not find rake-13.0", success: false)))
         .to include("no gems installed")
       expect(backend.unmet(result("1 example, 1 failure", success: false))).to be_nil
+      absent = Reanimator::BoundedCommand::Result.new(success: false, output: "sh: 1: node: not found", exit_code: 127)
+      expect(backend.unmet(absent)).to include("could not find the code or the program")
     end
   end
 
@@ -253,7 +255,7 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
     it "refuses without a Ruby floor, or one no image is pinned for" do
       answers(ready)
       expect(described_class.new(nil, cli: cli).tap { |b| allow(b).to receive(:query) { |*a| backend.query(*a) } }.precondition)
-        .to eq("the contract declares no Ruby floor, so no toolchain image can be chosen")
+        .to start_with("no Ruby floor could be read from the repository")
       expect(described_class.new("2.7", cli: cli).tap { |b| allow(b).to receive(:query) { |*a| backend.query(*a) } }.precondition)
         .to eq("no image is pinned for Ruby 2.7 (pinned: 3.2, 3.3, 3.4, 4.0)")
     end
