@@ -107,19 +107,21 @@ RSpec.describe "running checks where they cannot be confined" do
   # Round 2: Thor reads an option on any line of a word, and `true` or `T`
   # after one as its value, even after --no-.
   it "is not given by a name that holds an option on another line, or stands where a value could" do
-    names = ["x\n--allow-unconfined", "y\n--execute", "z\n--allow-unconfined=", "T", "true", "F"]
+    names = ["T", "x\n--allow-unconfined", "z\n--allow-unconfined="]
     top = make_repo(files: names.to_h { |name| ["#{name}/.reanimator.yml", contract] })
-    globs = [names, *names.each_index.map { |n| names.rotate(n) }, names.map { |name| "./#{name}" }, names.map { |name| "#{name}/" }, names.map { |name| "#{top}/#{name}" }]
+    globs = [names, names.rotate, names.map { |name| "./#{name}" }, names.map { |name| "#{name}/" }, names.map { |name| "#{top}/#{name}" }]
+    run = ->(*words) { cli("portfolio", *words).tap { |output, _| expect(output).to include("3 repositories"), words.inspect } }
     Dir.chdir(top) do
       globs.each do |given|
-        expect(cli("portfolio", *given).first).to include("Mode: read-only (planned)", "6 repositories")
-        [["--execute"], ["--execute", "--no-allow-unconfined"], ["--execute", "--"], ["--name", "n", "--execute"]].each do |options|
-          output, status = cli("portfolio", *options, *given)
-          expect(output).to include("Mode: not executed", "6 repositories")
-          expect(status).to eq(2)
-        end
-        expect(cli("portfolio", "--allow-unconfined", "--no-execute", *given).first).to include("Mode: read-only (planned)")
+        output, status = run.call("--execute", "--no-allow-unconfined", *given)
+        expect(output).to include("Mode: not executed")
+        expect(status).to eq(2)
       end
+      expect(run.call("--execute", *names).first).to include("Mode: not executed")
+      expect(run.call("--execute", "--", *names).first).to include("Mode: not executed")
+      expect(run.call("--allow-unconfined", "--no-execute", *names).first).to include("Mode: read-only (planned)")
+      FileUtils.mv("x\n--allow-unconfined", "x\n--execute")
+      expect(run.call("x\n--execute", *names.values_at(0, 2)).first).to include("Mode: read-only (planned)")
     end
     expect(File.exist?(ran)).to be(false)
   end

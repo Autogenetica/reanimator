@@ -20,7 +20,7 @@ RSpec.describe Reanimator::CommandLine do
 
   it "refuses what it cannot read, rather than leave it to Thor" do
     ["--no-allow-unconfined=true", "--skip_execute=T", "--execute=T", "--execute=", "--execute\n--x", "--execute=true\n", "--bogus", "--allow-unconfind", "-x", "--no-format=x", "---execute"].each do |word|
-      expect { separate("baseline", word, "a") }.to raise_error(described_class::Unclear, /baseline cannot take .*see reanimator help baseline/), word.inspect
+      expect { separate("baseline", word, "a") }.to raise_error(described_class::Unclear, /baseline cannot take .*see reanimator help baseline/m), word.inspect
     end
     [["--format"], ["--format", "--execute"], ["--format="], ["--format", "x\n--allow-unconfined"], ["--format=x\ny"], ["--format", "--", "a"]].each do |words|
       expect { separate("baseline", *words) }.to raise_error(described_class::Unclear, /needs a value/), words.inspect
