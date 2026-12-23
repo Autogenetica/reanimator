@@ -20,7 +20,7 @@ module Reanimator
 
       declared = discovery[:supported_ruby]
       floor = Array(declared&.value).flat_map { |requirement| bounds(requirement) }.select { |v| v >= NO_FLOOR }.min
-      floor&.segments&.first(2)&.join(".")
+      floor && [*floor.segments, 0].first(2).join(".")
     rescue Gem::Requirement::BadRequirementError
       nil
     end

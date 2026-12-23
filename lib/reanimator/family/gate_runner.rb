@@ -52,7 +52,9 @@ module Reanimator
           boundary.run(check, workspace: workspace, origin: member.path, timeout: timeout)
         end
 
-        if outcome.success?
+        if outcome.refused
+          result(gate, :error, detail: "#{check} in #{member.full_name}: #{outcome.refused}", duration: outcome.duration, mode: boundary.mode)
+        elsif outcome.success?
           result(gate, :verified, detail: "#{check} passed in #{member.full_name}.", duration: outcome.duration, mode: boundary.mode)
         elsif (unproven = boundary.unproven(outcome))
           result(gate, :error, detail: "#{check} in #{member.full_name}: #{unproven}", duration: outcome.duration, mode: boundary.mode)

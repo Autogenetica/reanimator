@@ -161,8 +161,9 @@ Execution is held to the security posture, and the `Mode:` line says how:
   when it ends. Its result says it ran on Linux, not on macOS. Reanimator
   never installs `container`, starts it or pulls the image: it tells you the
   `container image pull` to run. A check that runs through the bundle is not
-  confined yet (installing gems is a later step): `strict` and `local` do not
-  run it, and `balanced` runs it unconfined and says so.
+  confined yet (installing gems is a later step). It is not run, unless you
+  allowed an unconfined run (below) under `balanced` or `custom`; so is one
+  that turns out in the VM to need gems, such as `make test`.
 
   A probe proves each property on the host before any check is trusted to
   it. Where it is not proven, no check runs. Under `balanced` and `custom`

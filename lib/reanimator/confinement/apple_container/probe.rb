@@ -146,6 +146,7 @@ module Reanimator
             echo written > written || no "the workspace was not writable"
             LC_ALL=C touch /reanimator-probe 2>&1 | grep -q 'Read-only file system' || no "the root filesystem was writable"
             for d in /tmp /var/tmp #{AppleContainer::GUEST_HOME}; do touch "$d/probe" 2>/dev/null || no "$d was not writable"; done
+            [ "$LANG" = #{AppleContainer::LOCALE} ] && [ -z "$LC_ALL$LANGUAGE" ] || no "the check was given the host's locale"
             [ "$HOME" = #{AppleContainer::GUEST_HOME} ] || no "home was not the VM's own"
             shared=$(awk '$3 ~ /^(virtiofs|9p|fuse)/ { print $2 }' /proc/mounts)
             [ "$shared" = #{q checkout} ] || no "a host path other than the workspace was shared"

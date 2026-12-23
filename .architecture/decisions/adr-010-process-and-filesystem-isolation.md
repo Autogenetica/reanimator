@@ -818,7 +818,9 @@ How it is decided, run and ended:
      holds a host path (`PATH`, `GEM_*`, `RUBY_ROOT`, `BUNDLE_PATH`,
      `SSL_CERT_*`, ...), less what the contract drops, plus
      `HOME=/home/reanimator` unless the contract dropped `HOME`. The image's
-     own `Env` (its `PATH`, `GEM_HOME`, `LANG`, ...) applies. Values are
+     own `Env` (its `PATH`, `GEM_HOME`, ...) applies. The locale is
+     `C.UTF-8`, never the host's: the image has no `en_US.UTF-8`, and Ruby
+     then read UTF-8 files as US-ASCII, so correct code failed. Values are
      passed as `--env KEY=value`, never a bare `KEY`, which would copy the
      CLI's.
 6. **Ending.**
@@ -832,8 +834,9 @@ How it is decided, run and ended:
      or SIGTERM of the CLI left it running), so killing the process group is
      not enough on its own.
    - macOS has no parent-death signal. A host watchdog started beside the
-     CLI checks once a second whether Reanimator is still its parent, and if
-     not kills and deletes the container. Measured on this Mac: gone about 0.3
+     CLI, in a process group of its own so that a timeout's kill spares it,
+     checks once a second whether Reanimator still runs, until the container
+     is gone, and if not kills and deletes the container. Measured on this Mac: gone about 0.3
      s after Ctrl-C or SIGTERM, and 0.5 s after SIGKILL of Reanimator, with
      nothing written by the check after. A check can run for up to about
      2 s after a SIGKILL. The disposable copy stays in `$TMPDIR`, as on
@@ -858,14 +861,19 @@ How it is decided, run and ended:
 8. **Only checks that need no gem install run confined** (decision 7 is a
    later slice).
    - A check whose command runs through the bundle (`bundle`, `rake`,
-     `rspec`, `rubocop`, `standardrb`, a `bin/` binstub) in a repository with
+     `rspec`, `rubocop`, `standardrb`) in a repository with
      a Gemfile is not run confined. It is not run at all: an `error` that says
      why. Under `balanced` and `custom` the user may allow it
      (`--allow-unconfined`, decision 1 as amended); it then runs unconfined,
      and the `Mode:` line names it and what an unconfined check can do.
    - A confined check that failed saying it could not load what it needs
      (`Bundler::GemNotFound`, `cannot load such file`, ...) is an `error`,
-     not a failure. Only failed checks are read so, as for limits.
+     not a failure. Only failed checks are read so, as for limits. So is one
+     whose program is not in the image. `make test` needs gems as much as
+     `rake`, and only running it shows that, so where the user allowed an
+     unconfined run it then runs once more, unconfined and named. A hostile
+     check can ask for that by printing the words; the user who gave the
+     flag allowed it.
 9. **The image** is chosen by `RubyFloor`: the lowest version any declared
    requirement admits, as major.minor, read like the support-matrix floor.
    Pinned in source by the digest of each multi-platform index, read from

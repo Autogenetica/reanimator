@@ -71,15 +71,23 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
     it "passes only allowlisted variables that hold no host path, and a home of the VM's own" do
       env = pairs(run_argv, "--env")
 
-      expect(env).to contain_exactly("LANG=C", "HOME=/home/reanimator")
+      expect(env).to contain_exactly("LANG=C.UTF-8", "HOME=/home/reanimator")
     end
 
     # Contract as attacker: dropping HOME takes it from the check, and never
     # gives the check the host's.
     it "gives no home at all when the contract drops HOME" do
-      env = pairs(run_argv(env: {"LANG" => "C"}), "--env")
+      env = pairs(run_argv(env: {"CI" => "1"}), "--env")
 
-      expect(env).to eq(["LANG=C"])
+      expect(env).to contain_exactly("CI=1", "LANG=C.UTF-8")
+    end
+
+    # Review of #34, round 2: a Mac's en_US.UTF-8 is not in the image, and
+    # Ruby then read UTF-8 files as US-ASCII: correct code failed.
+    it "gives the check the image's UTF-8 locale, never the host's" do
+      env = pairs(run_argv(env: {"LANG" => "en_US.UTF-8", "LC_ALL" => "en_US.UTF-8", "LC_CTYPE" => "UTF-8", "LANGUAGE" => "en"}), "--env")
+
+      expect(env).to eq(["LANG=C.UTF-8"])
     end
 
     it "masks declared secrets inside the copy; everything else of the host is never shared" do
@@ -134,11 +142,10 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
     it "will not run a check that runs through the bundle, since it cannot install gems yet" do
       expect(backend.unsupported("bundle exec rake spec", workspace: workspace, secrets: Reanimator::Secrets.none))
         .to include("cannot install gems yet (ADR-010 decision 7)")
-      expect(backend.unsupported("bin/rspec", workspace: workspace, secrets: Reanimator::Secrets.none)).not_to be_nil
     end
 
     it "runs a check that needs no gems" do
-      %w[gem\ build\ *.gemspec ruby\ -c\ lib/x.rb].each do |command|
+      %w[gem\ build\ *.gemspec ruby\ -c\ lib/x.rb bin/smoke make\ test].each do |command|
         expect(backend.unsupported(command, workspace: workspace, secrets: Reanimator::Secrets.none)).to be_nil
       end
       expect(backend.unsupported("bundle exec rake", workspace: make_repo, secrets: Reanimator::Secrets.none)).to be_nil
@@ -156,7 +163,7 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
 
     it "refuses a path the VM's own system is at, or one --mount cannot take" do
       ["/", "/usr", "/etc/app", "/proc/x"].each { |path| expect(refusal(path)).to match(/own system|cannot take/), path }
-      expect(refusal("/work/a,b")).to include("holds a comma")
+      ["/work/a,b", "/work/a=b"].each { |path| expect(refusal(path)).to include("holds a comma or an equals sign") }
       ["/Users/u/app", "/tmp/app", "/private/tmp/app", "/work", "/usr/local/src/app"].each { |path| expect(refusal(path)).to be_nil, path }
     end
   end
@@ -178,6 +185,9 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
       expect(backend.unmet(result("Bundler::GemNotFound: Could not find rake-13.0", success: false)))
         .to include("no gems installed")
       expect(backend.unmet(result("1 example, 1 failure", success: false))).to be_nil
+      ["Could not reach host index.rubygems.org.", "Errno::EROFS: Read-only file system @ dir_s_mkdir - /usr/local/bundle/cache"].each do |said|
+        expect(backend.unmet(result(said, success: false))).to include("no gems installed"), said
+      end
       absent = Reanimator::BoundedCommand::Result.new(success: false, output: "sh: 1: node: not found", exit_code: 127)
       expect(backend.unmet(absent)).to include("could not find the code or the program")
     end
@@ -259,6 +269,22 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
       expect(described_class.new("2.7", cli: cli).tap { |b| allow(b).to receive(:query) { |*a| backend.query(*a) } }.precondition)
         .to eq("no image is pinned for Ruby 2.7 (pinned: 3.2, 3.3, 3.4, 4.0)")
     end
+  end
+
+  it "holds Ctrl-C off until the container is confirmed gone" do
+    asked = []
+    allow(backend).to receive(:query) do |*argv|
+      asked << argv[1]
+      sleep 0.2
+      result("", success: false)
+    end
+    caller = Thread.new { backend.teardown("reanimator-spec") }
+    caller.report_on_exception = false
+    sleep 0.1
+    caller.raise(Interrupt)
+
+    expect { caller.join }.to raise_error(Interrupt)
+    expect(asked).to eq(%w[kill delete inspect])
   end
 
   it "is not a backend off macOS" do
@@ -428,6 +454,26 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
       expect(left_behind).to be_empty
     end
 
+    # Round 2: a timeout ended the watchdog with the check's group, and a
+    # Reanimator killed just then left the VM running.
+    it "tears the VM down when Reanimator is killed between ending a check and removing its container" do
+      script = <<~RUBY
+        require "reanimator"
+        backend = Reanimator::Confinement::AppleContainer.new("3.3", image: #{image.inspect})
+        plan = backend.launch(workspace: #{workspace.inspect}, env: {}, secrets: Reanimator::Secrets.none,
+          limits: Reanimator::ResourceLimits.default, net: true, nonce: "n0nce", name: #{(started << "reanimator-spec-#{SecureRandom.hex(6)}").last.inspect})
+        Reanimator::BoundedCommand.singleton_class.prepend(Module.new { def kill_group(pid) = super.tap { Process.kill(:KILL, Process.pid) } })
+        Reanimator::BoundedCommand.run("touch up; sleep 7; touch late", chdir: #{workspace.inspect}, timeout: 2, env: plan.env, prefix: plan.prefix)
+      RUBY
+      pid = Process.spawn(RbConfig.ruby, "-I", File.expand_path("../../../lib", __dir__), "-e", script)
+      Process.wait(pid)
+      sleep 6
+
+      expect(File.exist?(File.join(workspace, "up"))).to be(true)
+      expect(File.exist?(File.join(workspace, "late"))).to be(false)
+      expect(left_behind).to be_empty
+    end
+
     it "keeps the started line out of every command line in the VM" do
       result = confined("cat /proc/[0-9]*/cmdline | tr '\\0' ' '")
 
@@ -460,6 +506,10 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
           (flags.include?(arg) && argv[i + 1].to_s.start_with?(value)) ||
             (i.positive? && flags.include?(argv[i - 1]) && arg.start_with?(value))
         end.map(&:first)
+      end
+
+      it "refuses the host's locale" do
+        expect(failure_of(broken { |argv| argv.map { |arg| (arg == "LANG=C.UTF-8") ? "LANG=en_US.UTF-8" : arg } })).to eq("the check was given the host's locale")
       end
 
       it "refuses a writable root" do

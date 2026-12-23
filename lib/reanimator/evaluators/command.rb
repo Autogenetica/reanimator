@@ -25,7 +25,9 @@ module Reanimator
       private
 
       def grade(outcome)
-        if outcome.timed_out?
+        if outcome.refused # before all else: what it did proves nothing
+          result(:error, detail: outcome.refused, evidence: tail(outcome.output), duration: outcome.duration)
+        elsif outcome.timed_out?
           result(:failed, detail: "Timed out after #{timeout}s: #{criterion.run}", duration: outcome.duration)
         elsif outcome.success?
           result(:verified, detail: criterion.run, evidence: tail(outcome.output), duration: outcome.duration)

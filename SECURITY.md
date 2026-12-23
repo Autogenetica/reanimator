@@ -229,7 +229,10 @@ disclosure timeline.
   - A check that runs through the repository's bundle is not confined yet:
     installing gems is a later step (ADR-010 decision 7). It is not run (an
     error), unless you passed `--allow-unconfined` and nothing requires
-    confinement: then it runs unconfined and the `Mode:` line names it.
+    confinement: then it runs unconfined and the `Mode:` line names it. So
+    does one that fails in the VM saying that it lacks a gem or a program
+    (`make test`), which any check can say: with that flag, a repository can
+    always have its code run as you.
 - **Confinement follows the posture.**
   - `strict` and `local` require it. Where it cannot be proven (a Mac without
     Apple `container` proven, Linux without unprivileged user namespaces, or running as root), Reanimator

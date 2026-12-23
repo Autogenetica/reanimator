@@ -63,23 +63,27 @@ module Reanimator
       # The check's environment is the allowlist ({CheckEnvironment}) less
       # every name that holds a host path: PATH, the GEM_* and RUBY_* paths,
       # BUNDLE_PATH and the like would point a Linux check at macOS
-      # directories. The image sets its own PATH and gem directories.
+      # directories. The image sets its own PATH and gem directories. The
+      # locale is not passed either: the image has none of a Mac's
+      # (en_US.UTF-8), and Ruby then reads files as US-ASCII.
       PASSED = %w[
-        USER LOGNAME LANG LANGUAGE TERM TZ CI NO_COLOR RUBY_YJIT_ENABLE
+        USER LOGNAME TERM TZ CI NO_COLOR RUBY_YJIT_ENABLE
         BUNDLE_WITHOUT BUNDLE_WITH BUNDLE_FROZEN BUNDLE_DEPLOYMENT BUNDLE_JOBS BUNDLE_RETRY
       ].freeze
+
+      LOCALE = "C.UTF-8"
 
       # A check that runs through the repository's bundle needs its gems
       # installed, which this backend cannot do yet (ADR-010 decision 7). It
       # is not run confined: it would fail for want of gems, which proves
       # nothing about the code.
-      BUNDLED = %r{(?:\A|[\s;&|(`])(?:bundle|bundler|rake|rspec|rubocop|standardrb|bin/[\w.-]+)(?=\s|\z|[;&|)`])}
+      BUNDLED = %r{(?:\A|[\s;&|(`])(?:bundle|bundler|rake|rspec|rubocop|standardrb)(?=\s|\z|[;&|)`])}
 
       # How a check that started reads when it lacked its gems after all.
-      GEMS_MISSING = /Bundler::GemNotFound|Could not find (?:gem|.+ in locally installed gems)|bundler: command not found|Run `bundle install`|cannot load such file/
+      GEMS_MISSING = /Bundler::GemNotFound|Could not find (?:gem|.+ in locally installed gems)|bundler: command not found|Run `bundle install`|cannot load such file|Could not reach host|Bundler::(?:HTTPError|PermissionError|ReadOnlyFileSystemError)|Read-only file system.*\/bundle/
 
       # Seconds between the host watchdog's looks at whether Reanimator is
-      # still there; see {#supervisor}.
+      # still there.
       WATCH = 1
 
       # What runs on the host around `container run`. The started line
@@ -87,18 +91,37 @@ module Reanimator
       # tears the container down if Reanimator itself goes away (killed
       # outright, so no Ruby code of its runs): the CLI ending does not
       # stop a container, and macOS has no parent-death signal.
+      #
+      # It is in a process group of its own (`set -m`), so that ending a
+      # check's group, as a timeout does, leaves it to watch until the
+      # container is gone. It knows Reanimator by its pid and when that
+      # started, and takes a zombie for gone.
       SUPERVISOR = <<~SH
         cli=$1 name=$2 parent=$3 started=$4; shift 4
         printf '%s\\n' "$started" | "$@" &
         run=$!
+        born=$(ps -o lstart= -p "$parent")
+        set -m
         (
-          while kill -0 "$run" 2>/dev/null; do
-            if [ "$(ps -o ppid= -p $$ | tr -d ' ')" != "$parent" ]; then
-              "$cli" kill "$name"; "$cli" delete --force "$name"; kill -KILL "$run"; exit 0
+          alive() {
+            case "$(ps -o stat= -p "$parent")" in ''|Z*) return 1 ;; esac
+            [ "$(ps -o lstart= -p "$parent")" = "$born" ]
+          }
+          left() { kill -0 "$run" || "$cli" inspect "$name"; }
+          while left; do
+            if ! alive; then
+              kill -KILL "$run"
+              for i in 1 2 3 4 5 6 7 8 9 10; do
+                "$cli" kill "$name"; "$cli" delete --force "$name"
+                sleep #{WATCH} # one still being made may appear only now
+                "$cli" inspect "$name" || exit 0
+              done
+              exit 1
             fi
             sleep #{WATCH}
           done
         ) </dev/null >/dev/null 2>&1 &
+        set +m
         wait "$run"
       SH
 
@@ -140,7 +163,7 @@ module Reanimator
       def description
         "confined to its workspace in Apple container, proven on this host: each check ran on Linux arm64 in a " \
           "virtual machine of its own (#{image_name}), not on macOS; only its copy shared, read-only system, private " \
-          "/tmp, nothing of your home or Reanimator's environment, no capabilities, no terminal, no process outlives " \
+          "/tmp, nothing of your home, of Reanimator's environment only allowlisted settings, no capabilities, no terminal, no process outlives " \
           "its check, and its VM is torn down within about #{WATCH + 1}s of Reanimator being killed outright" \
           "#{"; its VM has the container network: the internet, and services on this Mac reachable from it" unless net}"
       end
@@ -177,8 +200,8 @@ module Reanimator
         place = real(origin) || origin
         return "the checkout #{place} stands where the virtual machine's own system does" if SYSTEM.any? { |dir| inside?(dir, place) || (!SCRATCH.include?(dir) && inside?(place, dir)) }
 
-        comma = [real(workspace), place].find { |path| path.include?(",") }
-        "its path #{comma} holds a comma, which `container --mount` cannot take" if comma
+        odd = [real(workspace), place].find { |path| path.match?(/[,=]/) }
+        "its path #{odd} holds a comma or an equals sign, which `container --mount` cannot take" if odd
       end
 
       # Why a confined check that failed proves nothing - it lacked gems -
@@ -244,7 +267,7 @@ module Reanimator
       # host path, less what the contract drops (already gone from env), and
       # a home of the VM's own unless the contract dropped HOME.
       def guest_env(env)
-        passed = env.select { |key, _| PASSED.include?(key) || key.start_with?("LC_") }
+        passed = env.slice(*PASSED).merge("LANG" => LOCALE)
         env.key?("HOME") ? passed.merge("HOME" => GUEST_HOME) : passed
       end
 

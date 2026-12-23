@@ -232,8 +232,8 @@ RSpec.describe Reanimator::ExecutionBoundary do
   # namespace, and a check the backend cannot hold is not run without it
   # where confinement is required.
   describe "a backend that holds the network and cannot hold every check" do
-    def holding(**options)
-      backend = ConfinementStub::HoldingBackend.new([], **options)
+    def holding(prefix: [], **options)
+      backend = ConfinementStub::HoldingBackend.new(prefix, **options)
       allow(Reanimator::Confinement).to receive(:proof).and_return(Reanimator::Confinement::Proof.new(backend: backend))
       backend
     end
@@ -300,10 +300,53 @@ RSpec.describe Reanimator::ExecutionBoundary do
 
     it "makes an error of a confined check that failed for want of what the backend lacks" do
       holding
+      Reanimator.configuration.allow_unconfined = false
       suite = baseline(:balanced, run: "echo Bundler::GemNotFound; exit 1").result_for(:suite)
 
       expect(suite.status).to eq(:error)
-      expect(suite.detail).to eq("it lacked its gems")
+      expect(suite.detail).to start_with("it lacked its gems")
+    end
+
+    # Review of #34, round 2: `make test` needs gems as much as `rake` does,
+    # and no permission of the user's could run it.
+    it "runs a check once more, unconfined, that lacked its gems, if the user allowed that" do
+      backend = holding(prefix: %w[env HELD=yes])
+      run = 'test -z "$HELD" || { echo Bundler::GemNotFound; exit 1; }'
+      result = baseline(:balanced, run: run)
+      expect(result.result_for(:suite)).to be_verified
+      expect(mode(result)).to include("could not be confined here and ran unconfined")
+      expect(backend.calls.size).to eq(1)
+
+      Reanimator.configuration.allow_unconfined = false
+      suite = baseline(:balanced, run: run).result_for(:suite)
+      expect(suite.status).to eq(:error)
+      expect(suite.detail).to eq("it lacked its gems reanimator --allow-unconfined COMMAND runs it unconfined.")
+
+      Reanimator.configuration.allow_unconfined = true
+      network_namespace(nil)
+      expect(baseline(:strict, run: run).result_for(:suite).detail).to eq("it lacked its gems")
+    end
+
+    it "makes an error of a check that timed out and whose container could not be removed" do
+      holding(kept: false)
+      contract = contract_for(:balanced, run: "sleep 5")
+      suite = Reanimator::BaselineRunner.new(contract, execute: true, timeout: 1).run.result_for(:suite)
+
+      expect(suite.status).to eq(:error)
+      expect(suite.detail).to include("could not be removed")
+    end
+
+    it "does not say that checks ran where none could be held" do
+      network_namespace(nil)
+      holding
+      expect(mode(baseline(:strict, run: "bundle exec true"))).to eq("Mode:    not executed — no check could be held: bundle exec true could not be confined here and was not run")
+    end
+
+    it "says what could not be proven with the network denied, where it could with it open" do
+      network_namespace(nil)
+      backend = ConfinementStub::HoldingBackend.new([])
+      allow(Reanimator::Confinement).to receive(:proof) { |net, _ruby| net ? Reanimator::Confinement::Proof.new(failure: "the network held more than loopback") : Reanimator::Confinement::Proof.new(backend: backend) }
+      expect(mode(baseline(:strict, run: "true"))).to include("denied network egress").and include("the network held more than loopback")
     end
   end
 
