@@ -37,9 +37,16 @@ module Reanimator
     # @return [Array(Boolean, Array<String>)] whether they start with the
     #   permission, and the rest
     def permission(given)
-      return [false, given] unless given.first&.match?(/\A--allow[-_]unconfined\z/)
+      first = given.first.to_s
+      raise Unclear, "#{Printable.text(first)} is no command." unless first.valid_encoding?
 
-      refuse_a_file(given.first)
+      return [false, given] unless first.match?(SPELLINGS)
+
+      refuse_a_file(first)
+      command = given[1].to_s
+      if !first.match?(/\A--allow[-_]unconfined\z/) || command.start_with?("-")
+        raise Unclear, "write #{PERMISSION} as it is, and the command right after it: reanimator #{PERMISSION} baseline --execute"
+      end
       [true, given.drop(1)]
     end
 
@@ -68,7 +75,7 @@ module Reanimator
       refuse_a_file(word)
       raise Unclear, "#{command} cannot take #{Printable.text(word)}, which is not text." unless word.valid_encoding?
 
-      refuse_misplaced(command) if word.match?(SPELLINGS)
+      refuse_misplaced(command, word) if word.match?(SPELLINGS)
 
       said = OPTION.match(word)
       name = said && said[:name].tr("-", "_")
@@ -96,14 +103,15 @@ module Reanimator
       return unless name
 
       raise Unclear, "there is a file or directory here named #{Printable.text(name)}, so #{Printable.text(word)} may not be an option " \
-        "you gave but a name your shell or script put there. Nothing was run. Write ./* instead of *, give xargs -0, or start from another directory."
+        "you gave but a name your shell or script put there. Nothing was run. Start from another directory, and give the paths."
     rescue SystemCallError # a directory that cannot be listed
       nil
     end
 
-    def refuse_misplaced(command)
-      raise Unclear, "#{PERMISSION} counts only before the command, where no file name can be taken for it. Nothing was run. " \
-        "Write: reanimator #{PERMISSION} #{Printable.text(command)} ..."
+    def refuse_misplaced(command, word)
+      declined = word.match?(/\A--(?:no|skip)|=false\z/)
+      raise Unclear, "#{PERMISSION} counts only before the command, where no file name can be taken for it. Nothing was run. " +
+        (declined ? "Without it no check runs unconfined, so leave this out." : "Write: reanimator #{PERMISSION} #{Printable.text(command)} ...")
     end
   end
 end

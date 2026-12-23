@@ -62,7 +62,7 @@ agent; at most one Docker- or VM-heavy agent at a time. See
 
 ```bash
 bin/setup                                       # bundle install
-bundle exec rake                                # specs + StandardRB (expect 1280 examples, 44 pending on a Mac; 1271, 2 pending on Linux as an ordinary user)
+bundle exec rake                                # specs + StandardRB (expect 1283 examples, 44 pending on a Mac; 1274, 2 pending on Linux as an ordinary user)
 bundle exec exe/reanimator baseline . --execute  # prove this repo on itself (on a Mac this refuses without --allow-unconfined)
 bundle exec exe/reanimator contract .            # resolved contract, incl. security posture
 bundle exec exe/reanimator drift .               # compare with the committed snapshot (CI does)

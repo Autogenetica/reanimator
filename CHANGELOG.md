@@ -42,6 +42,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   off takes no separate value (`--execute true`), only `=true` or `=false`.
   One that takes a value needs one (`--name ''` and a bare `--format` are
   refused), and none may be a name in the current directory.
+- **No text of a repository's can hide how checks were held.** Escape sequences
+  in a claim or a directory name reached the terminal, where they could
+  rewrite the `Mode:` line above them, and a line break could forge one.
 - `--format check` and the job summary say how checks were held, or why none
   ran.
   `portfolio --execute`, `gates --execute` and `repair` print that line too.

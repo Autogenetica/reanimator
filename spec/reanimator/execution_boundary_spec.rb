@@ -126,6 +126,13 @@ RSpec.describe Reanimator::ExecutionBoundary do
     end
   end
 
+  it "runs nothing itself when it refuses, whoever forgot to ask" do
+    unconfinable
+    Reanimator.configuration.allow_unconfined = false
+    boundary = described_class.for(Reanimator::SecurityPosture[:balanced])
+    expect { boundary.run("true", workspace: "/tmp", origin: "/tmp", timeout: 5) }.to raise_error(Reanimator::PolicyViolation, /cannot prove/)
+  end
+
   describe "under balanced" do
     it "runs unconfined when confinement cannot be proven, and says so plainly" do
       unconfinable("no Linux namespaces on arm64-darwin25")

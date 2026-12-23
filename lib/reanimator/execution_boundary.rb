@@ -76,7 +76,10 @@ module Reanimator
     #   config files the copy's were filtered from and the confinement
     #   filters too ({Confinement::Linux.bundler_configs})
     # @return [BoundedCommand::Result]
+    # @raise [PolicyViolation] when nothing may run; callers ask {refused?}
     def run(command, workspace:, origin:, timeout:)
+      raise PolicyViolation, refusal if refused?
+
       origin = File.expand_path(checkout || origin)
       nonce = SecureRandom.hex(16)
       outcome = Dir.mktmpdir("reanimator-filtered", Confinement::Linux.temporary_directory) do |filtered|

@@ -41,9 +41,9 @@ module Reanimator
       @intent = intent
     end
 
-    def name = metadata.name
+    def name = Printable.line(metadata.name)
 
-    def full_name = metadata.full_name || metadata.name
+    def full_name = Printable.line(metadata.full_name) || name
 
     def fork? = metadata.fork?
 

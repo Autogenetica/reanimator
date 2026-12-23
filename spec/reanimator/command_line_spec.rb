@@ -21,7 +21,7 @@ RSpec.describe Reanimator::CommandLine do
   it "takes the permission before the command, and there alone" do
     expect(described_class.permission(["--allow-unconfined", "repair", "a"])).to eq([true, %w[repair a]])
     expect(described_class.permission(["--allow_unconfined"])).to eq([true, []])
-    [[], ["repair", "--allow-unconfined"], ["--allow-unconfined=true", "repair"], ["--allow-unconfined\n", "repair"], ["x\n--allow-unconfined", "repair"]].each { |given| expect(described_class.permission(given)).to eq([false, given]) }
+    [[], ["repair", "--allow-unconfined"], ["--allow-unconfined\n", "repair"], ["x\n--allow-unconfined", "repair"]].each { |given| expect(described_class.permission(given)).to eq([false, given]) }
   end
 
   it "refuses what it cannot read, rather than leave it to Thor" do

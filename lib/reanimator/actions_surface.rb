@@ -20,8 +20,11 @@ module Reanimator
 
     def active?(env = ENV) = env["GITHUB_ACTIONS"] == "true"
 
-    # Prints a report whose text the repository partly controls.
+    # Prints a report whose text the repository partly controls. An escape
+    # sequence in it could rewrite what the terminal already shows, the line
+    # that says how checks were held included.
     def print_report(text, env: ENV, out: $stdout)
+      text = Printable.text(text)
       return out.puts(text) unless active?(env)
 
       token = SecureRandom.hex(16)

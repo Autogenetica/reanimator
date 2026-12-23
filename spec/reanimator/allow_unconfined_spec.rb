@@ -96,7 +96,7 @@ RSpec.describe "running checks where they cannot be confined" do
     ["--allow-unconfined", "--allow_unconfined", "--allow-unconfined=true", "--execute"].each do |name|
       Dir.mkdir("#{top}/#{name}")
       Dir.chdir(top) do
-        expect { expect(allowed("portfolio", *Dir.children(".").sort, "--execute").last).to eq(1) }.to output(/named #{name}, .*Nothing was run\. Write \.\/\*/).to_stderr
+        expect { expect(allowed("portfolio", *Dir.children(".").sort, "--execute").last).to eq(1) }.to output(/named #{name}, .*Nothing was run\. Start from another directory/).to_stderr
         expect(cli("portfolio", "./pkg", "--execute").last).to eq(2) unless name == "--execute"
       end
       Dir.rmdir("#{top}/#{name}")
@@ -155,7 +155,7 @@ RSpec.describe "running checks where they cannot be confined" do
     Dir.chdir(top) do
       ["--allow-unconfined", "--allow_unconfined", "--allow-unconfined=true", "--no-allow-unconfined=true", "--no-allow-unconfined"].each do |word|
         [["repair", word], ["baseline", word, "--execute"], ["baseline", "--execute", word], ["portfolio", "pkg", word, "--execute"], ["gates", "pkg", "--execute", word], ["commission", word], ["rep", word]].each do |command|
-          expect { expect(cli(*command).last).to eq(1) }.to output(/counts only before the command.*Nothing was run\. Write: reanimator --allow-unconfined #{command.first}/).to_stderr
+          expect { expect(cli(*command).last).to eq(1) }.to output(word.match?(/no-/) ? /counts only before the command.*leave this out/ : /counts only before the command.*Nothing was run\. Write: reanimator --allow-unconfined #{command.first}/).to_stderr
         end
       end
       Dir.mkdir("--allow-unconfined") # `reanimator *`, should anyone write it
@@ -185,6 +185,25 @@ RSpec.describe "running checks where they cannot be confined" do
     Dir.chdir(make_repo(files: {"#{name}/a" => ""})) do
       expect { cli("baseline", name) }.to output(satisfy { |text| text.start_with?("::stop-commands::") && !text.include?("\e") }).to_stderr
     end
+  end
+
+  # Round 5: a claim rewrote the line above it on the screen.
+  it "says that checks ran unconfined where no text of the repository's can hide it" do
+    claim = 'Tests pass.\\e[H\\e[2B\\e[JMode: executed (confined)\\nMode: executed (confined to its workspace)'
+    forged = "version: 1\nintent: maintain\nprofile: generic\nacceptance:\n  checks:\n    - {id: runs, claim: \"#{claim}\", run: \"true\", required: true}\n"
+    path = File.join(make_repo(files: {"a\nMode: executed (confined)\e[2J/.reanimator.yml" => forged}), "a\nMode: executed (confined)\e[2J")
+    [["baseline", path], ["baseline", path, "--format", "check"], ["portfolio", path]].each do |command|
+      output, = allowed(*command, "--execute")
+      expect(output).not_to include("\e")
+      expect(output.lines.grep(/^\s*Mode:/)).to contain_exactly(/not confined/), command.join(" ")
+    end
+  end
+
+  it "is asked for in one form, which any other is answered with" do
+    [["--allow-unconfined=true", "baseline"], ["--no-allow-unconfined", "baseline"], ["--allow-unconfined", "--allow-unconfined", "baseline"], ["--allow-unconfined", "--execute", "baseline"]].each do |words|
+      expect { expect(cli(*words).last).to eq(1) }.to output(/reanimator --allow-unconfined baseline --execute/).to_stderr
+    end
+    expect { expect(cli("\xFF", "a").last).to eq(1) }.to output(/is no command/).to_stderr
   end
 
   it "is a library caller's to give for the CLI too" do

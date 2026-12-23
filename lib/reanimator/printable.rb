@@ -14,5 +14,10 @@ module Reanimator
     # @param text [String, nil]
     # @return [String, nil]
     def text(text) = text&.to_s&.scrub&.gsub(CONTROL, "")
+
+    # The same on one line, for a name or a statement a report puts in a line
+    # of its own: a line break in one could forge the next line.
+    # @return [String, nil]
+    def line(text) = text(text)&.gsub(/\s*[\n\t]\s*/, " ")
   end
 end
