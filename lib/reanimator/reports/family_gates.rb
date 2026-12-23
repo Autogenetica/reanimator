@@ -37,10 +37,11 @@ module Reanimator
 
       def footer
         broken = @results.select(&:failed?)
-        return "All family edges hold." if broken.empty? && @results.any?(&:verified?)
-        return nil if broken.empty?
+        return "BROKEN EDGE#{"S" unless broken.size == 1}: #{broken.map(&:edge).join("; ")}" if broken.any?
+        return if @results.none?(&:verified?)
 
-        "BROKEN EDGE#{"S" unless broken.size == 1}: #{broken.map(&:edge).join("; ")}"
+        unproven = @results.reject(&:verified?)
+        unproven.empty? ? "All family edges hold." : "NOT PROVEN: #{unproven.map(&:edge).join("; ")}"
       end
     end
   end

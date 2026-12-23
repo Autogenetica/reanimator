@@ -200,16 +200,20 @@ disclosure timeline.
     what it plants itself, in `/tmp`. It is planned neither from the files in
     that home, which may be links into a repository of dotfiles, nor from
     variables that may name places in the checkout (`TMPDIR` among them), so
-    that nothing a repository supplies should decide it. But where it fails,
-    for whatever reason, `balanced` runs checks unconfined and says so. Use
-    `strict` where a check must never run unconfined.
+    that nothing a repository supplies should decide it. Where it fails, for
+    whatever reason, no check runs, unless you passed `--allow-unconfined`.
 - **Confinement follows the posture.**
   - `strict` and `local` require it. Where it cannot be proven (macOS, Linux
     without unprivileged user namespaces, or running as root), Reanimator
     refuses to execute and says why.
-  - `balanced` and `custom` confine where it is proven and otherwise run
-    checks unconfined, and the `Mode:` line says so, in the reports of
-    `baseline`, `portfolio`, `gates` and `repair`. Such a check runs as
+  - `balanced` and `custom` confine where it is proven and otherwise refuse
+    too, unless you pass `--allow-unconfined` for that run. Neither a
+    repository's contract nor an environment variable can give that
+    permission, nor a file name that `*` puts on the command line, and it
+    overrides neither `strict`, `local` nor declared secrets. It counts only
+    before the command (`reanimator --allow-unconfined baseline`), since what
+    a glob or a script makes of file names comes after it. Checks then run unconfined, and the `Mode:` line says so, in the
+    reports of `baseline`, `portfolio`, `gates`, `repair` and `commission`. Such a check runs as
     you, can read your home directory and Reanimator's own environment
     (`/proc/<ppid>/environ`, `ps eww`), write outside its copy and signal
     your processes, and a process it starts in a session of its own can
@@ -262,7 +266,12 @@ disclosure timeline.
     `/var/run/postgresql`.
   - The process running Reanimator is not itself confined.
   - Treat `--execute` on untrusted repositories accordingly; it is off by
-    default.
+    default. Never combine it with `--allow-unconfined` for a repository you
+    would not run yourself: its code then runs as you.
+  - Ruby reads `RUBYLIB` and `RUBYOPT` before Reanimator starts, as for any
+    Ruby program. Where a repository's `.envrc` or your shell points them into
+    a repository, its code runs as you with every command, `--execute` or
+    not. Approve no `.envrc` that sets them for a repository you do not trust.
 - **Non-bypassable safety floor.** No configuration layer may loosen verifier
   isolation, remove protected paths (`.reanimator.yml`, workflows, CODEOWNERS),
   or enable automatic merge in v1.

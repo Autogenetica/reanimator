@@ -9,21 +9,24 @@ module Reanimator
   # named: no confined check can change it. A copy, which a check does change,
   # is walked each time.
   module Walk
+    # Kept per thread, so that a run ending in one leaves nothing in another.
+    KEPT = :reanimator_walk
+
     module_function
 
     # @param checkout [String]
     def remember(checkout)
-      outer = @found
+      outer = Thread.current[KEPT]
       given = File.expand_path(checkout)
-      @found = [given, Git.real(given)].compact.to_h { |name| [name, {}] }
+      Thread.current[KEPT] = [given, Git.real(given)].compact.to_h { |name| [name, {}] }
       yield
     ensure
-      @found = outer
+      Thread.current[KEPT] = outer
     end
 
     # @yieldreturn [Array<String>] what this search of the tree finds
     def fetch(root, *search)
-      kept = @found && @found[root]
+      kept = Thread.current[KEPT]&.fetch(root, nil)
       return yield unless kept
 
       (kept[search] ||= yield.freeze).dup

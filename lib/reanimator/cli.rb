@@ -21,12 +21,67 @@ module Reanimator
 
     def self.exit_on_failure? = true
 
+    # What comes before the command, so it is no option of one.
+    PERMISSION_HELP = "#{CommandLine::PERMISSION}, before the command, runs checks even where they cannot be confined: " \
+      "they run as you, able to read your files."
+    RUN_CHECKS = %w[baseline portfolio gates repair commission].freeze
+
+    def self.help(shell, subcommand = false)
+      super
+      shell.say("#{PERMISSION_HELP} It applies to: #{RUN_CHECKS.join(", ")}.")
+    end
+
+    def self.command_help(shell, name)
+      super
+      shell.say("\n#{PERMISSION_HELP}") if RUN_CHECKS.include?(normalize_command_name(name))
+    end
+
     # Thor asks `stty` and `tput`, found through PATH, how wide the terminal
     # is before it prints help, and a relative entry there leads into the
     # repository. It is told instead.
-    def self.start(...)
+    def self.start(given = ARGV, config = {})
       ENV["THOR_COLUMNS"] ||= terminal_columns.to_s
-      super
+      permitted, given = CommandLine.permission(given)
+      permitting_unconfined(permitted) { super(options_settled(given), config) }
+    rescue CommandLine::Unclear => e
+      ActionsSurface.print_report("reanimator: #{e.message}", out: $stderr)
+      exit EXIT_ERROR
+    end
+
+    # A command that is none is Thor's to name, with what was meant.
+    def self.options_settled(given)
+      return given if commands_named(given.first).empty?
+
+      booleans, valued = options_by_kind(given.first)
+      CommandLine.separate(given, booleans: booleans, valued: valued)
+    end
+
+    # The permission is given for this command line alone.
+    def self.permitting_unconfined(given)
+      return yield unless given
+
+      configuration = Reanimator.configuration
+      before = configuration.allow_unconfined
+      begin
+        configuration.allow_unconfined = true
+        yield
+      ensure
+        configuration.allow_unconfined = before
+      end
+    end
+    private_class_method :options_settled, :permitting_unconfined
+
+    # The options of a command, by its name or a beginning of it that Thor
+    # takes for it: those that are on or off, and those that take a value.
+    # @return [Array(Array<String>, Array<String>)]
+    def self.options_by_kind(command)
+      commands_named(command).flat_map { |found| found.options.values }
+        .partition { |option| option.type == :boolean }.map { |options| options.map { |option| option.name.to_s }.uniq }
+    end
+
+    def self.commands_named(command)
+      named = command.to_s.tr("-", "_")
+      all_commands.select { |name, _| all_commands.key?(named) ? name == named : name.start_with?(named) }.values
     end
 
     def self.terminal_columns
@@ -223,12 +278,18 @@ module Reanimator
     def gates(*paths)
       guard do
         paths = [Dir.pwd] if paths.empty?
+        unreadable = paths.reject { |path| File.directory?(path) }
         evaluated = Reanimator.family_gates(paths, family: options[:family], execute: options[:execute])
         if evaluated.empty?
           emit("No repository families detected.")
         else
           emit(evaluated.map { |family, results| Reports::FamilyGates.new(family, results).render }.join("\n\n"))
         end
+        publish_gates(evaluated)
+        raise RepositoryError, "no such repository: #{unreadable.join(", ")}" if unreadable.any?
+        raise RepositoryError, "no family #{options[:family]} here" if options[:family] && evaluated.empty?
+
+        exit EXIT_ATTENTION if gate_findings(evaluated).any?
       end
     end
 
@@ -265,6 +326,19 @@ module Reanimator
       )
       exit EXIT_ERROR if bad_input
       exit EXIT_ATTENTION if findings.any?(&:blocking?)
+    end
+
+    # A broken edge needs a human, and so does one that --execute left
+    # unproven.
+    # @return [Array<Finding>]
+    def gate_findings(evaluated)
+      evaluated.flat_map(&:last).select { |result| result.failed? || (options[:execute] && result.unresolved?) }
+        .map { |result| Finding.new(:error, result.edge, result.detail || result.status.to_s) }
+    end
+
+    def publish_gates(evaluated)
+      ActionsSurface.publish(annotations: Reports::Annotations.new(gate_findings(evaluated)).render,
+        summaries: evaluated.map { |family, results| ["Reanimator — family #{family.id}", Reports::FamilyGates.new(family, results).render] })
     end
 
     # Several paths: a triage list across the portfolio, not one verdict.

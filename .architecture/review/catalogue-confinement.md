@@ -89,7 +89,13 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   Test: under every variable that is searched while planning, commit
   hundreds of unreadable files, a loop of links, odd names, and links to
   system programs such as `mount`; the same for `TMPDIR`; the Mode line must
-  still say confined. (#36 r7 to r9)
+  still say confined. (#36 r7 to r9) Since `--allow-unconfined`, such a run
+  must refuse; look for a way that a repository, or its `.envrc`, gives that
+  permission itself. Commit names that `*`, `./*`, `*/` or an
+  absolute glob puts on the command line: the option itself, one with it on
+  a second line, `true`, `T`, `--`; and that `ls | xargs`, `$(ls)` and
+  `find | xargs`, with and without `-n1`, `-I{}` or quotes in the name,
+  split into words. (#40 r1 to r4)
 - **Something records a path that confinement moved.** Test: run what
   ordinary tools write into a checkout and outside it that names the
   checkout (configs, `activate`, shims, `.pth`, shebangs), and compare with

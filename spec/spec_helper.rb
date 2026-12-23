@@ -33,6 +33,14 @@ RSpec.configure do |config|
     Array(@fixture_dirs).each { |dir| FileUtils.remove_entry(dir, true) }
   end
 
+  # Fixtures are this suite's own code, and most examples that run a check are
+  # about something else than how it is held, so they run where a host cannot
+  # confine too. The default, which refuses, has examples of its own
+  # (allow_unconfined_spec.rb).
+  config.before do
+    Reanimator.configuration.allow_unconfined = true
+  end
+
   # Keep configuration hermetic: reset any per-test overrides.
   config.after do
     Reanimator.configuration = nil

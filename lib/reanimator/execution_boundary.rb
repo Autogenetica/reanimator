@@ -28,7 +28,8 @@ module Reanimator
     # @param limits [ResourceLimits]
     def self.for(posture, secrets: Secrets.none, limits: ResourceLimits.default, checkout: nil)
       egress = EgressControl.for(posture)
-      confinement = Confinement.for(posture, secrets: secrets, net: egress.denied?)
+      confinement = Confinement.for(posture, secrets: secrets, net: egress.denied?,
+        allow_unconfined: Reanimator.configuration.allow_unconfined)
       new(egress: egress, confinement: confinement, secrets: secrets, limits: limits, checkout: checkout)
     end
 
@@ -52,6 +53,9 @@ module Reanimator
       "#{egress.reason}; #{confinement.reason}; #{limits.describe(confined: confinement.confined?)}"
     end
 
+    # Why nothing ran though it was asked to, with no boundary to ask.
+    DISABLED = "not executed — execution is disabled (REANIMATOR_ALLOW_EXECUTION=false, or configuration.allow_execution)"
+
     # What a run held by this did, as a report's Mode line states it.
     def mode = refused? ? "not executed — #{refusal}" : "executed (bounded, read-only; #{summary})"
 
@@ -72,7 +76,10 @@ module Reanimator
     #   config files the copy's were filtered from and the confinement
     #   filters too ({Confinement::Linux.bundler_configs})
     # @return [BoundedCommand::Result]
+    # @raise [PolicyViolation] when nothing may run; callers ask {refused?}
     def run(command, workspace:, origin:, timeout:)
+      raise PolicyViolation, refusal if refused?
+
       origin = File.expand_path(checkout || origin)
       nonce = SecureRandom.hex(16)
       outcome = Dir.mktmpdir("reanimator-filtered", Confinement::Linux.temporary_directory) do |filtered|

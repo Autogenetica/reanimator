@@ -102,9 +102,9 @@ RSpec.describe Reanimator::ExecutionBoundary do
       expect(result.execution_refused?).to be(true)
       expect(result.result_for(:suite).status).to eq(:skipped)
       expect(result.result_for(:suite).detail).to eq("Not run: the strict posture requires checks confined to " \
-        "their workspace and this runner cannot prove it (unprivileged user namespaces are unavailable).")
+        "their workspace and this runner cannot prove it (unprivileged user namespaces are unavailable); --allow-unconfined does not change that.")
       expect(mode(result)).to eq("Mode:    not executed — the strict posture requires checks confined to their " \
-        "workspace and this runner cannot prove it (unprivileged user namespaces are unavailable)")
+        "workspace and this runner cannot prove it (unprivileged user namespaces are unavailable); --allow-unconfined does not change that")
     end
 
     it "names both requirements when neither can be had" do
@@ -124,6 +124,13 @@ RSpec.describe Reanimator::ExecutionBoundary do
       expect(backend.calls.first).to include(net: true)
       expect(mode(result)).to include("network egress denied").and include("confined to its workspace")
     end
+  end
+
+  it "runs nothing itself when it refuses, whoever forgot to ask" do
+    unconfinable
+    Reanimator.configuration.allow_unconfined = false
+    boundary = described_class.for(Reanimator::SecurityPosture[:balanced])
+    expect { boundary.run("true", workspace: "/tmp", origin: "/tmp", timeout: 5) }.to raise_error(Reanimator::PolicyViolation, /cannot prove/)
   end
 
   describe "under balanced" do

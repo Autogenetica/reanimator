@@ -34,9 +34,52 @@ RSpec.describe Reanimator::Confinement do
       end
     end
 
-    it "runs balanced and custom unconfined when it cannot be proven, and says what that means" do
+    it "refuses under balanced and custom too, saying what the flag would do" do
       %i[balanced custom].each do |name|
         decision = described_class.for(posture(name), proof: unproven("no Linux namespaces on arm64-darwin"))
+
+        expect(decision).to be_refused
+        expect(decision.reason).to eq("this runner cannot prove that checks are confined to their workspace (no Linux namespaces on " \
+          "arm64-darwin); reanimator --allow-unconfined COMMAND runs them anyway: checks then run as you, able to read your home directory and " \
+          "Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their " \
+          "session or outlived a Reanimator killed outright")
+      end
+      allow(Process).to receive(:uid).and_return(0)
+      expect(described_class.for(posture(:balanced), proof: unproven).reason).to include("checks then run as root with full capabilities, able to read and change anything on this host")
+    end
+
+    # Review of #40: only the dangerous way out was named.
+    it "names what would let the host confine before the way to do without" do
+      restricted = unproven("unshare: unshare failed: Operation not permitted")
+      %i[balanced strict].each { |name| expect(described_class.for(posture(name), proof: restricted).reason).to include("on Ubuntu: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0") }
+      expect(described_class.for(posture(:balanced), proof: restricted).reason).to match(/sysctl.*--allow-unconfined/)
+      ["unshare: write failed /proc/self/uid_map: Operation not permitted", "unshare: cannot change root filesystem propagation: Permission denied"].each do |ubuntu|
+        expect(described_class.for(posture(:balanced), proof: unproven(ubuntu)).reason).to include("sysctl")
+      end
+      ["no Linux namespaces on arm64-darwin", "unshare not found in a root-owned system directory"].each do |other|
+        expect(described_class.for(posture(:balanced), proof: unproven(other)).reason).not_to include("sysctl")
+      end
+      stub_const("RUBY_PLATFORM", "x86_64-linux")
+      allow(Process).to receive(:uid).and_return(0)
+      expect(described_class.for(posture(:balanced), proof: restricted).reason).to match(/run Reanimator as an ordinary user; reanimator --allow-unconfined/)
+    end
+
+    it "lets no permission override a posture or a contract that requires confinement" do
+      secrets = Reanimator::Secrets.new(paths: ["~/.aws"])
+      decisions = %i[strict local].map { |name| described_class.for(posture(name), allow_unconfined: true, proof: unproven) } +
+        [described_class.for(posture(:balanced), secrets: secrets, allow_unconfined: true, proof: unproven)]
+
+      expect(decisions).to all(be_refused)
+      expect(decisions.map(&:reason)).to all(end_with("; --allow-unconfined does not change that"))
+    end
+
+    it "confines where it can whatever is permitted" do
+      expect(described_class.for(posture(:balanced), allow_unconfined: true, proof: proven)).to be_confined
+    end
+
+    it "runs balanced and custom unconfined when that is permitted, and says what that means" do
+      %i[balanced custom].each do |name|
+        decision = described_class.for(posture(name), allow_unconfined: true, proof: unproven("no Linux namespaces on arm64-darwin"))
 
         expect(decision).not_to be_refused
         expect(decision).not_to be_confined
@@ -48,7 +91,7 @@ RSpec.describe Reanimator::Confinement do
 
     it "says plainly when unconfined checks ran as root" do
       allow(Process).to receive(:uid).and_return(0)
-      decision = described_class.for(posture(:balanced), proof: unproven)
+      decision = described_class.for(posture(:balanced), allow_unconfined: true, proof: unproven)
 
       expect(decision.reason).to include("checks ran as root with full capabilities, able to read and change anything " \
         "on this host")

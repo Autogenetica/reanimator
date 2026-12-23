@@ -152,8 +152,10 @@ Execution is held to the security posture, and the `Mode:` line says how:
   - it gets no terminal and no capabilities, and no process outlives it.
 
   A probe proves each property on the host before any check is trusted to
-  it. `strict` and `local` require it; `balanced` and `custom` use it where
-  it is proven and otherwise run unconfined and say so. An unconfined check
+  it. Where it is not proven, no check runs. Under `balanced` and `custom`
+  you can allow it for one run, before the command
+  (`reanimator --allow-unconfined baseline --execute`); `strict` and `local`
+  require confinement whatever you pass. An unconfined check
   can read your home directory and Reanimator's own environment, write
   outside its copy and signal your processes, and the `Mode:` line says so.
 - **Environment.** Every check is *given* an allowlist of variables (`PATH`,
@@ -178,9 +180,14 @@ Mode:    not executed — the strict posture requires denied network egress and 
 ```
 
 macOS has no confinement yet (Apple `container` is planned, ADR-010), so on a
-Mac `strict` and `local` refuse, and `balanced` runs unconfined and says so:
+Mac nothing executes until you allow it, for that run, and the report then
+says what the checks could reach. Do that only for code you would run yourself:
 
 ```console
+$ reanimator baseline --execute                      # balanced posture, on macOS
+Mode:    not executed — this runner cannot prove that checks are confined to their workspace (no Linux namespaces on arm64-darwin23); reanimator --allow-unconfined COMMAND runs them anyway: checks then run as you, able to read your home directory and Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their session or outlived a Reanimator killed outright
+
+$ reanimator --allow-unconfined baseline --execute
 Mode:    executed (bounded, read-only; network not restricted; the balanced posture's package-registry allowlist is advisory; not confined (no Linux namespaces on arm64-darwin23): checks ran as you, able to read your home directory and Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their session or outlived a Reanimator killed outright; limits per process 1800s CPU, 1024 open files; no memory (address space) or process count limit here; not limited: memory across processes, disk in the workspace)
 ```
 
@@ -195,7 +202,7 @@ when a human is actually needed:
 | --- | --- |
 | 0 | Nothing needs a human. |
 | 1 | Reanimator could not do its job (bad input, an unreadable path or contract), or `drift` needs review. |
-| 2 | A human is needed: a required criterion failed, lacks evidence or errored (checks asked to execute that could not run count too), or a `repair` produced anything but a healthy no-op — a verified draft waiting for a human counts. Criteria Reanimator cannot establish yet, such as a web app's boot smoke, keep the state Unproven without failing the run. |
+| 2 | A human is needed: a required criterion failed, lacks evidence or errored (checks asked to execute that could not run count too), a family edge broke or, asked to execute, was not proven, or a `repair` produced anything but a healthy no-op — a verified draft waiting for a human counts. Criteria Reanimator cannot establish yet, such as a web app's boot smoke, keep the state Unproven without failing the run. |
 
 Inside GitHub Actions the same findings also surface without anyone opening the
 log: each blocking finding becomes an `::error` annotation, each advisory
@@ -205,6 +212,9 @@ repository controls, so they are printed between `::stop-commands::` markers and
 cannot forge or silence an annotation; `--format json` stays pure JSON.
 
 ```yaml
+# Ubuntu runners restrict the user namespaces that confine a check, and
+# without them no check runs. Prefer this to --allow-unconfined.
+- run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 - run: bundle exec reanimator baseline --execute --format check
 ```
 
@@ -242,7 +252,8 @@ A connected profile is proven ready. NO REPOSITORY WRITES WERE REQUIRED.
 ```
 
 The agent proposes a **patch as data**; the harness applies it to a separate,
-clean copy and grades it with Reanimator's own evaluators. A patch that reaches
+clean copy and grades it with Reanimator's own evaluators. Where checks cannot be
+confined, `commission` and `repair` need `--allow-unconfined` too. A patch that reaches
 for a protected or verifier path is refused — the anti-gaming rule, enforced.
 
 ### 6. Bounded repair — `repair`

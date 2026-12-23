@@ -920,7 +920,8 @@ RSpec.describe "escalation delivery" do
       opened = lines.index { |l| l.match?(/\A::stop-commands::\h{32}\z/) }
       closed = lines.index("::#{lines[opened].split("::").last}::")
 
-      expect(lines.index("::stop-commands::tok")).to be_between(opened, closed)
+      expect(lines[opened..closed].join).to include("Owned. ::stop-commands::tok ::error::forged") # on one line, where it is no command
+      expect(lines).not_to include("::stop-commands::tok", "::error::forged")
       expect(lines[(closed + 1)..].grep(/\A::error .*support_matrix::/).size).to eq(1)
     end
 
