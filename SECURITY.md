@@ -92,9 +92,14 @@ disclosure timeline.
   - `reanimator repair` grades its patch the same way: in a copy with the
     patch applied, in the checkout's place. The agent's own workspace is a
     copy without links that lead out, and no confinement holds the agent.
-  - Bundler and RubyGems credentials are left out wherever Reanimator can
-    locate them from its own environment and the repository. Only these are
-    covered:
+  - Bundler and RubyGems credentials are left out where Reanimator finds
+    them. **This is a search, not a wall.** What is hidden above and below
+    (home, the original checkout, declared secrets) is hidden whatever is in
+    it. Here Reanimator looks in the places listed, starting from its own
+    environment and the repository, and a credential it does not find there
+    is as readable to a check as any other file outside home. Where that
+    matters, declare the directory in `security.secrets.paths`, or keep the
+    credential out of files. It looks in these places and no others:
     - Bundler config files: `$BUNDLE_APP_CONFIG/config`, `$GEM_HOME/config`
       (where the official image's `BUNDLE_APP_CONFIG` points), and the user's
       file (`~/.bundle/config`, or where `BUNDLE_CONFIG`,
@@ -180,8 +185,9 @@ disclosure timeline.
     where a relative entry, or direnv's `PATH_add bin`, would find the
     repository's own `bin/sh`. The proofs get none of your environment that
     could change what they run.
-  - Besides the checks and what confines them, Reanimator runs one other program itself, `git`, on the host and even
-    for read-only commands. It is found through your `PATH`, skipping
+  - Besides the checks and what confines them, Reanimator runs one other
+    program itself, `git`, on the host and even for read-only commands.
+    (Started with `bundle exec`, Bundler runs first and may run its own.) It is found through your `PATH`, skipping
     relative entries and any inside a repository of the run: each one named to
     the command, the one it was started in, and those around them (a linked
     worktree's main one, a submodule's superproject), whichever of them, or
@@ -192,9 +198,11 @@ disclosure timeline.
     neither it nor a helper it runs is the repository's.
   - The proof is of the host alone. It hides the account's home and masks
     what it plants itself, in `/tmp`. It is planned neither from the files in
-    that home, which may be links into a repository of dotfiles, nor from variables that may name places
-    in the checkout (`TMPDIR` among them), so a repository cannot make it fail and so have `balanced` run
-    unconfined.
+    that home, which may be links into a repository of dotfiles, nor from
+    variables that may name places in the checkout (`TMPDIR` among them), so
+    that nothing a repository supplies should decide it. But where it fails,
+    for whatever reason, `balanced` runs checks unconfined and says so. Use
+    `strict` where a check must never run unconfined.
 - **Confinement follows the posture.**
   - `strict` and `local` require it. Where it cannot be proven (macOS, Linux
     without unprivileged user namespaces, or running as root), Reanimator

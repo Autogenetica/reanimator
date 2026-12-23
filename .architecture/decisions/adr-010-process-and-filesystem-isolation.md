@@ -513,6 +513,17 @@ failure.
       check's own setup makes that check an error. Every path goes through
       the manifests, whatever bytes it holds, and no system program or
       library is taken for a credential file.
+    - **A search, not a wall.** Rounds 8, 9, 10, 12 and 13 of the #36 review
+      each found a place or a spelling this missed. What the confinement
+      hides by construction (home, the original checkout, a declared secret)
+      holds whatever is in it; this holds only as far as the search goes, so
+      it is a second line, and `SECURITY.md` says so. Where the search knows
+      it cannot tell, the check is stopped. Rejected: masking every install
+      directory outside home, since `bundle exec` needs what is in it. The
+      same goes for the proof, whose failure lets `balanced` run unconfined:
+      each input a repository could reach was taken from it as it was found,
+      and only refusing to run unconfined, planned with macOS confinement,
+      closes that by construction.
     - **What is not covered.** Only these places are filtered. A file
       nothing in Reanimator's environment or the repository names is not
       found, such as another checkout's `.bundle/config` outside

@@ -84,8 +84,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Every setting Bundler names, and a local git override, is kept, so
   `bundle exec` still works. Files too large or not text are hidden whole
   rather than read, and nothing is passed through the setup's argument
-  list. The probe proves it, and the `Mode:` line now says exactly what is
-  covered.
+  list. The probe proves the masks on files it plants. Finding the
+  credentials is a search of the places `SECURITY.md` lists, not a wall: one
+  that is not found stays readable, so declare what must be hidden.
 - **The `Mode:` line says what denied egress and the scratch budget do not
   cover.** An empty network namespace does not stop a connection to a Unix
   socket on the filesystem (`/run/*.sock`) other than the masked system
