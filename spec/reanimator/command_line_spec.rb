@@ -27,6 +27,13 @@ RSpec.describe Reanimator::CommandLine do
     end
   end
 
+  it "takes no whole name for an option, with a space or a slash in it either" do
+    Dir.chdir(make_repo(files: {"--format=a b/x" => "", "--format=c/x" => ""})) do
+      ["--format=a b", "--format=c/", "--format=c"].each { |word| expect { separate("baseline", word) }.to raise_error(described_class::Unclear, /named --format=/), word }
+      expect(separate("baseline", "--format=d")).to eq(%w[baseline --format=d])
+    end
+  end
+
   it "refuses an option that is not text" do
     expect { separate("baseline", "--ex\xE9") }.to raise_error(described_class::Unclear, /not text/)
   end

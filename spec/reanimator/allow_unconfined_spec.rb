@@ -158,7 +158,8 @@ RSpec.describe "running checks where they cannot be confined" do
     end
     elsewhere = ["#{top}/pkg", "#{top}/x", "--allow-unconfined"]
     [["portfolio", *elsewhere, "--execute"], ["portfolio", "--execute", *elsewhere], ["portfolio", "--execute", "--allow-unconfined"]].each do |command|
-      expect { expect(cli(*command).last).to eq(1) }.to output(/counts only right after the command.*Write: reanimator portfolio --allow-unconfined/).to_stderr
+      # Where it would run what is here, were it to run: a fixture, not this repository.
+      expect { Dir.chdir("#{top}/pkg") { expect(cli(*command).last).to eq(1) } }.to output(/counts only right after the command.*Write: reanimator portfolio --allow-unconfined/).to_stderr
     end
     expect(File.exist?(ran)).to be(false)
   end
