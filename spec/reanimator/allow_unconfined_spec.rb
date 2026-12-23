@@ -16,6 +16,9 @@ RSpec.describe "running checks where they cannot be confined" do
       "    - {id: runs, claim: c, run: \"echo ran >> #{ran}; false\", required: true}\n"
   end
 
+  # Every command here is given the permission where it counts.
+  def allowed(command, *rest) = cli(command, "--allow-unconfined", *rest)
+
   def cli(*arguments)
     status = 0
     output = StringIO.new
@@ -40,11 +43,11 @@ RSpec.describe "running checks where they cannot be confined" do
     path = make_repo(files: {".reanimator.yml" => contract("autonomy:\n  repair: allowed\n")})
     {["baseline", path, "--execute"] => 2, ["portfolio", path, "--execute"] => 2, ["repair", path] => 2, ["commission"] => 1}.each do |command, expected|
       output, status = cli(*command)
-      expect(output).to include("cannot prove that checks are confined to their workspace (no namespaces in this spec); --allow-unconfined runs them anyway"), command.first
+      expect(output).to include("cannot prove that checks are confined to their workspace (no namespaces in this spec); --allow-unconfined, right after the command, runs them anyway"), command.first
       expect(status).to eq(expected), command.first
     end
     output, = cli("gates", *family, "--execute")
-    expect(output).to include("--allow-unconfined runs them anyway").and include("Mode: not executed")
+    expect(output).to include("--allow-unconfined, right after the command, runs them anyway").and include("Mode: not executed")
     expect(File.exist?(ran)).to be(false)
   end
 
@@ -53,12 +56,12 @@ RSpec.describe "running checks where they cannot be confined" do
     [["baseline", path, "--execute"], ["portfolio", path, "--execute"], ["repair", path], ["gates", *family, "--execute"]].each do |command|
       Reanimator.configuration = nil
       FileUtils.rm_f(ran)
-      output, = cli(*command, "--allow-unconfined")
+      output, = allowed(*command)
       expect(output).to include("not confined (no namespaces in this spec)"), command.first
       expect(File.exist?(ran)).to be(true), command.first
     end
     Reanimator.configuration = nil
-    expect(cli("commission", "--allow-unconfined").first).to include("Readiness: READY")
+    expect(allowed("commission").first).to include("Readiness: READY")
   end
 
   it "lasts for the run it was given to, and is never the repository's or the environment's to give" do
@@ -80,7 +83,7 @@ RSpec.describe "running checks where they cannot be confined" do
 
   it "does not run a check that must be confined, whatever the user allows" do
     ["security: {posture: local}\n", "security:\n  secrets:\n    paths: [/etc/key]\n"].each do |security|
-      output, status = cli("baseline", make_repo(files: {".reanimator.yml" => contract(security)}), "--execute", "--allow-unconfined")
+      output, status = allowed("baseline", make_repo(files: {".reanimator.yml" => contract(security)}), "--execute")
       expect(output).to include("--allow-unconfined does not change that")
       expect(status).to eq(2)
     end
@@ -93,7 +96,7 @@ RSpec.describe "running checks where they cannot be confined" do
     ["--allow-unconfined", "--allow_unconfined", "--allow-unconfined=true", "--execute"].each do |name|
       Dir.mkdir("#{top}/#{name}")
       Dir.chdir(top) do
-        expect { expect(cli("portfolio", *Dir.children(".").sort, "--execute", "--allow-unconfined").last).to eq(1) }.to output(/named #{name}, .*Nothing was run\. Write \.\/\*/).to_stderr
+        expect { expect(allowed("portfolio", *Dir.children(".").sort, "--execute").last).to eq(1) }.to output(/named #{name}, .*Nothing was run\. Write \.\/\*/).to_stderr
         expect(cli("portfolio", "./pkg", "--execute").last).to eq(2) unless name == "--execute"
       end
       Dir.rmdir("#{top}/#{name}")
@@ -111,6 +114,7 @@ RSpec.describe "running checks where they cannot be confined" do
     top = make_repo(files: names.to_h { |name| ["#{name}/.reanimator.yml", contract] })
     globs = [names, names.rotate, names.map { |name| "./#{name}" }, names.map { |name| "#{name}/" }, names.map { |name| "#{top}/#{name}" }]
     run = ->(*words) { cli("portfolio", *words).tap { |output, _| expect(output).to include("3 repositories"), words.inspect } }
+    expect(run.call("--allow-unconfined", "--no-execute", *globs.last).first).to include("Mode: read-only (planned)")
     Dir.chdir(top) do
       globs.each do |given|
         output, status = run.call("--execute", "--no-allow-unconfined", *given)
@@ -119,7 +123,6 @@ RSpec.describe "running checks where they cannot be confined" do
       end
       expect(run.call("--execute", *names).first).to include("Mode: not executed")
       expect(run.call("--execute", "--", *names).first).to include("Mode: not executed")
-      expect(run.call("--allow-unconfined", "--no-execute", *names).first).to include("Mode: read-only (planned)")
       FileUtils.mv("x\n--allow-unconfined", "x\n--execute")
       expect(run.call("x\n--execute", *names.values_at(0, 2)).first).to include("Mode: read-only (planned)")
     end
@@ -127,7 +130,7 @@ RSpec.describe "running checks where they cannot be confined" do
   end
 
   it "says how a commissioned agent's checks were held, and why nothing ran where execution is disabled" do
-    expect(cli("commission", "--allow-unconfined").first).to match(/^Mode: executed .*not confined/)
+    expect(allowed("commission").first).to match(/^Mode: executed .*not confined/)
     Reanimator.configuration.allow_execution = false
     path = make_repo(files: {".reanimator.yml" => contract})
     [["baseline", path], ["baseline", path, "--format", "check"], ["gates", *family]].each do |command|
@@ -144,18 +147,59 @@ RSpec.describe "running checks where they cannot be confined" do
     RSpec::Mocks.space.proxy_for(Reanimator).reset
   end
 
+  # Round 3: a script split the names in a directory on their spaces.
+  it "is not given by a word that a script made out of a name" do
+    top = make_repo(files: {"pkg/.reanimator.yml" => contract, "x --allow-unconfined/a" => "", "y --execute/a" => ""})
+    Dir.chdir(top) do
+      words = Dir.children(".").sort.flat_map(&:split)
+      [["portfolio", *words], ["portfolio", "--execute", *words], ["portfolio", *words, "--execute"], ["repair", "--allow-unconfined"]].each do |command|
+        expect { expect(cli(*command).last).to eq(1) }.to output(/named [xy] --.*Nothing was run/).to_stderr
+      end
+    end
+    elsewhere = ["#{top}/pkg", "#{top}/x", "--allow-unconfined"]
+    [["portfolio", *elsewhere, "--execute"], ["portfolio", "--execute", *elsewhere], ["portfolio", "--execute", "--allow-unconfined"]].each do |command|
+      expect { expect(cli(*command).last).to eq(1) }.to output(/counts only right after the command.*Write: reanimator portfolio --allow-unconfined/).to_stderr
+    end
+    expect(File.exist?(ran)).to be(false)
+  end
+
+  it "is a library caller's to give for the CLI too" do
+    Reanimator.configuration.allow_unconfined = true
+    expect(cli("baseline", make_repo(files: {".reanimator.yml" => contract}), "--execute").first).to include("not confined")
+  end
+
+  it "says that a commissioned agent was not tested, not that it failed" do
+    expect(cli("commission").first).to include("Reason: The fixture's checks did not run: this runner cannot prove")
+  end
+
+  it "does not pass a family gate that was never found" do
+    paths = family
+    [[*paths, "/no/such/widget"], [*paths, "--family", "wigdet"]].each do |words|
+      expect { expect(cli("gates", *words).last).to eq(1) }.to output(/no such repository|no family wigdet/).to_stderr
+    end
+  end
+
+  it "annotates an unproven family edge in GitHub Actions" do
+    summary = File.join(make_repo, "summary")
+    stub_const("ENV", ENV.to_h.merge("GITHUB_ACTIONS" => "true", "GITHUB_STEP_SUMMARY" => summary))
+    output, status = cli("gates", *family, "--execute")
+    expect(output).to match(/^::error title=Reanimator%3A .*widget-examples.*cannot prove/)
+    expect(File.read(summary)).to include("Reanimator — family", "Not run in")
+    expect(status).to eq(2)
+  end
+
   it "ends with the command it was given to, in one process too" do
     path = make_repo(files: {".reanimator.yml" => contract})
-    expect(cli("baseline", path, "--execute", "--allow-unconfined").first).to include("not confined")
+    expect(allowed("baseline", path, "--execute").first).to include("not confined")
     expect(cli("baseline", path, "--execute").first).to include("not executed")
-    expect(cli("baseline", "/no/such/place", "--execute", "--allow-unconfined").last).to eq(1)
+    expect(allowed("baseline", "/no/such/place", "--execute").last).to eq(1)
     expect(Reanimator.configuration.allow_unconfined).to be(false)
   end
 
   it "says how checks were held in the check surface too, or why none ran" do
     path = make_repo(files: {".reanimator.yml" => contract})
     expect(cli("baseline", path, "--execute", "--format", "check").first).to match(/^Mode: not executed .*cannot prove/)
-    expect(cli("baseline", path, "--execute", "--format", "check", "--allow-unconfined").first).to match(/^Mode: executed .*not confined/)
+    expect(allowed("baseline", path, "--execute", "--format", "check").first).to match(/^Mode: executed .*not confined/)
     expect(cli("baseline", path, "--format", "check").first).not_to include("Mode:")
   end
 
@@ -163,11 +207,11 @@ RSpec.describe "running checks where they cannot be confined" do
     paths = family
     expect(cli("gates", *paths).last).to eq(0)
     expect(cli("gates", *paths, "--execute").last).to eq(2)
-    output, status = cli("gates", *paths, "--execute", "--allow-unconfined")
+    output, status = allowed("gates", *paths, "--execute")
     expect(output).to include("All family edges hold.")
     expect(status).to eq(0)
     File.write("#{paths.last}/bin/smoke", "#!/bin/sh\nexit 1\n")
-    output, status = cli("gates", *paths, "--execute", "--allow-unconfined")
+    output, status = allowed("gates", *paths, "--execute")
     expect(output).to include("BROKEN EDGE")
     expect(status).to eq(2)
   end
@@ -183,7 +227,7 @@ RSpec.describe "running checks where they cannot be confined" do
   it "changes nothing for a run that executes nothing" do
     path = make_repo(files: {".reanimator.yml" => contract})
     expect(cli("baseline", path).first).to include("read-only (planned)")
-    expect(cli("baseline", path, "--allow-unconfined").first).to include("read-only (planned)")
+    expect(allowed("baseline", path).first).to include("read-only (planned)")
     expect(File.exist?(ran)).to be(false)
   end
 end

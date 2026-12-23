@@ -33,18 +33,19 @@ module Reanimator
     # repository. It is told instead.
     def self.start(given = ARGV, config = {})
       ENV["THOR_COLUMNS"] ||= terminal_columns.to_s
-      booleans, valued = options_by_kind
-      super(CommandLine.separate(given, booleans: booleans, valued: valued), config)
+      booleans, valued = options_by_kind(given.first)
+      super(CommandLine.separate(given, booleans: booleans, valued: valued, leading: %w[allow_unconfined]), config)
     rescue CommandLine::Unclear => e
       ActionsSurface.print_report("reanimator: #{e.message}", out: $stderr)
       exit EXIT_ERROR
     end
 
-    # The options of every command: those that are on or off, and those that
-    # take a value.
+    # The options of a command, by its name or a beginning of it that Thor
+    # takes for it: those that are on or off, and those that take a value.
     # @return [Array(Array<String>, Array<String>)]
-    def self.options_by_kind
-      all_commands.values.flat_map { |command| command.options.values }
+    def self.options_by_kind(command)
+      named = command.to_s.tr("-", "_")
+      all_commands.select { |name, _| all_commands.key?(named) ? name == named : name.start_with?(named) }.values.flat_map { |command| command.options.values }
         .partition { |option| option.type == :boolean }.map { |options| options.map { |option| option.name.to_s }.uniq }
     end
 
@@ -247,14 +248,18 @@ module Reanimator
     def gates(*paths)
       guard do
         paths = [Dir.pwd] if paths.empty?
+        unreadable = paths.reject { |path| File.directory?(path) }
         evaluated = Reanimator.family_gates(paths, family: options[:family], execute: options[:execute])
         if evaluated.empty?
           emit("No repository families detected.")
         else
           emit(evaluated.map { |family, results| Reports::FamilyGates.new(family, results).render }.join("\n\n"))
-          results = evaluated.flat_map(&:last)
-          exit EXIT_ATTENTION if results.any?(&:failed?) || (options[:execute] && results.any?(&:unresolved?))
         end
+        publish_gates(evaluated)
+        raise RepositoryError, "no such repository: #{unreadable.join(", ")}" if unreadable.any?
+        raise RepositoryError, "no family #{options[:family]} here" if options[:family] && evaluated.empty?
+
+        exit EXIT_ATTENTION if gate_findings(evaluated).any?
       end
     end
 
@@ -291,6 +296,19 @@ module Reanimator
       )
       exit EXIT_ERROR if bad_input
       exit EXIT_ATTENTION if findings.any?(&:blocking?)
+    end
+
+    # A broken edge needs a human, and so does one that --execute left
+    # unproven.
+    # @return [Array<Finding>]
+    def gate_findings(evaluated)
+      evaluated.flat_map(&:last).select { |result| result.failed? || (options[:execute] && result.unresolved?) }
+        .map { |result| Finding.new(:error, result.edge, result.detail || result.status.to_s) }
+    end
+
+    def publish_gates(evaluated)
+      ActionsSurface.publish(annotations: Reports::Annotations.new(gate_findings(evaluated)).render,
+        summaries: evaluated.map { |family, results| ["Reanimator — family #{family.id}", Reports::FamilyGates.new(family, results).render] })
     end
 
     # Several paths: a triage list across the portfolio, not one verdict.

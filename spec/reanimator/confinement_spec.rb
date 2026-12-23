@@ -40,7 +40,7 @@ RSpec.describe Reanimator::Confinement do
 
         expect(decision).to be_refused
         expect(decision.reason).to eq("this runner cannot prove that checks are confined to their workspace (no Linux namespaces on " \
-          "arm64-darwin); --allow-unconfined runs them anyway: checks then run as you, able to read your home directory and " \
+          "arm64-darwin); --allow-unconfined, right after the command, runs them anyway: checks then run as you, able to read your home directory and " \
           "Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their " \
           "session or outlived a Reanimator killed outright")
       end

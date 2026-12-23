@@ -34,6 +34,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   checks needs that flag until macOS confinement is built.
 - **`gates` exits 2** when an edge broke, or was not proven under `--execute`,
   and says "All family edges hold" only when each was proven. It exited 0.
+  A path that is no repository, or an unknown `--family`, exits 1.
+- **The command line is read more strictly.** An option that the command does
+  not have is refused, where it was read as a path. An option that is on or
+  off takes no separate value (`--execute true`), only `=true` or `=false`.
 - `--format check` and the job summary say how checks were held, or why none
   ran.
   `portfolio --execute`, `gates --execute` and `repair` print that line too.

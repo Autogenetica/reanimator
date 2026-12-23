@@ -60,7 +60,7 @@ module Reanimator
           "workspace and this runner cannot prove it (#{found.failure})#{remedy(found.failure)}#{"; --allow-unconfined does not change that" if allow_unconfined}")
       elsif !allow_unconfined
         Decision.new(mode: :refused, reason: "this runner cannot prove that checks are confined to their workspace " \
-          "(#{found.failure})#{remedy(found.failure)}; --allow-unconfined runs them anyway: checks then run #{reach}")
+          "(#{found.failure})#{remedy(found.failure)}; --allow-unconfined, right after the command, runs them anyway: checks then run #{reach}")
       else
         Decision.new(mode: :unconfined, reason: "not confined (#{found.failure}): #{exposure}")
       end

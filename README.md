@@ -184,9 +184,9 @@ says what the checks could reach. Do that only for code you would run yourself:
 
 ```console
 $ reanimator baseline --execute                      # balanced posture, on macOS
-Mode:    not executed — this runner cannot prove that checks are confined to their workspace (no Linux namespaces on arm64-darwin23); --allow-unconfined runs them anyway: checks then run as you, able to read your home directory and Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their session or outlived a Reanimator killed outright
+Mode:    not executed — this runner cannot prove that checks are confined to their workspace (no Linux namespaces on arm64-darwin23); --allow-unconfined, right after the command, runs them anyway: checks then run as you, able to read your home directory and Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their session or outlived a Reanimator killed outright
 
-$ reanimator baseline --execute --allow-unconfined
+$ reanimator baseline --allow-unconfined --execute
 Mode:    executed (bounded, read-only; network not restricted; the balanced posture's package-registry allowlist is advisory; not confined (no Linux namespaces on arm64-darwin23): checks ran as you, able to read your home directory and Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their session or outlived a Reanimator killed outright; limits per process 1800s CPU, 1024 open files; no memory (address space) or process count limit here; not limited: memory across processes, disk in the workspace)
 ```
 

@@ -10,6 +10,12 @@ module Reanimator
   # permission for them. Here a word is an option only if it starts with a
   # dash. Each is given to Thor with its value attached, so that it looks for
   # none, and every other word is a path, after `--`.
+  #
+  # A script that splits names on spaces (`ls | xargs`, `$(ls)`) makes words
+  # of its own out of one name, which nothing here can tell from the user's.
+  # Two things narrow that: an option stops the command if a name in the
+  # current directory holds it, and the one that permits an unconfined run
+  # counts only right after the command, where such words seldom land.
   module CommandLine
     # The command line cannot be told from file names, or cannot be read.
     class Unclear < Error; end
@@ -26,9 +32,11 @@ module Reanimator
     # @param booleans [Array<String>] the options that are on or off, as Thor
     #   names them (`allow_unconfined`)
     # @param valued [Array<String>] those that take a value
+    # @param leading [Array<String>] those that count only as the first word
+    #   after the command
     # @return [Array<String>] the same command, its options, `--`, its paths
     # @raise [Unclear]
-    def separate(given, booleans:, valued:)
+    def separate(given, booleans:, valued:, leading: [])
       command, *rest = given
       return given if command.nil? || command.start_with?("-") # Thor's own, such as --version
 
@@ -39,12 +47,16 @@ module Reanimator
         next paths << word if word == "-" || !word.start_with?("-")
 
         options << option(word, rest, booleans, valued, command)
+        misplaced = leading.map { |name| "#{switch(name)}=true" }.include?(options.last) && (options.size > 1 || paths.any?)
+        refuse_misplaced(word, command) if misplaced
       end
       [command, *options, *(paths.empty? ? [] : ["--", *paths])]
     end
 
     def option(word, rest, booleans, valued, command)
       refuse_a_file(word)
+      raise Unclear, "#{command} cannot take #{Printable.text(word)}, which is not text." unless word.valid_encoding?
+
       said = OPTION.match(word)
       name = said && said[:name].tr("-", "_")
       if booleans.include?(name) && BOOLEAN.key?(said[:value]) && !(said[:negated] && said[:value])
@@ -61,16 +73,24 @@ module Reanimator
     def following(rest) = (rest.shift unless rest.empty? || rest.first.start_with?("-"))
 
     def value(text, word)
-      raise Unclear, "#{Printable.text(word)} needs a value, on one line." if text.nil? || text.empty? || text.include?("\n")
+      raise Unclear, "#{Printable.text(word)} needs a value, on one line (as in --name=value, where it starts with a dash)." if text.nil? || text.empty? || text.include?("\n")
 
       text
     end
 
     def refuse_a_file(word)
-      return unless File.exist?(word) || File.symlink?(word)
+      name = (word if File.exist?(word) || File.symlink?(word)) || Dir.children(".").find { |child| child.b.split.include?(word.b) }
+      return unless name
 
-      raise Unclear, "there is a file or directory here named #{Printable.text(word)}, so that may not be an option you gave " \
-        "but a name your shell put in place of *. Nothing was run. Write ./* instead of *, or start from another directory."
+      raise Unclear, "there is a file or directory here named #{Printable.text(name)}, so #{Printable.text(word)} may not be an option " \
+        "you gave but a name your shell or script put there. Nothing was run. Write ./* instead of *, give xargs -0, or start from another directory."
+    rescue SystemCallError # a directory that cannot be listed
+      nil
+    end
+
+    def refuse_misplaced(word, command)
+      raise Unclear, "#{word} counts only right after the command, so that no file name can be taken for it. Nothing was run. " \
+        "Write: reanimator #{Printable.text(command)} #{word} ..."
     end
   end
 end

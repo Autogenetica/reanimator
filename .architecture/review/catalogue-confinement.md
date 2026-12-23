@@ -93,7 +93,8 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   must refuse; look for a way that a repository, or its `.envrc`, gives that
   permission itself. Commit names that `*`, `./*`, `*/` or an
   absolute glob puts on the command line: the option itself, one with it on
-  a second line, `true`, `T`, `--`. (#40 r1, r2)
+  a second line, `true`, `T`, `--`; and that `ls | xargs`, `$(ls)` and
+  `find | xargs`, with and without `-n1`, split into words. (#40 r1 to r3)
 - **Something records a path that confinement moved.** Test: run what
   ordinary tools write into a checkout and outside it that names the
   checkout (configs, `activate`, shims, `.pth`, shebangs), and compare with

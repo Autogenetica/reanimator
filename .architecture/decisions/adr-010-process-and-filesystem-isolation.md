@@ -106,6 +106,11 @@ read the submit step's token.
      before Thor sees it (`CommandLine`): a word that starts with a dash and
      is no name in the current directory. Every other goes after `--`, and
      each option carries its value, since Thor looks for one past `--`.
+     Round 3 split a name on its spaces (`ls | xargs`, `$(ls)`), and no
+     program can tell those words from the user's. So the permission counts
+     only as the first word after the command, and stops the command if a
+     name in the current directory holds it. What is left is a script that
+     splits names from elsewhere and puts one first; `SECURITY.md` says so.
      It overrides neither `strict`, `local` nor declared secrets, and the
      refusal says so. The library has `configuration.allow_unconfined`.
    - **One rule for every command that runs a check,** `commission` included,
