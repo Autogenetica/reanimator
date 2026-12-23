@@ -32,6 +32,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `repair` or `commission` (or set `configuration.allow_unconfined`); the
   `Mode:` line then says that checks ran unconfined. On a Mac, executing
   checks needs that flag until macOS confinement is built.
+- **`gates` exits 2** when an edge broke, or was not proven under `--execute`,
+  and says "All family edges hold" only when each was proven. It exited 0.
+- `--format check` and the job summary say how checks were held, or why none
+  ran.
   `portfolio --execute`, `gates --execute` and `repair` print that line too.
 - **A repository cannot supply the tools that confine it.** `unshare`,
   `mount`, `prlimit` and `sh` are found in root-owned system directories, not

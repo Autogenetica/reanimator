@@ -97,7 +97,11 @@ read the submit step's token.
      proof an escape, and the review of #36 found a repository able to break
      it in four rounds; now that stops the run instead.
    - **Only the user gives it, for one run.** Not the contract, which is the
-     repository's, nor an environment variable, which its `.envrc` may set.
+     repository's, nor an environment variable, which its `.envrc` may set
+     (one that sets `RUBYLIB` runs code before Reanimator does, which nothing
+     here can stop), nor a committed directory named `--allow-unconfined`,
+     which `portfolio *` passes as the option: an option that is also a name
+     in the current directory stops the command.
      It overrides neither `strict`, `local` nor declared secrets, and the
      refusal says so. The library has `configuration.allow_unconfined`.
    - **One rule for every command that runs a check,** `commission` included,

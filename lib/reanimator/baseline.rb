@@ -43,7 +43,11 @@ module Reanimator
     # What actually happened: an executed run says whether egress was denied,
     # whether checks were confined and under which limits, and a refused run
     # says why nothing ran.
-    def mode = (execution_refused? || executed?) ? boundary.mode : "read-only (planned)"
+    def mode
+      return boundary.mode if boundary
+
+      executed? ? "executed; how its checks were held was not recorded" : "read-only (planned)"
+    end
 
     def egress = boundary&.egress
 

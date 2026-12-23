@@ -21,6 +21,18 @@ RSpec.describe Reanimator::Walk do
     expect(find.call(root, :a)).to eq(["#{root}/found 6"]) # nothing outlives the run
   end
 
+  it "leaves nothing kept when runs in two threads overlap" do
+    first_in, second_in, first_out = 3.times.map { Queue.new }
+    first = Thread.new { described_class.remember("/a") { first_in << 1 and second_in.pop } and first_out << 1 }
+    second = Thread.new do
+      first_in.pop
+      described_class.remember("/b") { second_in << 1 and first_out.pop }
+      2.times.map { |n| described_class.fetch("/a", :x) { [n.to_s] } }
+    end
+    first.join(5)
+    expect(second.value).to eq([["0"], ["1"]])
+  end
+
   it "keeps the searches of a run's checkout, not those of its copy" do
     confine_with
     checks = 3.times.map { |n| "    - {id: c#{n}, claim: c, run: 'true', required: true}\n" }.join

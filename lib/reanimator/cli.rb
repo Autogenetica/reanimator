@@ -31,10 +31,26 @@ module Reanimator
     # Thor asks `stty` and `tput`, found through PATH, how wide the terminal
     # is before it prints help, and a relative entry there leads into the
     # repository. It is told instead.
-    def self.start(...)
+    def self.start(given = ARGV, config = {})
       ENV["THOR_COLUMNS"] ||= terminal_columns.to_s
+      refuse_options_from_a_glob(given)
       super
     end
+
+    # A shell expands `portfolio *` to the names in the directory, and one
+    # that a repository commits as `--allow-unconfined` or `--execute` would
+    # read as the user's option. Nothing tells the two apart, so where both
+    # could be meant, nothing runs.
+    def self.refuse_options_from_a_glob(given)
+      name = given.take_while { |argument| argument != "--" }
+        .find { |argument| argument.start_with?("-") && (File.exist?(argument) || File.symlink?(argument)) } or return
+
+      ActionsSurface.print_report("reanimator: there is a file or directory here named #{Printable.text(name)}, so that may not be " \
+        "an option you gave but a name your shell put in place of *. Nothing was run. Write ./* instead of *, or start " \
+        "from another directory.", out: $stderr)
+      exit EXIT_ERROR
+    end
+    private_class_method :refuse_options_from_a_glob
 
     def self.terminal_columns
       $stdout.tty? ? $stdout.winsize.last : 80
@@ -240,6 +256,8 @@ module Reanimator
           emit("No repository families detected.")
         else
           emit(evaluated.map { |family, results| Reports::FamilyGates.new(family, results).render }.join("\n\n"))
+          results = evaluated.flat_map(&:last)
+          exit EXIT_ATTENTION if results.any?(&:failed?) || (options[:execute] && results.any?(&:unresolved?))
         end
       end
     end
@@ -345,11 +363,15 @@ module Reanimator
     # Turns library errors into a clean, single-line CLI failure instead of a
     # backtrace - the tool is for maintainers, not for reading stack traces.
     def guard
-      Reanimator.configuration.allow_unconfined = true if options[:allow_unconfined]
+      configuration = Reanimator.configuration
+      allowed = configuration.allow_unconfined
+      configuration.allow_unconfined ||= options[:allow_unconfined] || false
       yield
     rescue Reanimator::Error => e
       alert("reanimator: #{e.message}")
       exit EXIT_ERROR
+    ensure
+      configuration.allow_unconfined = allowed # given for this command alone
     end
   end
 end

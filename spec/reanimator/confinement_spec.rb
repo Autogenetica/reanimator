@@ -40,10 +40,23 @@ RSpec.describe Reanimator::Confinement do
 
         expect(decision).to be_refused
         expect(decision.reason).to eq("this runner cannot prove that checks are confined to their workspace (no Linux namespaces on " \
-          "arm64-darwin); --allow-unconfined runs them anyway, as you, able to read your home directory and write outside their copy")
+          "arm64-darwin); --allow-unconfined runs them anyway: checks then run as you, able to read your home directory and " \
+          "Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their " \
+          "session or outlived a Reanimator killed outright")
       end
       allow(Process).to receive(:uid).and_return(0)
-      expect(described_class.for(posture(:balanced), proof: unproven).reason).to end_with("as root, able to read and change anything on this host")
+      expect(described_class.for(posture(:balanced), proof: unproven).reason).to include("checks then run as root with full capabilities, able to read and change anything on this host")
+    end
+
+    # Review of #40: only the dangerous way out was named.
+    it "names what would let the host confine before the way to do without" do
+      restricted = unproven("unshare: unshare failed: Operation not permitted")
+      %i[balanced strict].each { |name| expect(described_class.for(posture(name), proof: restricted).reason).to include("on Ubuntu: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0") }
+      expect(described_class.for(posture(:balanced), proof: restricted).reason).to match(/sysctl.*--allow-unconfined/)
+      expect(described_class.for(posture(:balanced), proof: unproven("no Linux namespaces on arm64-darwin")).reason).not_to include("sysctl")
+      stub_const("RUBY_PLATFORM", "x86_64-linux")
+      allow(Process).to receive(:uid).and_return(0)
+      expect(described_class.for(posture(:balanced), proof: restricted).reason).to match(/run Reanimator as an ordinary user; --allow-unconfined/)
     end
 
     it "lets no permission override a posture or a contract that requires confinement" do

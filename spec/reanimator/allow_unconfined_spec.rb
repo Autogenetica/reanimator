@@ -87,6 +87,59 @@ RSpec.describe "running checks where they cannot be confined" do
     expect(File.exist?(ran)).to be(false)
   end
 
+  # Review of #40: `portfolio *` beside a committed directory of that name.
+  it "is not given by a file the shell put in place of *, nor is any other option" do
+    top = make_repo(files: {"pkg/.reanimator.yml" => contract})
+    ["--allow-unconfined", "--allow_unconfined", "--allow-unconfined=true", "--execute"].each do |name|
+      Dir.mkdir("#{top}/#{name}")
+      Dir.chdir(top) do
+        expect { expect(cli("portfolio", *Dir.children(".").sort, "--execute", "--allow-unconfined").last).to eq(1) }.to output(/named #{name}, .*Nothing was run\. Write \.\/\*/).to_stderr
+        expect(cli("portfolio", "./pkg", "--execute").last).to eq(2) unless name == "--execute"
+      end
+      Dir.rmdir("#{top}/#{name}")
+    end
+    expect(File.exist?(ran)).to be(false)
+
+    File.symlink("nowhere", "#{top}/--execute")
+    Dir.chdir(top) { expect { expect(cli("portfolio", "pkg", "--execute").last).to eq(1) }.to output(/named --execute/).to_stderr }
+  end
+
+  it "ends with the command it was given to, in one process too" do
+    path = make_repo(files: {".reanimator.yml" => contract})
+    expect(cli("baseline", path, "--execute", "--allow-unconfined").first).to include("not confined")
+    expect(cli("baseline", path, "--execute").first).to include("not executed")
+    expect(cli("baseline", "/no/such/place", "--execute", "--allow-unconfined").last).to eq(1)
+    expect(Reanimator.configuration.allow_unconfined).to be(false)
+  end
+
+  it "says how checks were held in the check surface too, or why none ran" do
+    path = make_repo(files: {".reanimator.yml" => contract})
+    expect(cli("baseline", path, "--execute", "--format", "check").first).to match(/^Mode: not executed .*cannot prove/)
+    expect(cli("baseline", path, "--execute", "--format", "check", "--allow-unconfined").first).to match(/^Mode: executed .*not confined/)
+    expect(cli("baseline", path, "--format", "check").first).not_to include("Mode:")
+  end
+
+  it "needs a human for a family edge that broke, or that --execute left unproven" do
+    paths = family
+    expect(cli("gates", *paths).last).to eq(0)
+    expect(cli("gates", *paths, "--execute").last).to eq(2)
+    output, status = cli("gates", *paths, "--execute", "--allow-unconfined")
+    expect(output).to include("All family edges hold.")
+    expect(status).to eq(0)
+    File.write("#{paths.last}/bin/smoke", "#!/bin/sh\nexit 1\n")
+    output, status = cli("gates", *paths, "--execute", "--allow-unconfined")
+    expect(output).to include("BROKEN EDGE")
+    expect(status).to eq(2)
+  end
+
+  it "does not say that all edges hold when one was not proven" do
+    gate = Struct.new(:on, :requires_repository)
+    results = [["a", :verified], ["b", :skipped]].map { |name, status| Reanimator::Family::GateResult.new(gate: gate.new("up", name), status: status) }
+    report = Reanimator::Reports::FamilyGates.new(Struct.new(:id).new(:f), results).render
+    expect(report).to end_with("NOT PROVEN: up -> b")
+    expect(report).not_to include("hold")
+  end
+
   it "changes nothing for a run that executes nothing" do
     path = make_repo(files: {".reanimator.yml" => contract})
     expect(cli("baseline", path).first).to include("read-only (planned)")

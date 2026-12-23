@@ -57,11 +57,10 @@ module Reanimator
 
       if required?(posture, secrets)
         Decision.new(mode: :refused, reason: "the #{requirement(posture, secrets)} requires checks confined to their " \
-          "workspace and this runner cannot prove it (#{found.failure})#{"; --allow-unconfined does not change that" if allow_unconfined}")
+          "workspace and this runner cannot prove it (#{found.failure})#{remedy(found.failure)}#{"; --allow-unconfined does not change that" if allow_unconfined}")
       elsif !allow_unconfined
         Decision.new(mode: :refused, reason: "this runner cannot prove that checks are confined to their workspace " \
-          "(#{found.failure}); --allow-unconfined runs them anyway, as #{Process.uid.zero? ? "root" : "you"}, able to read " \
-          "#{Process.uid.zero? ? "and change anything on this host" : "your home directory and write outside their copy"}")
+          "(#{found.failure})#{remedy(found.failure)}; --allow-unconfined runs them anyway: checks then run #{reach}")
       else
         Decision.new(mode: :unconfined, reason: "not confined (#{found.failure}): #{exposure}")
       end
@@ -69,13 +68,28 @@ module Reanimator
 
     # What an unconfined check could reach, as the report states it.
     def exposure
+      "checks ran #{reach}"
+    end
+
+    # The same for one that is yet to run.
+    def reach
       if Process.uid.zero?
-        "checks ran as root with full capabilities, able to read and change anything on this host, " \
+        "as root with full capabilities, able to read and change anything on this host, " \
           "Reanimator's own environment included"
       else
-        "checks ran as you, able to read your home directory and Reanimator's own environment, write outside " \
+        "as you, able to read your home directory and Reanimator's own environment, write outside " \
           "their copy, signal your processes, and leave running a process that left their session or outlived a Reanimator killed outright"
       end
+    end
+
+    # What would let this host confine, where the failure says: better than
+    # running unconfined, so it is named first.
+    def remedy(failure)
+      return "; to confine them, run Reanimator as an ordinary user" if Process.uid.zero? && RUBY_PLATFORM.include?("linux") && !failure.include?("ordinary user")
+      return unless failure.include?("unshare failed")
+
+      "; to confine them, allow unprivileged user namespaces on this host (on Ubuntu: " \
+        "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0)"
     end
 
     # The line a confinement backend prints once its setup is done and just

@@ -209,8 +209,8 @@ disclosure timeline.
   - `balanced` and `custom` confine where it is proven and otherwise refuse
     too, unless you pass `--allow-unconfined` for that run. Neither a
     repository's contract nor an environment variable can give that
-    permission, and it overrides neither `strict`, `local` nor declared
-    secrets. Checks then run unconfined, and the `Mode:` line says so, in the
+    permission, nor a file named like the option that `*` expands to, and it
+    overrides neither `strict`, `local` nor declared secrets. Checks then run unconfined, and the `Mode:` line says so, in the
     reports of `baseline`, `portfolio`, `gates` and `repair`. Such a check runs as
     you, can read your home directory and Reanimator's own environment
     (`/proc/<ppid>/environ`, `ps eww`), write outside its copy and signal
@@ -266,6 +266,10 @@ disclosure timeline.
   - Treat `--execute` on untrusted repositories accordingly; it is off by
     default. Never combine it with `--allow-unconfined` for a repository you
     would not run yourself: its code then runs as you.
+  - Ruby reads `RUBYLIB` and `RUBYOPT` before Reanimator starts, as for any
+    Ruby program. Where a repository's `.envrc` or your shell points them into
+    a repository, its code runs as you with every command, `--execute` or
+    not. Approve no `.envrc` that sets them for a repository you do not trust.
 - **Non-bypassable safety floor.** No configuration layer may loosen verifier
   isolation, remove protected paths (`.reanimator.yml`, workflows, CODEOWNERS),
   or enable automatic merge in v1.
