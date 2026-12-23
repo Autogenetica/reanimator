@@ -16,6 +16,16 @@ RSpec.describe Reanimator::EgressControl do
       expect(decision.reason).to include("network egress denied")
     end
 
+    # Review of the confinement follow-ups: a listener on a path-based Unix
+    # socket (/run/*.sock) is reached through the filesystem, not a network
+    # interface, so an empty network namespace does not stop it.
+    it "says that Unix sockets on the filesystem stay reachable when egress is denied" do
+      decision = described_class.for(posture(:strict), namespace: -> { %w[unshare --net] })
+
+      expect(decision.reason).to eq("network egress denied by an empty network namespace, though Unix sockets on " \
+        "the filesystem other than the masked system ones stay reachable")
+    end
+
     it "refuses, and says why, when a denying posture cannot be enforced" do
       decision = described_class.for(posture(:local), namespace: -> {})
 
@@ -55,6 +65,54 @@ RSpec.describe Reanimator::EgressControl do
       expect(result).to be_success
       expect(result.output.split).to eq(["lo"])
     end
+  end
+
+  # Review of #34: `unshare` and the probe's `sh` were found through PATH,
+  # where a relative entry leads into the repository under review.
+  it "probes with system tools only, never one a relative PATH entry finds" do
+    skip "no unprivileged network namespaces on #{RUBY_PLATFORM}" unless Reanimator::SystemTools.path("unshare")
+
+    planted = File.join(Dir.tmpdir, "reanimator-planted-egress-#{Process.pid}")
+    repo = make_repo(files: %w[unshare sh sed cut tr test].to_h { |tool| ["bin/#{tool}", "#!/bin/sh\necho #{tool} >> #{planted}\nexit 0\n"] })
+    Dir.glob(File.join(repo, "bin/*")).each { |tool| File.chmod(0o755, tool) }
+    saved = ENV["PATH"]
+    described_class.remove_instance_variable(:@namespace_prefix) if described_class.instance_variable_defined?(:@namespace_prefix)
+    prefix = Dir.chdir(repo) do
+      ENV["PATH"] = "bin:#{repo}/bin:#{saved}"
+      described_class.namespace_prefix
+    ensure
+      ENV["PATH"] = saved
+      described_class.remove_instance_variable(:@namespace_prefix)
+    end
+
+    expect(File.exist?(planted)).to be(false)
+    expect(prefix&.first).to eq(Reanimator::SystemTools.path("unshare")).or be_nil
+  ensure
+    FileUtils.rm_f(planted) if planted
+  end
+
+  # Review of #36, round 3: `sed`, `cut` and `tr` came from PATH, so the
+  # repository's own ran on the host, and `tr` could answer "lo".
+  it "judges the interfaces with nothing but the shell" do
+    judge = lambda do |interfaces|
+      table = File.join(make_repo, "dev")
+      File.write(table, "Inter-|   Receive\n face |bytes\n#{interfaces.map { |name| "#{name}: 0 0\n" }.join}")
+      system({}, "/bin/sh", "-c", described_class::LOOPBACK_ONLY.sub("/proc/net/dev", table), unsetenv_others: true, err: File::NULL)
+    end
+
+    expect(judge.call(["    lo"])).to be(true)
+    expect(judge.call(["    lo", "  eth0"])).to be(false)
+    expect(judge.call(["  eth0", "    lo"])).to be(false)
+    expect(judge.call(["  eth0"])).to be(false)
+    expect(judge.call(["   lo2"])).to be(false)
+    expect(judge.call([])).to be(false)
+  end
+
+  it "gives the proof the system's PATH and nothing else of its own environment" do
+    allow(described_class).to receive(:system).and_return(true)
+    expect(described_class.isolates?(["prefix"])).to be(true)
+    expect(described_class).to have_received(:system).with({"PATH" => Reanimator::SystemTools.search_path}, "prefix",
+      Reanimator::SystemTools.path("sh"), "-c", described_class::LOOPBACK_ONLY, hash_including(unsetenv_others: true))
   end
 
   describe "in a baseline" do

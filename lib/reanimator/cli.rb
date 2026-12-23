@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
-require "thor"
+require "io/console"
 require "json"
+require "thor"
 
 module Reanimator
   # The interactive surface. Every command here is read-only by default and
@@ -19,6 +20,21 @@ module Reanimator
     EXIT_ATTENTION = 2
 
     def self.exit_on_failure? = true
+
+    # Thor asks `stty` and `tput`, found through PATH, how wide the terminal
+    # is before it prints help, and a relative entry there leads into the
+    # repository. It is told instead.
+    def self.start(...)
+      ENV["THOR_COLUMNS"] ||= terminal_columns.to_s
+      super
+    end
+
+    def self.terminal_columns
+      $stdout.tty? ? $stdout.winsize.last : 80
+    rescue SystemCallError
+      80
+    end
+    private_class_method :terminal_columns
 
     desc "version", "Print the Reanimator version"
     def version
@@ -88,6 +104,7 @@ module Reanimator
       guard do
         paths = [Dir.pwd] if paths.empty?
         unreadable = []
+        Git.distrust(paths)
         baselines = paths.filter_map do |path|
           Reanimator.baseline(path, execute: options[:execute])
         rescue RepositoryError => e

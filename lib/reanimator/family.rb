@@ -57,6 +57,7 @@ module Reanimator
     # @param paths [Hash{String=>String}] optional full_name => local path
     # @return [Family]
     def self.from_declaration(declaration, paths: {})
+      Git.distrust(paths.values)
       raise ContractError, "A family declaration needs an id." unless declaration[:id]
 
       members = (declaration[:members] || {}).map do |full_name, attributes|

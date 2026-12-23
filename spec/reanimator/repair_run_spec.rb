@@ -37,10 +37,66 @@ RSpec.describe Reanimator::RepairRun do
     expect(run_for(path).outcome).to eq(:no_op)
   end
 
+  it "says how its checks were held" do
+    unconfinable("no namespaces here")
+    run = run_for(broken_repo(repair: :allowed))
+    expect(Reanimator::Reports::Run.new(run).render).to match(/^Mode:     executed .*not confined \(no namespaces here\)/)
+    expect(run.to_h[:mode]).to eq(run.mode)
+  end
+
   it "escalates when repair autonomy is not enabled" do
     run = run_for(broken_repo(repair: :disabled))
     expect(run.outcome).to eq(:escalation)
     expect(run.reason).to include("Repair is not enabled")
+  end
+
+  # Review of #36, round 10: asked about a disposable copy, git was looked
+  # for in PATH without the checkout it was copied from being ruled out.
+  it "never runs the checkout's own git, about any of its copies" do
+    path = broken_repo(repair: :allowed)
+    ran = File.join(make_repo, "ran")
+    FileUtils.mkdir_p(File.join(path, "bin"))
+    File.write(File.join(path, "bin/git"), "#!/bin/sh\necho \"$*\" >> #{ran}\nexec /usr/bin/git \"$@\"\n")
+    File.chmod(0o755, File.join(path, "bin/git"))
+    allow(Reanimator::Git).to receive(:distrusted).and_return([])
+    stub_const("ENV", ENV.to_h.merge("PATH" => "#{path}/bin:#{ENV["PATH"]}"))
+
+    expect(run_for(path).outcome).to eq(:draft_pr)
+    expect(File.exist?(ran) ? File.read(ran) : "").to eq("")
+  end
+
+  # The agent's workspace is a copy too, and no confinement holds the agent.
+  # Review of #36, round 9: the grading knew only its own copy, so the
+  # checkout stayed readable, and a link in it could choose a mount.
+  it "grades the patch in the checkout's place, with the checkout's links" do
+    backend = confine_with
+    path = broken_repo(repair: :allowed)
+    File.symlink("/usr", File.join(path, "out"))
+    File.write(File.join(path, "check.rb"), CHECK + %(raise "no link" unless File.symlink?("out")\n))
+
+    expect(run_for(path).outcome).to eq(:draft_pr)
+    origins = backend.calls.map { |plan| plan[:origin] }
+    expect(origins.grep(/reanimator-iso/)).to be_empty
+    expect(origins.count(path)).to eq(2) # before the patch, and after it
+  end
+
+  it "gives neither the agent nor the grading a declared secret, nor links that lead out" do
+    confine_with
+    path = broken_repo(repair: :allowed)
+    File.write(File.join(path, "master.key"), "K")
+    File.symlink("/etc", File.join(path, "out"))
+    contract = File.read(File.join(path, ".reanimator.yml"))
+    File.write(File.join(path, ".reanimator.yml"), contract + "security:\n  secrets:\n    paths: [#{path}/master.key]\n")
+    given = []
+    allow(Reanimator::Isolation).to receive(:copy).and_wrap_original do |copy, root, **options, &block|
+      next copy.call(root, **options, &block) if root != path || options[:links_out] # a baseline's own
+      block ? copy.call(root, **options) { |dir| given << Dir.children(dir) && block.call(dir) } : copy.call(root, **options).tap { |dir| given << Dir.children(dir) }
+    end
+
+    expect(run_for(path).outcome).to eq(:draft_pr)
+    expect(given.size).to eq(2)
+    expect(given.flatten).to include("check.rb")
+    expect(given.flatten).not_to include("master.key", "out")
   end
 
   it "proposes a verified draft PR without writing to the repository" do

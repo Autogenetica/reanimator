@@ -19,7 +19,7 @@ module Reanimator
 
         return result(:skipped, detail: "Not run: #{boundary.refusal}.") if boundary.refused?
 
-        grade(boundary.run(criterion.run, workspace: execution_root, timeout: timeout))
+        grade(boundary.run(criterion.run, workspace: execution_root, origin: repository.path, timeout: timeout))
       end
 
       private

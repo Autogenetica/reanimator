@@ -45,7 +45,7 @@ module Reanimator
         [
           "Baseline — #{@baseline.repository.full_name}",
           "State:   #{@baseline.state.to_s.upcase.tr("_", " ")} — #{@baseline.state.meaning}",
-          "Mode:    #{mode}",
+          "Mode:    #{@baseline.mode}",
           "Intent:  #{intent}",
           "Profile: #{contract.profile.id} (#{contract.profile_source})",
           "Contract: #{@baseline.policy_version}",
@@ -65,20 +65,6 @@ module Reanimator
         # upkeep, and must not read as proof beside an Unproven state.
         upkeep = @baseline.proof_gap ? "; none runs the code" : ""
         "#{rate}% (#{rated.count(&:verified?)}/#{rated.size} required#{upkeep}"
-      end
-
-      # States what actually happened: an executed run says whether egress was
-      # denied, whether checks were confined and under which limits, and a
-      # refused run says why nothing ran.
-      def mode
-        boundary = @baseline.boundary
-        if @baseline.execution_refused?
-          "not executed — #{boundary.refusal}"
-        elsif @baseline.executed?
-          "executed (bounded, read-only; #{boundary.summary})"
-        else
-          "read-only (planned)"
-        end
       end
 
       def criteria_section

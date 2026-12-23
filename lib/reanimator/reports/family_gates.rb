@@ -12,12 +12,18 @@ module Reanimator
       end
 
       def render
-        ([header] + lines + [footer]).compact.join("\n")
+        ([header] + modes + lines + [footer]).compact.join("\n")
       end
 
       private
 
       def header = "Family gates — #{@family.id}"
+
+      # Of the checks that ran, or were refused; the others say they did not.
+      def modes
+        ran = @results.select(&:mode).map { |result| [result.gate.requires_repository, result.mode] }
+        ran.empty? ? [] : Reports.modes(ran)
+      end
 
       def lines
         return ["  (no gates declared or inferred)"] if @results.empty?

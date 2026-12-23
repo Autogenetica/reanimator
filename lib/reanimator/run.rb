@@ -12,10 +12,11 @@ module Reanimator
     OUTCOMES = %i[no_op report draft_pr escalation safe_stop].freeze
 
     attr_reader :outcome, :repository, :policy_version, :trigger, :objective,
-      :provider, :access, :pre_state, :post_state, :cost_usd, :proposed_change, :reason, :generated_at
+      :provider, :access, :pre_state, :post_state, :cost_usd, :proposed_change, :reason, :generated_at, :mode
 
+    # @param mode [String, nil] how the run's checks were held ({Baseline#mode})
     def initialize(outcome:, repository:, policy_version:, trigger:, objective: nil, provider: nil,
-      access: {}, pre_state: nil, post_state: nil, cost_usd: 0.0, proposed_change: nil, reason: nil, now: nil)
+      access: {}, pre_state: nil, post_state: nil, cost_usd: 0.0, proposed_change: nil, reason: nil, now: nil, mode: nil)
       @outcome = outcome.to_sym
       @repository = repository
       @policy_version = policy_version
@@ -28,6 +29,7 @@ module Reanimator
       @cost_usd = cost_usd
       @proposed_change = proposed_change
       @reason = reason
+      @mode = mode
       @generated_at = now || Time.now
       raise UnknownError, "Unknown run outcome #{outcome.inspect}." unless OUTCOMES.include?(@outcome)
     end
@@ -55,7 +57,7 @@ module Reanimator
     def to_h
       {
         outcome: outcome, repository: repository.full_name, policy_version: policy_version,
-        trigger: trigger, objective: objective&.id, provider: provider, access: access,
+        trigger: trigger, mode: mode, objective: objective&.id, provider: provider, access: access,
         pre_state: pre_state, post_state: post_state, cost_usd: cost_usd,
         reason: reason, proposed_change: proposed_change&.to_h, generated_at: generated_at.iso8601
       }.compact

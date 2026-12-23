@@ -27,7 +27,10 @@ module Reanimator
 
     attr_reader :contract, :execute, :timeout
 
-    def initialize(contract, execute: false, timeout: nil, now: nil)
+    # @param checkout [String, nil] the user's checkout, where the contract's
+    #   repository is a copy of it (a repair's): the check runs in its place
+    def initialize(contract, execute: false, timeout: nil, now: nil, checkout: nil)
+      @checkout = checkout
       @contract = contract
       @execute = execute
       @timeout = timeout || Reanimator.configuration.command_timeout
@@ -39,7 +42,10 @@ module Reanimator
       if executing?
         # Commands run inside a throwaway copy so builds/tests cannot mutate the
         # real checkout (no stray .gem, coverage/, or tmp/ artifacts).
-        Isolation.copy(contract.repository.path) { |workspace| measure(workspace) }
+        Walk.remember(@checkout || contract.repository.path) do
+          Isolation.copy(contract.repository.path, secrets: contract.secrets,
+            links_out: boundary.links_out(contract.repository.path), links_of: @checkout) { |workspace| measure(workspace) }
+        end
       else
         measure(contract.repository.path)
       end
@@ -109,7 +115,7 @@ module Reanimator
     def boundary
       return unless execution_allowed?
 
-      @boundary ||= ExecutionBoundary.for_contract(contract)
+      @boundary ||= ExecutionBoundary.for_contract(contract, checkout: @checkout)
     end
 
     def now

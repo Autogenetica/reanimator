@@ -118,7 +118,7 @@ Opt in to bounded execution to actually prove life:
 ```console
 $ reanimator baseline --execute
 State:   ALIVE — All due obligations have fresh passing evidence and no unapproved blocking risk.
-Mode:    executed (bounded, read-only; network not restricted; the balanced posture's package-registry allowlist is advisory; confined to its workspace by Linux namespaces, proven on this host: read-only system, home, credential files and declared secrets hidden, private /tmp, only basic devices, no terminal, no capabilities, no process outlives its check or Reanimator; limits per process 1800s CPU, 4096 MiB address space, 1024 open files; per check 512 processes, 4096 MiB of scratch space; not limited: memory across processes, disk in the workspace)
+Mode:    executed (bounded, read-only; network not restricted; the balanced posture's package-registry allowlist is advisory; confined to its workspace by Linux namespaces, proven on this host: read-only system, a copy in the checkout's place, the rest of home and declared secrets hidden, the Bundler and RubyGems credentials Reanimator can locate from its environment and the repository left out, private /tmp, only basic devices, no terminal, no capabilities, no process outlives its check or Reanimator; limits per process 1800s CPU, 4096 MiB address space, 1024 open files; per check 512 processes, 4096 MiB of scratch space; not limited: memory across processes, a tmpfs a check mounts in a user namespace of its own, disk in the workspace)
 Verified Vitality Rate: 100% (3/3 required)
   ✓* tests: Test suite passes. — bundle exec rspec (1.69s)
   ✓* build: Gem builds. — gem build widget.gemspec (0.32s)
@@ -129,7 +129,9 @@ NO SOURCE CHANGES WERE MADE
 Execution is held to the security posture, and the `Mode:` line says how:
 
 - **Network.** Under `strict` or `local`, which deny egress, every command runs
-  inside an empty network namespace (unprivileged `unshare` on Linux).
+  inside an empty network namespace (unprivileged `unshare` on Linux). Unix
+  sockets on the filesystem (`/run/*.sock`) are not network interfaces and
+  stay reachable, except the system ones confinement masks.
 - **No terminal, descriptor or keyring of Reanimator's.** Every check starts
   in a session of its own with no input and no inherited descriptors (and on
   Linux its own session keyring), so it cannot type into or write to the
@@ -141,6 +143,11 @@ Execution is held to the security posture, and the `Mode:` line says how:
     write lands;
   - `$HOME` is hidden, with the Ruby, gem and Bundler directories under it
     kept read-only and credential files in them masked;
+  - the copy stands at the checkout's own path, so the original is out of
+    reach and what records that path still works;
+  - the Bundler and RubyGems files Reanimator can locate (config files,
+    cached git sources, gemrc) keep their settings and lose their
+    credentials;
   - `/tmp` is private;
   - it gets no terminal and no capabilities, and no process outlives it.
 
@@ -155,7 +162,8 @@ Execution is held to the security posture, and the `Mode:` line says how:
 - **Limits, per process.** 30 minutes of CPU, 4 GiB of address space and 1024
   open files per process (memory on Linux only). When confined, a check also
   gets 512 processes and one shared 4 GiB of scratch space. Memory across a
-  check's processes and disk in its workspace are not limited. A check that
+  check's processes, a tmpfs it mounts in a user namespace of its own, and
+  disk in its workspace are not limited. A check that
   runs into a limit is an *error* - unproven - naming the limit, not a
   failure of the code.
 
@@ -288,6 +296,7 @@ bounded, in a disposable copy, so an upstream change triggers downstream checks
 ```console
 $ reanimator gates ~/src/* --execute
 Family gates — slimer
+Mode: executed (bounded, read-only; network not restricted; …; confined to its workspace by Linux namespaces, …)
   ✗ slimer -> slimer-example-docker (deployment example) — bin/smoke failed.
 BROKEN EDGE: slimer -> slimer-example-docker (deployment example)
 ```
@@ -502,7 +511,7 @@ clamps to diagnose; merge is always off in v1.
 $ reanimator portfolio ~/src/* --name codenamev
 REANIMATOR BASELINE
 Portfolio: codenamev
-Mode: read-only
+Mode: read-only (planned)
 
 ALIVE
   agentic
@@ -570,7 +579,7 @@ Two rules are **enforced**, not just documented:
 | 13 / 17 Bounded repair & run ledger | ✅ `RepairRun`, `Obligation`, `ProposedChange`, `Run` (no writes) |
 | 18 MVP slices 1–4 | ✅ Inventory→baseline→commissioning→bounded repair |
 | 10 Repository families & compatibility graphs | ✅ `Relationship`, `Family`, `FamilyInference`, `Family::GateRunner` |
-| 12 Security controls | ✅ `SecurityControl`, `SecurityPosture#obligations`, `Evaluators::SecurityEvidence`, `EgressControl` (denied egress enforced on Linux, refused elsewhere; the balanced registry allowlist is advisory), `Confinement` (checks confined to their workspace on Linux as an ordinary user, proven by probe; required by `strict`/`local` and by declared secrets, best effort under `balanced`; no terminal for any check; per-process limits; macOS, cgroup memory/disk limits not yet), `CheckEnvironment`, `ResourceLimits` |
+| 12 Security controls | ✅ `SecurityControl`, `SecurityPosture#obligations`, `Evaluators::SecurityEvidence`, `EgressControl` (denied egress enforced on Linux, refused elsewhere, filesystem Unix sockets not covered; the balanced registry allowlist is advisory), `Confinement` (checks confined to their workspace on Linux as an ordinary user, proven by probe; required by `strict`/`local` and by declared secrets, best effort under `balanced`; checks run in a copy in the checkout's place, located Bundler/RubyGems credentials left out; no terminal for any check; per-process limits; macOS, cgroup memory/disk limits not yet), `CheckEnvironment`, `ResourceLimits` |
 | 16 Escalation delivery | ✅ Exit status 2, `Reports::Annotations`, `ActionsSurface` (annotations + job summary); `SupportMatrix` catches narrowed support |
 | Draft-PR *submission* to GitHub | ⏸ Paused until Linux confinement (ADR-010) is merged and has passed review; it will then require a proven-confined `repair --propose` |
 | GitHub App, web UI | ⏳ Explicitly later (spec sections 03, 18) |

@@ -27,6 +27,18 @@ module Reanimator
       status.to_s.tr("_", " ")
     end
 
+    # How the checks of several repositories ran: one line where all ran
+    # alike, and otherwise who ran how. One that ran unconfined is never
+    # hidden behind the others.
+    # @param ran [Array<Array(String, String)>] each repository, and its mode
+    # @return [Array<String>]
+    def modes(ran)
+      by_mode = ran.group_by(&:last).transform_values { |pairs| pairs.map(&:first).uniq }
+      return ["Mode: #{by_mode.keys.first || "read-only (planned)"}"] if by_mode.size < 2
+
+      ["Mode:"] + by_mode.map { |mode, names| "  #{names.join(", ")}: #{mode}" }
+    end
+
     # "1 repository" / "3 repositories". Every reporter needs to put a number
     # in front of a noun, and each had grown its own spelling of it - which is
     # how a user eventually reads "1 repositorys".

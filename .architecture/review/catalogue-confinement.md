@@ -66,6 +66,41 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   original checkout are reachable.** Test: `find / -xdev -readable` and
   `-writable` from the check, outside its copy. (#33 r1)
 
+- **Reanimator itself changes something outside the copy.** Preparing the
+  copy runs on the host, before confinement, on names the repository
+  chooses. Test: give every path it removes, rewrites or links (declared
+  secrets, configs, credentials, tools) as a link out, absolute and relative
+  at each depth, so that it dangles in the checkout and resolves in the copy;
+  compare contents and modes outside, before and after. Throwaway files in a
+  container only. (#36 r6)
+- **A committed link chooses what is bound back.** Test: for each variable
+  that names a toolchain directory, let it name a place in the checkout that
+  is a link to `~/.ssh`, directly, through a second link, and through the
+  repository around it; list the home from the check. Go through the CLI, so
+  that whatever resolves the variable on the way does. Then the same with
+  `repair`. (#36 r7, r9)
+- **Trust is decided from one directory, and the environment leads to
+  another.** Test: for a run over several repositories, and for each copy a
+  run makes, let PATH and every toolchain variable name a place in a
+  different repository of the run, in one around it, and in the one it was
+  started in; log what runs on the host and what the check can read.
+  (#36 r10)
+- **The repository makes the proof fail, and `balanced` runs unconfined.**
+  Test: under every variable that is searched while planning, commit
+  hundreds of unreadable files, a loop of links, odd names, and links to
+  system programs such as `mount`; the same for `TMPDIR`; the Mode line must
+  still say confined. (#36 r7 to r9)
+- **Something records a path that confinement moved.** Test: run what
+  ordinary tools write into a checkout and outside it that names the
+  checkout (configs, `activate`, shims, `.pth`, shebangs), and compare with
+  an unconfined run. (#36 r2 to r7)
+- **A rewrite changes the repository's own code.** Test: a checkout at a
+  short path such as `/app`, with scripts that mention it inside longer
+  paths. (#36 r6)
+- **An early check prepares the ground for a later one.** The checks of a run
+  share one writable copy. Test: move, replace and link what a later check's
+  confinement is planned from. (#36 r5)
+
 ## Devices, groups and identity
 
 - **Host device nodes are usable through supplementary groups.** Test: run
@@ -104,6 +139,31 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   PID 1 of its namespace ignores signals it has no handler for. Test: make
   the check a single program (exec'd, so it is PID 1) and exceed its CPU
   limit; the report must still say why it ended. (#33 r3)
+
+- **A path a library has resolved, or a value it read from the process,
+  stands in for the one that was judged.** Test: for each function that is
+  given an environment, find what it reads from the process instead
+  (`Gem.path`, `Gem.user_dir`, `Dir.home`, `Dir.tmpdir`); set each variable
+  behind it, relative and absolute, to a committed link to `~/.ssh` and to a
+  file, and run the check and the proof. (#36 r9, r11)
+- **Two places decide the same question apart.** Test: where one part says a
+  check can reach a path and another mounts it, find a path they disagree
+  on: a link that leaves the checkout and comes back, a relative path made
+  absolute in one of them. (#36 r11, r12)
+- **"We could not read it" counts as "it names nothing".** Test: for each
+  file that says where else to look, make it too large, unreadable, and
+  spelled as only its real reader accepts (compare with that reader), and
+  put a loop of links beside each place searched. (#36 r13)
+- **A library runs a program of its own.** Test: put logging `stty`, `tput`,
+  `less` and `uname` in a relative PATH entry and run every command, `help`
+  included. (#36 r13)
+- **A file in the user's home is really the repository's.** Test: make
+  `~/.gemrc`, `~/.netrc` and `~/.bundle/config` links into the checkout, and
+  the files there links to `/tmp`, a system program and the running Ruby; the
+  proof must still hold. (#36 r12)
+- **A command runs checks and does not say how they were held.** Test: run
+  every command that takes `--execute`, and `repair`, on a host that cannot
+  confine, and look for the statement. (#36 r11)
 
 ## Lifetime
 
