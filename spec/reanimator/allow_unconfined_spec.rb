@@ -109,11 +109,11 @@ RSpec.describe "running checks where they cannot be confined" do
   it "is not given by a name that holds an option on another line, or stands where a value could" do
     names = ["x\n--allow-unconfined", "y\n--execute", "z\n--allow-unconfined=", "T", "true", "F"]
     top = make_repo(files: names.to_h { |name| ["#{name}/.reanimator.yml", contract] })
-    globs = [names, names.map { |name| "./#{name}" }, names.map { |name| "#{name}/" }, names.map { |name| "#{top}/#{name}" }]
+    globs = [names, *names.each_index.map { |n| names.rotate(n) }, names.map { |name| "./#{name}" }, names.map { |name| "#{name}/" }, names.map { |name| "#{top}/#{name}" }]
     Dir.chdir(top) do
       globs.each do |given|
         expect(cli("portfolio", *given).first).to include("Mode: read-only (planned)", "6 repositories")
-        [["--execute"], ["--execute", "--no-allow-unconfined"], ["--execute", "--"]].each do |options|
+        [["--execute"], ["--execute", "--no-allow-unconfined"], ["--execute", "--"], ["--name", "n", "--execute"]].each do |options|
           output, status = cli("portfolio", *options, *given)
           expect(output).to include("Mode: not executed", "6 repositories")
           expect(status).to eq(2)

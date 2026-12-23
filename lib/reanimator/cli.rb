@@ -33,15 +33,19 @@ module Reanimator
     # repository. It is told instead.
     def self.start(given = ARGV, config = {})
       ENV["THOR_COLUMNS"] ||= terminal_columns.to_s
-      super(CommandLine.separate(given, valued: valued_options), config)
+      booleans, valued = options_by_kind
+      super(CommandLine.separate(given, booleans: booleans, valued: valued), config)
     rescue CommandLine::Unclear => e
       ActionsSurface.print_report("reanimator: #{e.message}", out: $stderr)
       exit EXIT_ERROR
     end
 
-    # The options of any command that take a value.
-    def self.valued_options
-      all_commands.values.flat_map { |command| command.options.values }.reject { |option| option.type == :boolean }.map { |option| option.name.to_s }.uniq
+    # The options of every command: those that are on or off, and those that
+    # take a value.
+    # @return [Array(Array<String>, Array<String>)]
+    def self.options_by_kind
+      all_commands.values.flat_map { |command| command.options.values }
+        .partition { |option| option.type == :boolean }.map { |options| options.map { |option| option.name.to_s }.uniq }
     end
 
     def self.terminal_columns

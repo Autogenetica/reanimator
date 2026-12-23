@@ -104,7 +104,8 @@ read the submit step's token.
      (review, round 2) one with it on its second line, and one named `T` for
      the value of the option before. So Reanimator settles what is an option
      before Thor sees it (`CommandLine`): a word that starts with a dash and
-     is no name in the current directory. Every other goes after `--`.
+     is no name in the current directory. Every other goes after `--`, and
+     each option carries its value, since Thor looks for one past `--`.
      It overrides neither `strict`, `local` nor declared secrets, and the
      refusal says so. The library has `configuration.allow_unconfined`.
    - **One rule for every command that runs a check,** `commission` included,
