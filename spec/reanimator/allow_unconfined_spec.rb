@@ -200,7 +200,7 @@ RSpec.describe "running checks where they cannot be confined" do
   end
 
   it "prints no report with a control character in it, whichever field held it" do
-    expect { Reanimator::ActionsSurface.print_report("Mode: x\n\e[1A\rfoo\u009b2J\tbar") }.to output("Mode: x\n[1Afoo2J\tbar\n").to_stdout
+    expect { Reanimator::ActionsSurface.print_report("Mode: x\n\e[1A\rfoo\u009b2J\tbar", env: {}) }.to output("Mode: x\n[1Afoo2J\tbar\n").to_stdout
   end
 
   it "is asked for in one form, which any other is answered with" do
