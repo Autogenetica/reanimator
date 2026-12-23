@@ -102,8 +102,8 @@ module Reanimator
     # @return [Array<String>] the places of those put back
     def put_back(links, destination, source, reachable)
       back = links.select do |place, target|
-        path = File.join(destination, place)
-        ending = Git.real(File.join(source, place))
+        path = at(destination, place)
+        ending = Git.real(at(source, place))
         # Its directory may have been left out, with a declared secret.
         next if ending.nil? || !reachable.call(ending) || File.exist?(path) || File.symlink?(path) || !in_copy?(path, destination)
 
@@ -199,7 +199,7 @@ module Reanimator
     # @return [Hash{String=>String}] the copy-relative path of each link
     #   removed, and where it led, as written
     def drop_links_out(destination)
-      links_leading_out(destination).each_key { |relative| File.delete(File.join(destination, relative)) }
+      links_leading_out(destination).each_key { |relative| File.delete(at(destination, relative)) }
     end
 
     # @return [Hash{String=>String}] as {drop_links_out}
@@ -213,11 +213,16 @@ module Reanimator
     # those of its .git, which no copy has.
     # @return [Hash{String=>String}] as {drop_links_out}
     def links_missing(copy, checkout)
-      links_in(checkout).reject { |relative| relative.b.split("/").first == ".git" || File.join(copy, relative).then { |path| File.symlink?(path) || File.exist?(path) } }
-        .to_h { |relative| [relative, File.readlink(File.join(checkout, relative))] }
+      links_in(checkout).reject { |relative| relative.b.split("/").first == ".git" || at(copy, relative).then { |path| File.symlink?(path) || File.exist?(path) } }
+        .to_h { |relative| [relative, File.readlink(at(checkout, relative))] }
     end
 
-    def links_in(tree) = Dir.glob("**/*", File::FNM_DOTMATCH, base: tree).select { |relative| File.symlink?(File.join(tree.b, relative.b)) }
+    def links_in(tree)
+      Walk.fetch(tree, :links) { Dir.glob("**/*", File::FNM_DOTMATCH, base: tree).select { |relative| File.symlink?(at(tree, relative)) } }
+    end
+
+    # Joined as bytes: a name need not be text, nor in the locale's encoding.
+    def at(tree, relative) = File.join(tree.b, relative.b)
 
     # Judged as written first - with File.absolute_path, which keeps a ~ as
     # the name it is - then by its real path through every other link, which

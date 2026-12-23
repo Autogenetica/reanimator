@@ -188,7 +188,9 @@ module Reanimator
     # other file named `config` that starts as Bundler writes one. Links
     # are listed too, so a caller can replace one.
     # @return [Array<String>] absolute paths
-    def under(root, app_config: nil)
+    def under(root, app_config: nil) = Walk.fetch(root, :configs, app_config) { search(root, app_config) }
+
+    def search(root, app_config)
       places = [".bundle/config"]
       app_config = Pathname.new(app_config.b).cleanpath.to_s if relative?(app_config)
       places << "#{app_config}/config" if relative?(app_config) && !app_config.start_with?("..")
@@ -210,8 +212,10 @@ module Reanimator
     # known by the HEAD beside it. A nested .git is one too: actions/checkout
     # leaves a token in its `extraheader`.
     def git_caches_under(root)
-      in_tree(root, ["cache/bundler/git/*/config"]) +
-        in_tree(root, ["config", "config.worktree"], git: true).select { |path| File.file?(File.join(File.dirname(path), "HEAD")) }
+      Walk.fetch(root, :git) do
+        in_tree(root, ["cache/bundler/git/*/config"]) +
+          in_tree(root, ["config", "config.worktree"], git: true).select { |path| File.file?(File.join(File.dirname(path), "HEAD")) }
+      end
     end
 
     # Every cached git source's config Bundler keeps directly under an

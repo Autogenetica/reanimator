@@ -418,6 +418,19 @@ RSpec.describe Reanimator::Confinement do
         expect(kept.call("down", "up/link")).to eq([])
         expect(kept.call("super/sub", "super/link")).to eq([])
         expect(kept.call("down", "up/gems")).to eq(["#{real_home}/up/gems"]) # what is really there
+
+        # Review of #36, round 14: a link that ended in the same repository
+        # had all of it bound back, untracked files and .git too.
+        File.symlink(".", "#{real_home}/up/all")
+        File.symlink("..", "#{real_home}/super/up-one")
+        expect(kept.call("down", "up/all")).to eq([])
+        expect(kept.call("super/sub", "super/up-one")).to eq([])
+      end
+
+      it "searches a relative BUNDLE_PATH from every directory above that may hold the Gemfile" do
+        top = File.realpath(make_repo(files: {".git/HEAD" => "", "packages/a/x" => "", "vendor/gems/ruby/3.4.0/cache/bundler/git/a-1/config" => "[http]\n\textraheader = T\n"}))
+        plan = Dir.chdir("#{top}/packages/a") { described_class.layout(workspace: workspace, host: env.merge("BUNDLE_PATH" => "vendor/gems"), secrets: Reanimator::Secrets.none, keep: [], origin: Dir.pwd) }
+        expect(plan[:filtered].to_h).to include("#{top}/vendor/gems/ruby/3.4.0/cache/bundler/git/a-1/config" => "[http]\n")
       end
 
       it "takes a distribution's gems in /usr/lib for no system file, and its programs and libraries for one" do

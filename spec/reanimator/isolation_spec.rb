@@ -286,6 +286,16 @@ RSpec.describe Reanimator::Isolation do
     expect(described_class.links_missing(copied, linked)).to eq({})
   end
 
+  it "puts back a link whose name is not in the locale's encoding, in a checkout whose name is not either" do
+    allow(Reanimator.logger).to receive(:warn)
+    root = File.join(File.realpath(make_repo), "jos\u00e9")
+    FileUtils.mkdir_p(root)
+    File.symlink("/usr", "#{root}/ou\u00e9")
+    allow(Dir).to receive(:glob).and_wrap_original { |glob, *args, **options| glob.call(*args, **options).map(&:b) }
+    described_class.copy(root, links_out: ->(_) { true }) { |copy| expect(File.readlink("#{copy}/ou\u00e9")).to eq("/usr") }
+    expect(described_class.links_missing(make_repo, root).values).to eq(["/usr"])
+  end
+
   it "names files in a warning whatever their encodings" do
     expect(described_class.names(["caf\u00e9", "caf\xE9", "caf\xE9".b, "\e[31m"])).to eq("caf\u00e9, caf?, ?[31m")
   end

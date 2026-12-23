@@ -162,7 +162,10 @@ module Reanimator
     # @return [Array<String>]
     def work_trees(root)
       given = File.expand_path(root.to_s)
-      [given, File.realpath(given)].uniq.each_with_object([]) { |dir, seen| add_with_owners(work_tree(dir), seen) }
+      [given, File.realpath(given)].uniq.each_with_object([]) do |dir, seen|
+        tree = work_tree(dir)
+        add_with_owners((tree != dir && home?(tree)) ? dir : tree, seen)
+      end
     end
 
     def add_with_owners(tree, seen)

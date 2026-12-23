@@ -156,6 +156,8 @@ RSpec.describe Reanimator::Git do
       expect(described_class.work_trees("#{home}/src/app")).to eq(["#{home}/src/app"])
       expect(described_class.trusted_path("#{home}/src/app")).to eq(["#{home}/bin", "/usr/bin"])
       expect(described_class.work_trees(home)).to eq([home])
+      FileUtils.mkdir_p("#{home}/plain") # which has no .git of its own
+      expect(described_class.trusted_path("#{home}/plain")).to eq(["#{home}/bin", "/usr/bin"])
       asked = make_repo
       Dir.chdir(home) { expect(described_class.trusted_path(asked)).to eq(["#{home}/bin", "/usr/bin"]) } # nor when started in it
     end

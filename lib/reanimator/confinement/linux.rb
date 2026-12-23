@@ -274,13 +274,18 @@ module Reanimator
 
       # Whether a toolchain path is one the repository could have pointed
       # elsewhere: it passes through the checkout, whose links are the
-      # repository's, or through another repository of this run (around it, or
-      # beside it in a portfolio) and out again. The checkout's own directories are in the copy, so nothing is lost.
+      # repository's, or through a link in another repository of this run
+      # (around it, or beside it in a portfolio), wherever that ends, or
+      # through one and out again. The checkout's own directories are in the
+      # copy, so nothing is lost.
       def chosen_by_repository?(path, origin)
         steps = steps(File.expand_path(path))
         return true if steps.any? { |step| Git.held?(step, [origin]) }
 
-        Git.repositories(origin).any? { |tree| steps.any? { |step| Git.held?(step, [tree]) } && !Git.held?(steps.last, [tree]) }
+        Git.repositories(origin).any? do |tree|
+          held = steps.select { |step| Git.held?(step, [tree]) }
+          held.any? { |step| File.symlink?(step) } || (held.any? && !Git.held?(steps.last, [tree]))
+        end
       rescue SystemCallError, ArgumentError
         true
       end
@@ -694,9 +699,11 @@ module Reanimator
       # path from the directory with the Gemfile: the one that holds a
       # checkout's .bundle, and the checkout for a config kept elsewhere. A
       # path the checkout names is only filtered for what it holds, never
-      # bound back. A BUNDLE_PATH in the environment is read from there too.
+      # bound back. A BUNDLE_PATH in the environment is read from there
+      # too, and from each directory above that may hold the Gemfile.
       def configured_dirs(env, homes, origin)
-        named = [env["BUNDLE_PATH"]].compact.reject(&:empty?).filter_map { |path| origin && BundlerConfig.expanded(path, origin) }
+        path = env["BUNDLE_PATH"].to_s
+        named = (origin && !path.empty?) ? [origin, *enclosing(origin)].filter_map { |root| BundlerConfig.expanded(path, root) } : []
         installs(env, origin, homes).flat_map { |path, dirs| dirs.to_a + roots(path, origin).map { |root| File.join(root, "vendor/bundle") } } +
           named + [origin && File.join(origin, "vendor/bundle")].compact
       end
