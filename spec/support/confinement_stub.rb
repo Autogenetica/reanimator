@@ -36,8 +36,8 @@ module ConfinementStub
   class HoldingBackend < FakeBackend
     attr_reader :torn_down
 
-    def initialize(prefix, kept: true)
-      super(prefix)
+    def initialize(prefix, kept: true, starts: true)
+      super(prefix, starts: starts)
       @kept = kept
       @torn_down = 0
     end

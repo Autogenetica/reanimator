@@ -355,13 +355,16 @@ RSpec.describe Reanimator::ExecutionBoundary do
       expect(Dir.glob(File.join(Dir.tmpdir, "reanimator-iso*")).select { |dir| File.exist?("#{dir}/built") }).to be_empty
     end
 
-    it "lets nothing loose on the host that met a limit or its time there" do
-      backend = holding(prefix: %w[env HELD=yes])
+    it "lets nothing loose on the host that met a limit or its time there, or never started" do
+      holding(prefix: %w[env HELD=yes])
       marker = File.join(make_repo, "ran")
       loose = %([ "$HELD" ] || touch #{marker}; )
       ["#{loose}echo 'fork: Resource temporarily unavailable'; exit 1", "#{loose}sleep 5"].each do |run|
         Reanimator::BaselineRunner.new(contract_for(:balanced, run: run), execute: true, timeout: 1).run
       end
+      holding(prefix: %w[env HELD=yes], starts: false)
+      expect(baseline(:balanced, run: "#{loose}exit 1").result_for(:suite).detail).to include("never started")
+      backend = holding(prefix: %w[env HELD=yes])
       allow(backend).to receive(:lost).and_return("the VM was lost")
       expect(baseline(:balanced, run: "#{loose}exit 137").result_for(:suite).detail).to eq("the VM was lost")
       expect(File.exist?(marker)).to be(false)
