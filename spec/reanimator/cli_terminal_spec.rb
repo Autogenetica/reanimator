@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "open3"
+
 # Review of #36, round 13: Thor asks `stty` and `tput` how wide the terminal
 # is, through PATH, and `bin` there is the repository's.
 RSpec.describe Reanimator::CLI do
