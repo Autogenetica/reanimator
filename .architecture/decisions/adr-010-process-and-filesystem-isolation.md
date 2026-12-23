@@ -835,6 +835,10 @@ How it is decided, run and ended:
      fails to answer has not said so, and that is an error too, as is a VM
      that never started before its time ran out, or was ended from outside
      while its check ran.
+   - After such an end nothing more runs in that copy, and the copy is left
+     where it is and named: a VM that may still write to it could swap a
+     directory for a link while it is removed, and have what that leads to
+     removed instead.
    - The `container` CLI ending does not stop a container (measured: SIGKILL
      or SIGTERM of the CLI left it running), so killing the process group is
      not enough on its own.
@@ -856,7 +860,9 @@ How it is decided, run and ended:
      5 s grace before SIGKILL.
    - 4 CPUs.
    - Address space is not limited: the VM's memory is the stronger bound.
-   - Disk written into the workspace is not limited.
+   - Disk written into the workspace is not limited, nor is the log
+     `container` keeps of a check's output, under the user's Library, until
+     the container is removed.
    - The check's rlimits are not applied to `container` on the host, which
      they could only stop from starting the VM.
    - Extreme contract values fail closed. Measured: `memory_mb: 1` is
@@ -874,11 +880,17 @@ How it is decided, run and ended:
    - A confined check that failed saying it could not load what it needs
      (`Bundler::GemNotFound`, `cannot load such file`, ...) is an `error`,
      not a failure. Only failed checks are read so, as for limits. So is one
-     whose program is not in the image. `make test` needs gems as much as
-     `rake`, and only running it shows that, so where the user allowed an
-     unconfined run it then runs once more, unconfined and named. A hostile
-     check can ask for that by printing the words; the user who gave the
-     flag allowed it.
+     whose program is not in the image. What it lacked is read from what it printed, a
+     list that cannot be whole: three review rounds each found correct code
+     that failed only for being elsewhere (a locale, a name for the uid, a
+     Ruby pinned to another patch, `node` under `make`). So the rule is of
+     every failure, not of a list. **A check that failed in the VM says that
+     it was there, which may be why. Where the user allowed an unconfined run
+     it runs once more, unconfined and named, and that result stands**, so
+     installing `container` never makes a run worse than the flag alone. One
+     that met a limit, its time, or a lost VM does not: what ran away in a VM
+     is not let loose on the host. A hostile check can fail to be run so; the
+     user who gave the flag allowed it.
 9. **The image** is chosen by `RubyFloor`: the lowest version any declared
    requirement admits, as major.minor, read like the support-matrix floor.
    Pinned in source by the digest of each multi-platform index, read from

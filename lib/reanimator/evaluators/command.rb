@@ -32,7 +32,7 @@ module Reanimator
         elsif outcome.timed_out?
           result(:failed, detail: "Timed out after #{timeout}s: #{criterion.run}", duration: outcome.duration)
         else
-          result(:failed, detail: "Nonzero exit: #{criterion.run}", evidence: tail(outcome.output), duration: outcome.duration)
+          result(:failed, detail: ["Nonzero exit: #{criterion.run}", boundary.elsewhere(outcome)].compact.join(" - "), evidence: tail(outcome.output), duration: outcome.duration)
         end
       end
     end

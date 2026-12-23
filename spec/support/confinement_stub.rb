@@ -53,6 +53,10 @@ module ConfinementStub
 
     def describe_limits(_limits) = "limits as the stand-in holds them"
 
+    def elsewhere = "in the stand-in VM, which may be why"
+
+    def lost(_outcome) = nil
+
     def unmet(outcome) = outcome.output.include?("GemNotFound") ? "it lacked its gems" : nil
   end
 

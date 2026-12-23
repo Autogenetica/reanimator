@@ -80,16 +80,17 @@ module Reanimator
       BUNDLED = %r{(?:\A|[\s;&|(`])(?:bundle|bundler|rake|rspec|rubocop|standardrb)(?=\s|\z|[;&|)`])}
 
       # How a check that started reads when it lacked its gems after all.
-      GEMS_MISSING = /Bundler::GemNotFound|Could not find (?:gem|.+ in locally installed gems)|bundler: command not found|Run `bundle install`|cannot load such file|Could not reach host|Bundler::(?:HTTPError|PermissionError|ReadOnlyFileSystemError)|Read-only file system.*\/bundle/
+      GEMS_MISSING = /Bundler::GemNotFound|Could not find (?:gem|.+ in locally installed gems)|bundler: command not found|Run `bundle install`|cannot load such file|Could not reach host|Bundler::(?:HTTPError|PermissionError|ReadOnlyFileSystemError)|Read-only file system.*\/bundle|RubyVersionMismatch|Your Ruby version is|Exec format error|^make(?:\[\d+\])?: (?:\S+: No such file or directory|\*\*\* .* Error 12[67]$)/
 
       # How a program reads that asked for the name of the uid it runs as: the
       # image has none for the user's, and `container` can share no single
       # file, so no passwd entry can be given to it.
-      NAMELESS = /cannot find name for user ID #{Process.uid}\b|unknown uid #{Process.uid}\b|can't find user for #{Process.uid}\b|user #{Regexp.escape(ENV["USER"].to_s)} doesn't exist/
+      NAMELESS = /cannot find name for user ID #{Process.uid}\b|unknown uid #{Process.uid}\b|uid not found: #{Process.uid}\b|can't find user for (?:#{Process.uid}|#{Regexp.escape(ENV["USER"].to_s)})\b|user #{Regexp.escape(ENV["USER"].to_s)} doesn't exist/
 
       # Seconds between the host watchdog's looks at whether Reanimator is
       # still there.
       WATCH = 1
+      ASKED = 10 # seconds it waits for each answer of the service
 
       # What runs on the host around `container run`. The started line
       # reaches the VM on the CLI's input. A watchdog in the background
@@ -114,13 +115,20 @@ module Reanimator
           }
           # Gone only where the service says so: one that does not answer
           # has not said that the container is.
-          gone() { case "$("$cli" inspect "$name" 2>&1)" in *"not found: $name"*) return 0 ;; *) return 1 ;; esac; }
+          # The service may never answer, and what is asked next matters more.
+          ask() {
+            "$cli" "$@" & asked=$!
+            i=0
+            while kill -0 "$asked" && [ "$i" -lt #{ASKED * 10} ]; do sleep 0.1; i=$((i + 1)); done 2>/dev/null
+            kill -KILL "$asked" 2>/dev/null; wait "$asked" 2>/dev/null
+          }
+          gone() { case "$(ask inspect "$name" 2>&1)" in *"not found: $name"*) return 0 ;; *) return 1 ;; esac; }
           left() { kill -0 "$run" || ! gone; }
           while left; do
             if ! alive; then
               kill -KILL "$run"
               for i in 1 2 3 4 5 6 7 8 9 10; do
-                "$cli" kill "$name"; "$cli" delete --force "$name"
+                ask kill "$name"; ask delete --force "$name"
                 sleep #{WATCH} # one still being made may appear only now
                 gone && exit 0
               done
@@ -190,7 +198,8 @@ module Reanimator
       def describe_limits(limits)
         "limits per check (its VM) #{CPUS} CPUs, #{limits[:memory_mb]} MiB of memory for its processes and its " \
           "/tmp, /var/tmp and home together, #{limits[:processes]} processes; per process #{limits[:cpu_seconds]}s " \
-          "CPU, #{limits[:open_files]} open files; not limited: disk in the workspace"
+          "CPU, #{limits[:open_files]} open files; not limited: disk in the workspace, and in the log " \
+          "`container` keeps of its output while it runs"
       end
 
       # Limits that bound the whole check here, as {ResourceLimits#explain}
@@ -227,8 +236,9 @@ module Reanimator
             "whether the code works is unknown."
         end
 
-        # 127 is the shell's word for a program that is not there.
-        return unless outcome.exit_code == 127 || outcome.output.match?(GEMS_MISSING)
+        # 127 is the shell's word for a program that is not there, 126 for
+        # one that is not of this system.
+        return unless [126, 127].include?(outcome.exit_code) || outcome.output.match?(GEMS_MISSING)
 
         "The check could not find the code or the program it needs: confinement on macOS runs the image's Ruby with no gems " \
           "installed (ADR-010 decision 7), so whether the code works is unknown."
@@ -236,13 +246,20 @@ module Reanimator
 
       # Why a check that started says nothing of the code: its VM, or the
       # `container` that ran it, was ended from outside; or nil. Output that
-      # was cut may have lost what the VM said.
+      # was cut may have lost what the VM said, and then it cannot be told.
       def lost(outcome)
         return unless outcome.signal || outcome.exit_code.to_i >= 128
-        return if outcome.output.include?(ENDED) || outcome.output.end_with?(BoundedCommand::TRUNCATED)
+        return if outcome.output.include?(ENDED)
+        return "The check printed too much to tell whether it or its virtual machine was ended." if outcome.output.end_with?(BoundedCommand::TRUNCATED)
 
         "The check's virtual machine was lost while it ran, so nothing is known about the code."
       end
+
+      # A check ran on another system than the one Reanimator runs on, so its
+      # failure may be of the difference: another Ruby, no gems, no program
+      # but the image's. What it lacks cannot be listed whole ({#unmet} knows
+      # the usual), so every failure says where it was.
+      def elsewhere = "in a Linux virtual machine with the ruby:#{ruby} image and no gems, which may be why"
 
       # @param workspace [String] the disposable copy, the one shared path
       # @param origin [String] the checkout it was copied from, at whose path

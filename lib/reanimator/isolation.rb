@@ -61,7 +61,10 @@ module Reanimator
     #   put back; without it, none is
     # @param links_of [String, nil] the checkout `root` was itself copied
     #   from, without its links out, whose links are put back instead
-    def copy(root, env: CheckEnvironment.base, app_config: env["BUNDLE_APP_CONFIG"], secrets: Secrets.none, links_out: nil, links_of: nil)
+    # @param keep [Proc, nil] whether the copy must stay once the block is
+    #   done, since something may still be writing to it: a directory swapped
+    #   for a link while it is removed would have what it leads to removed
+    def copy(root, env: CheckEnvironment.base, app_config: env["BUNDLE_APP_CONFIG"], secrets: Secrets.none, links_out: nil, links_of: nil, keep: nil)
       root = File.expand_path(root)
       destination = Dir.mktmpdir("reanimator-iso", temporary_directory(root, *links_of))
       begin
@@ -89,7 +92,12 @@ module Reanimator
       begin
         yield destination
       ensure
-        FileUtils.remove_entry(destination, true)
+        if keep&.call
+          Reanimator.logger.warn("Left the disposable copy #{names([destination])} in place: what a check started may still be " \
+            "writing to it. Remove it once `container ls -a` lists no reanimator container.")
+        else
+          FileUtils.remove_entry(destination, true)
+        end
       end
     end
 

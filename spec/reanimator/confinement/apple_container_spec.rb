@@ -201,6 +201,12 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
       ["whoami: cannot find name for user ID #{Process.uid}", "test.rb:2:in 'Etc.getpwuid': can't find user for #{Process.uid} (ArgumentError)"].each do |said|
         expect(backend.unmet(result(said, success: false))).to include("has none in the virtual machine"), said
       end
+      ["Your Ruby version is 3.3.14, but your Gemfile specified 3.3.5 (Bundler::RubyVersionMismatch)", "make: node: No such file or directory",
+        "make: *** [Makefile:2: test] Error 127", "sh: 1: bin/tool: Exec format error"].each do |said|
+        expect(backend.unmet(result(said, success: false))).to include("could not find the code or the program"), said
+      end
+      expect(backend.unmet(result("KeyError: 'getpwuid(): uid not found: #{Process.uid}'", success: false))).to include("has none in the virtual machine")
+      expect(backend.unmet(result("make: *** [Makefile:2: test] Error 1", success: false))).to be_nil
       expect(backend.unmet(result("user nobody-we-know doesn't exist", success: false))).to be_nil
       absent = Reanimator::BoundedCommand::Result.new(success: false, output: "sh: 1: node: not found", exit_code: 127)
       expect(backend.unmet(absent)).to include("could not find the code or the program")
@@ -213,7 +219,7 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
     expect(ended.call(137, "working")).to include("was lost while it ran")
     expect(ended.call(nil, "working", "KILL")).to include("was lost while it ran")
     expect(ended.call(137, "working\n#{described_class::ENDED} 137\n")).to be_nil
-    expect(ended.call(137, "x#{Reanimator::BoundedCommand::TRUNCATED}")).to be_nil
+    expect(ended.call(137, "x#{Reanimator::BoundedCommand::TRUNCATED}")).to include("too much to tell")
     expect(ended.call(1, "1 failure")).to be_nil
   end
 
@@ -225,7 +231,7 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
   it "states the limits per check and per process as they hold in the VM" do
     expect(backend.describe_limits(limits)).to eq("limits per check (its VM) 4 CPUs, 2048 MiB of memory for its " \
       "processes and its /tmp, /var/tmp and home together, 64 processes; per process 60s CPU, 256 open files; " \
-      "not limited: disk in the workspace")
+      "not limited: disk in the workspace, and in the log `container` keeps of its output while it runs")
   end
 
   describe "#precondition" do
@@ -501,6 +507,35 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
       watching = -> { !`ps ax -o command=`.lines.grep(/reanimator-container .*#{name}/).empty? }
       20.times { watching.call ? sleep(0.5) : break }
       expect(watching.call).to be(false)
+    end
+
+    it "leaves no watchdog behind a service that never answers" do
+      name = "reanimator-spec-#{SecureRandom.hex(6)}"
+      started << name
+      stub_const("#{described_class}::SUPERVISOR", described_class::SUPERVISOR.gsub("-lt #{described_class::ASKED * 10} ]", "-lt 5 ]").sub("1 2 3 4 5 6 7 8 9 10", "1 2"))
+      hung = File.join(make_repo, "hung")
+      File.write(hung, "#!/bin/sh\n[ \"$1\" = run ] && exec #{real.cli} \"$@\"\nexec sleep 60\n")
+      File.chmod(0o755, hung)
+      script = <<~RUBY
+        require "reanimator"
+        backend = Reanimator::Confinement::AppleContainer.new("3.3", image: #{image.inspect}, cli: #{hung.inspect})
+        backend.class.send(:remove_const, :SUPERVISOR)
+        backend.class.const_set(:SUPERVISOR, #{described_class::SUPERVISOR.inspect})
+        plan = backend.launch(workspace: #{workspace.inspect}, env: {}, secrets: Reanimator::Secrets.none,
+          limits: Reanimator::ResourceLimits.default, net: true, nonce: "n", name: #{name.inspect})
+        Reanimator::BoundedCommand.run("sleep 30", chdir: #{workspace.inspect}, timeout: 60, env: plan.env, prefix: plan.prefix)
+      RUBY
+      pid = Process.spawn(RbConfig.ruby, "-I", File.expand_path("../../../lib", __dir__), "-e", script)
+      sleep 2.5
+      Process.kill(:KILL, pid)
+      Process.wait(pid)
+      watching = -> { `ps ax -o command=`.lines.any? { |line| line.match?(/reanimator-container .*#{name}/) } }
+      30.times { watching.call ? sleep(0.5) : break }
+
+      expect(watching.call).to be(false)
+      expect(`ps ax -o command=`).not_to include(hung)
+    ensure
+      real.teardown(name) if name
     end
 
     it "tears the VM down when Reanimator is killed outright" do

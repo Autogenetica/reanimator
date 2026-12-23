@@ -163,8 +163,9 @@ Execution is held to the security posture, and the `Mode:` line says how:
   `container image pull` to run. A check that runs through the bundle is not
   confined yet (installing gems is a later step), nor one that asks for the name
   of its user, which the VM does not know. It is not run, unless you
-  allowed an unconfined run (below) under `balanced` or `custom`; so is one
-  that turns out in the VM to need gems, such as `make test`.
+  allowed an unconfined run (below) under `balanced` or `custom`. The VM is not
+  your Mac, so a check that fails there says so, and with that permission it
+  runs once more on your Mac, whose result stands.
 
   A probe proves each property on the host before any check is trusted to
   it. Where it is not proven, no check runs. Under `balanced` and `custom`

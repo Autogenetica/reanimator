@@ -278,8 +278,8 @@ RSpec.describe Reanimator::ExecutionBoundary do
       result = baseline(:balanced, run: "bundle --version >/dev/null 2>&1; true")
 
       expect(result.result_for(:suite)).to be_verified
-      expect(mode(result)).to include("bundle --version >/dev/null 2>&1; true could not be confined here and ran " \
-        "unconfined: checks ran as you")
+      expect(mode(result)).to include("bundle --version >/dev/null 2>&1; true could not be confined here, or " \
+        "failed so, and ran unconfined: checks ran as you")
     end
 
     it "refuses it even under balanced once the contract declares secrets" do
@@ -314,7 +314,7 @@ RSpec.describe Reanimator::ExecutionBoundary do
       run = 'test -z "$HELD" || { echo Bundler::GemNotFound; exit 1; }'
       result = baseline(:balanced, run: run)
       expect(result.result_for(:suite)).to be_verified
-      expect(mode(result)).to include("could not be confined here and ran unconfined")
+      expect(mode(result)).to include("could not be confined here, or failed so, and ran unconfined")
       expect(backend.calls.size).to eq(1)
 
       Reanimator.configuration.allow_unconfined = false
@@ -325,6 +325,52 @@ RSpec.describe Reanimator::ExecutionBoundary do
       Reanimator.configuration.allow_unconfined = true
       network_namespace(nil)
       expect(baseline(:strict, run: run).result_for(:suite).detail).to eq("it lacked its gems")
+    end
+
+    # Review of #34, round 4: three rounds each found correct code that failed
+    # only for being in the VM, by words no list had.
+    it "runs any check that failed there once more, unconfined, if the user allowed that, and says where it failed if not" do
+      holding(prefix: %w[env HELD=yes])
+      expect(baseline(:balanced, run: 'test -z "$HELD"').result_for(:suite)).to be_verified
+
+      Reanimator.configuration.allow_unconfined = false
+      suite = baseline(:balanced, run: 'test -z "$HELD"').result_for(:suite)
+      expect(suite.status).to eq(:failed)
+      expect(suite.detail).to end_with("in the stand-in VM, which may be why")
+    end
+
+    it "lets nothing loose on the host that met a limit or its time there" do
+      backend = holding(prefix: %w[env HELD=yes])
+      marker = File.join(make_repo, "ran")
+      loose = %([ "$HELD" ] || touch #{marker}; )
+      ["#{loose}echo 'fork: Resource temporarily unavailable'; exit 1", "#{loose}sleep 5"].each do |run|
+        Reanimator::BaselineRunner.new(contract_for(:balanced, run: run), execute: true, timeout: 1).run
+      end
+      allow(backend).to receive(:lost).and_return("the VM was lost")
+      expect(baseline(:balanced, run: "#{loose}exit 137").result_for(:suite).detail).to eq("the VM was lost")
+      expect(File.exist?(marker)).to be(false)
+    end
+
+    it "runs nothing more in a copy that something may still write to, and leaves it in place" do
+      allow(Reanimator.logger).to receive(:warn)
+      holding(kept: false)
+      boundary = described_class.for(Reanimator::SecurityPosture[:balanced])
+      kept = nil
+      Reanimator::Isolation.copy(make_repo(files: {"a" => "x"}), keep: -> { boundary.unsettled? }) do |workspace|
+        kept = workspace
+        first, second = 2.times.map { boundary.run("echo ran >> a", workspace: workspace, origin: workspace, timeout: 5) }
+        expect(first.refused).to include("could not be removed")
+        expect(second.refused).to include("an earlier check's virtual machine could not be removed")
+        expect(File.read("#{workspace}/a").scan("ran").size).to eq(1)
+      end
+      expect(File.exist?("#{kept}/a")).to be(true)
+      expect(Reanimator.logger).to have_received(:warn).with(/Left the disposable copy #{Regexp.escape(kept)} in place/)
+
+      Reanimator.baseline(make_repo(files: {"b" => "", ".reanimator.yml" => "version: 1\nintent: maintain\nprofile: generic\nacceptance:\n  checks:\n    - {id: t, claim: c, run: 'true', required: true}\n"}), execute: true)
+      expect(Reanimator.logger).to have_received(:warn).with(/Left the disposable copy/).twice
+    ensure
+      FileUtils.remove_entry(kept, true) if kept
+      Dir.glob(File.join(Dir.tmpdir, "reanimator-iso*")).select { |dir| File.exist?("#{dir}/b") }.each { |dir| FileUtils.remove_entry(dir, true) }
     end
 
     it "makes an error of a check that timed out and whose container could not be removed" do

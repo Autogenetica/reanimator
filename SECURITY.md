@@ -230,9 +230,13 @@ disclosure timeline.
     installing gems is a later step (ADR-010 decision 7). It is not run (an
     error), unless you passed `--allow-unconfined` and nothing requires
     confinement: then it runs unconfined and the `Mode:` line names it. So
-    does one that fails in the VM saying that it lacks a gem or a program
-    (`make test`), which any check can say: with that flag, a repository can
-    always have its code run as you.
+    does any check that fails in the VM, unless it met a limit or its time,
+    since the VM is not your Mac and that may be why. A check can fail on
+    purpose: with that flag, a repository can always have its code run as you.
+  - Not limited: disk in the workspace, and in the log that `container` keeps
+    of a check's output until its container is removed.
+  - Where a container cannot be confirmed gone, nothing more runs in its copy,
+    and the copy is left in place and named, not deleted under it.
 - **Confinement follows the posture.**
   - `strict` and `local` require it. Where it cannot be proven (a Mac without
     Apple `container` proven, Linux without unprivileged user namespaces, or running as root), Reanimator

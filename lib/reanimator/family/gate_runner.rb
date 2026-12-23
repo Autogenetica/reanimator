@@ -48,7 +48,7 @@ module Reanimator
         boundary = boundary_of(member)
         return result(gate, :skipped, mode: boundary.mode, detail: "Not run in #{member.full_name}: #{boundary.refusal}.") if boundary.refused?
 
-        outcome = Isolation.copy(member.path, secrets: boundary.secrets, links_out: boundary.links_out(member.path)) do |workspace|
+        outcome = Isolation.copy(member.path, secrets: boundary.secrets, links_out: boundary.links_out(member.path), keep: -> { boundary.unsettled? }) do |workspace|
           boundary.run(check, workspace: workspace, origin: member.path, timeout: timeout)
         end
 
@@ -58,7 +58,7 @@ module Reanimator
           result(gate, :error, detail: "#{check} in #{member.full_name}: #{unproven}", duration: outcome.duration, mode: boundary.mode)
         else
           reason = outcome.timed_out? ? "timed out after #{timeout}s" : "failed"
-          result(gate, :failed, detail: "#{check} #{reason} in #{member.full_name}.", duration: outcome.duration, mode: boundary.mode)
+          result(gate, :failed, detail: "#{check} #{reason} in #{member.full_name}#{", #{boundary.elsewhere(outcome)}" if boundary.elsewhere(outcome)}.", duration: outcome.duration, mode: boundary.mode)
         end
       end
 

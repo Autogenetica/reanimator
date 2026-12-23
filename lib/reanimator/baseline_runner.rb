@@ -44,7 +44,7 @@ module Reanimator
         # real checkout (no stray .gem, coverage/, or tmp/ artifacts).
         Walk.remember(@checkout || contract.repository.path) do
           Isolation.copy(contract.repository.path, secrets: contract.secrets,
-            links_out: boundary.links_out(contract.repository.path), links_of: @checkout) { |workspace| measure(workspace) }
+            links_out: boundary.links_out(contract.repository.path), links_of: @checkout, keep: -> { boundary.unsettled? }) { |workspace| measure(workspace) }
         end
       else
         measure(contract.repository.path)

@@ -71,6 +71,7 @@ module Reanimator
       @checkout = checkout
       @unconfined = []
       @not_run = []
+      @unsettled = false
       @ran = 0
     end
 
@@ -108,6 +109,19 @@ module Reanimator
       ->(target) { confinement.backend.reaches?(target, origin, secrets: secrets) } if confined?
     end
 
+    # Why nothing more runs in a copy: a check's container could not be
+    # removed, and may still be writing there.
+    UNSETTLED = "an earlier check's virtual machine could not be removed and may still be writing to the same copy"
+
+    # Whether something a check started may still be writing to its copy,
+    # which then must not be removed under it.
+    def unsettled? = @unsettled
+
+    # Where a check that failed ran, if that was another system than this
+    # one, for its report.
+    # @return [String, nil]
+    def elsewhere(outcome) = (confinement.backend.elsewhere if outcome.started && hook?(:elsewhere))
+
     # Runs one command inside the boundary.
     # @param workspace [String] the disposable copy the command runs in
     # @param origin [String] the checkout it was copied from, whose Bundler
@@ -120,15 +134,17 @@ module Reanimator
 
       origin = File.expand_path(checkout || origin)
       env = CheckEnvironment.for(drop: secrets.env)
+      return not_run(command, UNSETTLED) if unsettled?
+
       why = unsupported(command, workspace, origin)
       return not_run(command, why) if why && !may_run_unconfined?
 
       outcome = within(command, workspace, origin, timeout, env, held: confined?) unless why
-      return outcome if outcome && !(unmet(outcome) && may_run_unconfined?)
+      return outcome if outcome && !(may_run_unconfined? && fails_elsewhere?(outcome))
 
-      # This check cannot be held here, or lacked there what it needs, and the
-      # user allowed that: it runs as an unconfined check does, and the Mode
-      # line says so.
+      # This check cannot be held here, or failed on another system than the
+      # user's, and the user allowed an unconfined run: it runs as an
+      # unconfined check does, and the Mode line says so.
       unconfined << command
       within(command, workspace, origin, timeout, env, held: false)
     end
@@ -163,6 +179,15 @@ module Reanimator
       confinement.backend.unmet(outcome) if outcome.started && hook?(:unmet)
     end
 
+    # Whether a check failed, by its own exit, on another system than this
+    # one. Not one that met a limit or its time there: what ran away in a
+    # virtual machine is not let loose on the host.
+    def fails_elsewhere?(outcome)
+      return false if outcome.success? || outcome.timed_out? || outcome.refused || !outcome.started || !hook?(:elsewhere)
+
+      !limits.met_by(outcome) && !confinement.backend.lost(outcome)
+    end
+
     def requires_confinement? = !!confinement.required || egress.denied?
 
     def may_run_unconfined? = !requires_confinement? && Reanimator.configuration.allow_unconfined
@@ -187,6 +212,7 @@ module Reanimator
           rlimits: plan.rlimits || limits.spawn_options)
       ensure
         ended = plan.teardown.call if plan.teardown
+        @unsettled ||= !ended
       end
       ended ? outcome : survived(outcome)
     end
@@ -247,7 +273,7 @@ module Reanimator
     def unconfined_note
       return [] if unconfined.empty?
 
-      ["#{Printable.line(unconfined.uniq.join(", "))} could not be confined here and ran unconfined: #{Confinement.exposure}"]
+      ["#{Printable.line(unconfined.uniq.join(", "))} could not be confined here, or failed so, and ran unconfined: #{Confinement.exposure}"]
     end
 
     def not_run_note
