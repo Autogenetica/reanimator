@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "fileutils"
 require "securerandom"
 require "tmpdir"
 
@@ -72,6 +73,7 @@ module Reanimator
       @unconfined = []
       @not_run = []
       @unsettled = false
+      @only_there = []
       @ran = 0
     end
 
@@ -109,6 +111,22 @@ module Reanimator
       ->(target) { confinement.backend.reaches?(target, origin, secrets: secrets) } if confined?
     end
 
+    # Gives a run its disposable copies: the one its checks share, and, once a
+    # check has to run unconfined after others ran in a virtual machine, one
+    # for this system ({#here}). Both are gone after the block, unless
+    # something may still be writing to the first.
+    # @param root [String] what is copied: the checkout, or a repair's copy
+    # @param links_of [String, nil] see {Isolation.copy}
+    def in_copies(root, links_of: nil)
+      @source = root
+      @links_of = links_of
+      Isolation.copy(root, secrets: secrets, links_out: links_out(root), links_of: links_of, keep: -> { unsettled? }) { |workspace| yield workspace }
+    ensure
+      FileUtils.remove_entry(@here, true) if @here
+      @here = @source = nil
+      @only_there.clear
+    end
+
     # Why nothing more runs in a copy: a check's container could not be
     # removed, and may still be writing there.
     UNSETTLED = "an earlier check's virtual machine could not be removed and may still be writing to the same copy"
@@ -140,11 +158,16 @@ module Reanimator
       return not_run(command, why) if why && !may_run_unconfined?
 
       outcome = within(command, workspace, origin, timeout, env, held: confined?) unless why
-      return outcome if outcome && !(may_run_unconfined? && fails_elsewhere?(outcome))
+      once_more = why || (may_run_unconfined? && fails_elsewhere?(outcome))
+      unless once_more
+        @only_there << command if outcome.success? && hook?(:elsewhere)
+        return outcome
+      end
 
       # This check cannot be held here, or failed on another system than the
       # user's, and the user allowed an unconfined run: it runs as an
       # unconfined check does, and the Mode line says so.
+      workspace = here(workspace) { |copy, earlier| unconfined << earlier and within(earlier, copy, origin, timeout, env, held: false) }
       unconfined << command
       within(command, workspace, origin, timeout, env, held: false)
     end
@@ -171,6 +194,20 @@ module Reanimator
     end
 
     private
+
+    # The copy for checks that run on this system. Never the one a virtual
+    # machine wrote to: what a failed check left there could make it pass
+    # here, and what is built for Linux does not run here. Checks share a copy
+    # and build on each other, so those that passed only there run here first.
+    # @yieldparam copy [String]
+    # @yieldparam earlier [String] each such check's command
+    def here(workspace)
+      return workspace unless @source
+
+      @here ||= Isolation.copy(@source, secrets: secrets, links_of: @links_of)
+      yield @here, @only_there.shift until @only_there.empty?
+      @here
+    end
 
     # What a check that started and failed lacked in the confinement.
     def unmet(outcome)
@@ -273,7 +310,8 @@ module Reanimator
     def unconfined_note
       return [] if unconfined.empty?
 
-      ["#{Printable.line(unconfined.uniq.join(", "))} could not be confined here, or failed so, and ran unconfined: #{Confinement.exposure}"]
+      ["#{Printable.line(unconfined.uniq.join(", "))} could not be confined here, or failed so, and ran unconfined, " \
+        "without the confinement and the limits above: #{Confinement.exposure}; #{limits.describe(confined: false)}"]
     end
 
     def not_run_note

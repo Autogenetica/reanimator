@@ -279,7 +279,7 @@ RSpec.describe Reanimator::ExecutionBoundary do
 
       expect(result.result_for(:suite)).to be_verified
       expect(mode(result)).to include("bundle --version >/dev/null 2>&1; true could not be confined here, or " \
-        "failed so, and ran unconfined: checks ran as you")
+        "failed so, and ran unconfined, without the confinement and the limits above: checks ran as you")
     end
 
     it "refuses it even under balanced once the contract declares secrets" do
@@ -337,6 +337,22 @@ RSpec.describe Reanimator::ExecutionBoundary do
       suite = baseline(:balanced, run: 'test -z "$HELD"').result_for(:suite)
       expect(suite.status).to eq(:failed)
       expect(suite.detail).to end_with("in the stand-in VM, which may be why")
+    end
+
+    # Review of #34, round 5: it ran again in the copy its failed run had
+    # changed, which made a failing suite pass.
+    it "runs it in a copy of its own, brought up to where the virtual machine's was" do
+      backend = holding(prefix: %w[env HELD=yes])
+      checks = {a: "touch built; echo ${HELD:-mac} >> who", b: "[ -e left ] || { touch left; exit 1; }", c: "[ -e built ] && [ -z \"$HELD\" ]", d: "[ -z \"$HELD\" ] && [ \"$(cat who)\" = mac ]"}
+      root = make_repo(files: {".reanimator.yml" => "version: 1\nintent: maintain\nprofile: generic\nacceptance:\n  checks:\n" + checks.map { |id, run| "    - {id: #{id}, claim: c, run: #{run.inspect}, required: true}\n" }.join})
+      result = Reanimator.baseline(root, execute: true)
+
+      expect(result.result_for(:b).status).to eq(:failed)
+      expect(%i[a c d].map { |id| result.result_for(id).status }).to all(eq(:verified))
+      expect(mode(result)).to include("touch built; echo ${HELD:-mac} >> who, [ -e left ]")
+      expect(backend.calls.size).to eq(4)
+      expect(Dir.children(root)).to eq([".reanimator.yml"])
+      expect(Dir.glob(File.join(Dir.tmpdir, "reanimator-iso*")).select { |dir| File.exist?("#{dir}/built") }).to be_empty
     end
 
     it "lets nothing loose on the host that met a limit or its time there" do

@@ -230,8 +230,9 @@ disclosure timeline.
     installing gems is a later step (ADR-010 decision 7). It is not run (an
     error), unless you passed `--allow-unconfined` and nothing requires
     confinement: then it runs unconfined and the `Mode:` line names it. So
-    does any check that fails in the VM, unless it met a limit or its time,
-    since the VM is not your Mac and that may be why. A check can fail on
+    does any check that fails in the VM, unless it met its time or is seen to have met a limit,
+    since the VM is not your Mac and that may be why. It runs in a copy of
+    its own, after the checks that had passed in the VM. A check can fail on
     purpose: with that flag, a repository can always have its code run as you.
   - Not limited: disk in the workspace, and in the log that `container` keeps
     of a check's output until its container is removed.

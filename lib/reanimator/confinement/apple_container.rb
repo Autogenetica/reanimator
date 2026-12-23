@@ -106,12 +106,13 @@ module Reanimator
         cli=$1 name=$2 parent=$3 started=$4; shift 4
         printf '%s\\n' "$started" | "$@" &
         run=$!
-        born=$(ps -o lstart= -p "$parent")
+        exec 2>/dev/null # what the shell itself says is not the check's
+        born=$(TZ=UTC ps -o lstart= -p "$parent")
         set -m
         (
           alive() {
             case "$(ps -o stat= -p "$parent")" in ''|Z*) return 1 ;; esac
-            [ "$(ps -o lstart= -p "$parent")" = "$born" ]
+            [ "$(TZ=UTC ps -o lstart= -p "$parent")" = "$born" ]
           }
           # Gone only where the service says so: one that does not answer
           # has not said that the container is.
@@ -123,9 +124,10 @@ module Reanimator
             kill -KILL "$asked" 2>/dev/null; wait "$asked" 2>/dev/null
           }
           gone() { case "$(ask inspect "$name" 2>&1)" in *"not found: $name"*) return 0 ;; *) return 1 ;; esac; }
-          left() { kill -0 "$run" || ! gone; }
-          while left; do
-            if ! alive; then
+          while :; do
+            # Once the CLI has ended nobody needs its container, and one still
+            # being made may appear after it was asked for.
+            if ! alive || ! kill -0 "$run"; then
               kill -KILL "$run"
               for i in 1 2 3 4 5 6 7 8 9 10; do
                 ask kill "$name"; ask delete --force "$name"
@@ -153,9 +155,14 @@ module Reanimator
       WAITER = <<~SH
         IFS= read -r started || { echo 'reanimator-confinement: the check was never handed its start' >&2; exit 125; }
         exec </dev/null
+        limit=$1; shift
         printf '%s\\n' "$started"; unset started
         "$@"
         status=$?
+        peak=0; read -r peak 2>/dev/null </sys/fs/cgroup/pids.peak
+        if [ "$status" -ne 0 ] && [ "$peak" -ge "$limit" ]; then
+          echo 'reanimator-confinement: the check met its process limit (fork: Resource temporarily unavailable)' >&2
+        fi
         [ "$status" -lt 128 ] || echo "#{ENDED} $status" >&2
         if [ "$status" -ne 0 ] && grep -q '^oom_kill [1-9]' /sys/fs/cgroup/memory.events 2>/dev/null; then
           echo 'reanimator-confinement: the check ran out of memory' >&2
@@ -212,7 +219,7 @@ module Reanimator
       # runs: under a posture that requires confinement it is not run, and
       # otherwise it runs unconfined and the report says so.
       def unsupported(command, workspace:, secrets:, origin: workspace, host: CheckEnvironment.base)
-        if bundled?(command, workspace)
+        if bundled?(command, origin)
           return "it runs through the repository's bundle, and confinement on macOS cannot install gems yet " \
             "(ADR-010 decision 7), so it would fail for want of them, which proves nothing about the code"
         end
@@ -304,7 +311,7 @@ module Reanimator
           *masked(workspace, place, secrets, host).flat_map { |path| ["--masked-path", path] },
           "--workdir", place,
           *guest_env(env).flat_map { |key, value| ["--env", "#{key}=#{value}"] },
-          "--entrypoint", "/bin/sh", image, "-c", WAITER, "reanimator-check"
+          "--entrypoint", "/bin/sh", image, "-c", WAITER, "reanimator-check", limits[:processes].to_s
         ]
       end
 
@@ -376,7 +383,7 @@ module Reanimator
 
       # Why the pinned image cannot be used, or nil.
       def image_missing
-        return "no Ruby floor could be read from the repository (none is declared, or a declaration of it is not plain), so no toolchain image can be chosen" unless ruby
+        return "no Ruby floor could be read from the repository (required_ruby_version in a gemspec, or ruby in a Gemfile, written plainly), so no toolchain image can be chosen" unless ruby
         return "no image is pinned for Ruby #{ruby} (pinned: #{IMAGES.keys.join(", ")})" unless image
 
         found = query(cli, "image", "inspect", image)
@@ -407,8 +414,11 @@ module Reanimator
         BoundedCommand.run(Shellwords.join(argv), chdir: "/", timeout: 30, env: CLI_ENV)
       end
 
-      def bundled?(command, workspace)
-        %w[Gemfile gems.rb].any? { |file| File.exist?(File.join(workspace, file)) } && command.match?(BUNDLED)
+      # Asked of the checkout, never of the copy: a check could put a link
+      # there, and learn from the answer whether what it leads to exists.
+      def bundled?(command, checkout)
+        top = real(checkout) or return false
+        command.match?(BUNDLED) && %w[Gemfile gems.rb].filter_map { |file| real(File.join(top, file)) }.any? { |path| inside?(path, top) }
       end
 
       # Paths are compared as the Linux backend compares them.

@@ -24,5 +24,6 @@ RSpec.describe Reanimator::RubyFloor do
   it "is none when nothing is declared, or a requirement cannot be read" do
     expect(floor("Gemfile" => "")).to be_nil
     expect(floor("Gemfile" => %(ruby "not a version"\n))).to be_nil
+    expect(floor("Gemfile" => %(ruby ">= 3.3"\n), "x.gemspec" => %(require_relative "missing"\nGem::Specification.new { |s| s.name = "x" }))).to be_nil
   end
 end

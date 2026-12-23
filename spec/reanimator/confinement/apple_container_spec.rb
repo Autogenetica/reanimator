@@ -190,6 +190,23 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
     expect(found.to_s).not_to start_with(fake)
   end
 
+  # Review of #34, round 5: a check put a link named Gemfile in the copy, and
+  # whether the next one ran said if what it led to was there.
+  it "asks the checkout, not the copy, whether there is a bundle, and follows no link out of it" do
+    ask = ->(origin) { backend.unsupported("rake", workspace: workspace, origin: origin, secrets: Reanimator::Secrets.none) }
+    plain, linked = make_repo, make_repo
+    File.symlink("/etc/hosts", "#{linked}/Gemfile")
+
+    expect([ask.call(plain), ask.call(linked)]).to eq([nil, nil]) # though the copy has a Gemfile
+    expect(ask.call(make_repo(files: {"Gemfile" => ""}))).to include("repository's bundle")
+  end
+
+  it "asks the service with nothing of Reanimator's environment" do
+    allow(Reanimator::BoundedCommand).to receive(:run).and_return(result(""))
+    backend.query(cli, "inspect", "x")
+    expect(Reanimator::BoundedCommand).to have_received(:run).with(anything, hash_including(env: described_class::CLI_ENV))
+  end
+
   describe "#unmet" do
     it "reads a check that could not load its gems as unproven, naming why" do
       expect(backend.unmet(result("Bundler::GemNotFound: Could not find rake-13.0", success: false)))
@@ -430,6 +447,15 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
       expect(bounded.unproven(result)).to include("process count limit (32 processes per check)")
     end
 
+    it "tells a process limit met in silence" do
+      bounded = boundary(limits: Reanimator::ResourceLimits.new(processes: 32))
+      result = bounded.run("(for i in $(seq 60); do sleep 2 & done; wait) 2>/dev/null; exit 1", workspace: workspace, origin: workspace, timeout: 30)
+      expect(bounded.unproven(result)).to include("process count limit (32 processes per check)")
+
+      result = bounded.run("(for i in $(seq 5); do sleep 1 & done; wait); exit 1", workspace: workspace, origin: workspace, timeout: 30)
+      expect(bounded.unproven(result)).to be_nil
+    end
+
     it "holds a memory hog to the VM's memory, and calls that an error naming the limit per check" do
       bounded = boundary(limits: Reanimator::ResourceLimits.new(memory_mb: 256))
       result = bounded.run(%(awk 'BEGIN { s = "x"; while (1) s = s s }'), workspace: workspace, origin: workspace, timeout: 30)
@@ -611,6 +637,14 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
         end.map(&:first)
       end
 
+      def without_watchdog
+        stub_const("#{described_class}::SUPERVISOR", <<~SH)
+          cli=$1 name=$2 parent=$3 started=$4; shift 4
+          printf '%s\\n' "$started" | "$@" &
+          wait $!
+        SH
+      end
+
       it "refuses the host's locale" do
         expect(failure_of(broken { |argv| argv.map { |arg| (arg == "LANG=C.UTF-8") ? "LANG=en_US.UTF-8" : arg } })).to eq("the check was given the host's locale")
       end
@@ -646,17 +680,14 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
       end
 
       it "refuses a teardown that leaves a timed-out check running" do
+        without_watchdog # which would tear it down as well
         allow(real).to receive(:teardown).and_return(true)
 
         expect(failure_of(real)).to eq("a check that timed out kept running")
       end
 
       it "refuses when nothing tears the VM down after Reanimator is killed outright" do
-        stub_const("#{described_class}::SUPERVISOR", <<~SH)
-          cli=$1 name=$2 parent=$3 started=$4; shift 4
-          printf '%s\\n' "$started" | "$@" &
-          wait $!
-        SH
+        without_watchdog
 
         expect(failure_of(real)).to eq("a check outlived a Reanimator killed outright")
       end

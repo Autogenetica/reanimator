@@ -887,9 +887,15 @@ How it is decided, run and ended:
      every failure, not of a list. **A check that failed in the VM says that
      it was there, which may be why. Where the user allowed an unconfined run
      it runs once more, unconfined and named, and that result stands**, so
-     installing `container` never makes a run worse than the flag alone. One
-     that met a limit, its time, or a lost VM does not: what ran away in a VM
-     is not let loose on the host. A hostile check can fail to be run so; the
+     installing `container` never makes a run worse than the flag alone. It
+     runs in a copy of its own, never the VM's: what the failed run left there
+     could make it pass, and what is built for Linux does not run on a Mac.
+     Checks share a copy and build on each other, so those that had passed
+     only in the VM run in the Mac's copy first. One that met a limit, its
+     time, or a lost VM does not run again: what ran away in a VM is not let
+     loose on the host. Memory and processes are read from the VM's cgroup,
+     the other limits from what the check printed, which it can keep silent
+     about. A hostile check can fail to be run so; the
      user who gave the flag allowed it.
 9. **The image** is chosen by `RubyFloor`: the lowest version any declared
    requirement admits, as major.minor, read like the support-matrix floor.
