@@ -32,8 +32,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   --allow-unconfined baseline --execute` (or set
   `configuration.allow_unconfined`). It applies to `baseline`, `portfolio`,
   `gates`, `repair` and `commission`; the
-  `Mode:` line then says that checks ran unconfined. On a Mac, executing
-  checks needs that flag until macOS confinement is built.
+  `Mode:` line then says that checks ran unconfined. On a Mac without
+  proven confinement, and for checks that need the bundle, executing needs
+  that flag.
 - **`gates` exits 2** when an edge broke, or was not proven under `--execute`,
   and says "All family edges hold" only when each was proven. It exited 0.
   A path that is no repository, or an unknown `--family`, exits 1.
@@ -56,6 +57,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repository's own either, and runs nothing the repository configures.
 - **A declared secret inside the checkout is left out of the disposable
   copy.** It was hidden where it lay and readable in the copy.
+- **Executed checks are confined on an Apple-silicon Mac** (ADR-010), through
+  Apple's `container` 1.8.0+ on macOS 26+. Each check runs in a Linux arm64
+  VM of its own (`container run --rm`) from the official `ruby` image for the
+  contract's Ruby floor, pinned by digest in Reanimator's source, and the
+  `Mode:` line says it ran on Linux, not macOS. Only the disposable copy is
+  shared; the root is read-only; `/tmp`, `/var/tmp` and home are the VM's
+  own; the check runs as your uid with no capabilities and no terminal; with
+  denied egress the VM has no network (`--network none`), so `strict` and
+  `local` can execute on a Mac for the first time. Memory and processes bound
+  the whole VM. Its container is killed, deleted and confirmed gone after
+  every check, and a host watchdog tears it down within about 2 s if
+  Reanimator is killed outright. Reanimator never installs `container`,
+  starts it or pulls an image: a missing image is refused with the exact
+  `container image pull` command. A probe proves every property, by running
+  exactly a check's launch, before any check is trusted to it. A check that
+  runs through the repository's bundle is not confined yet (installing gems
+  is a later step): it is not run, an error, unless `--allow-unconfined` was
+  given under `balanced` or `custom`, and then the `Mode:` line names it.
 - **No check gets your terminal, descriptors or keyring.** Every executed
   check starts in a session of its own with `/dev/null` as input and no
   other descriptor, and on Linux in a new session keyring. So it cannot open

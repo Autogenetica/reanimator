@@ -31,6 +31,35 @@ module ConfinementStub
     end
   end
 
+  # A stand-in for Apple container: denies the network itself, cannot
+  # hold checks that need gems, tears down what it started.
+  class HoldingBackend < FakeBackend
+    attr_reader :torn_down
+
+    def initialize(prefix, kept: true, starts: true)
+      super(prefix, starts: starts)
+      @kept = kept
+      @torn_down = 0
+    end
+
+    def network_denial = "network egress denied: the stand-in VM has no network"
+
+    def unsupported(command, **) = command.include?("bundle") ? "it needs gems" : nil
+
+    def launch(env:, **plan)
+      Reanimator::ExecutionBoundary::Launch.new(prefix: prefix(**plan), env: env,
+        teardown: -> { (@torn_down += 1) && @kept })
+    end
+
+    def describe_limits(_limits) = "limits as the stand-in holds them"
+
+    def elsewhere = "in the stand-in VM, which may be why"
+
+    def lost(_outcome) = nil
+
+    def unmet(outcome) = outcome.output.include?("GemNotFound") ? "it lacked its gems" : nil
+  end
+
   # Confinement proven, by a backend that prefixes commands with `prefix`.
   def confine_with(prefix = [], starts: true)
     backend = FakeBackend.new(prefix, starts: starts)

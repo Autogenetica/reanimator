@@ -81,6 +81,27 @@ RSpec.describe Reanimator::Family::GateRunner do
     expect(described_class.new(family, execute: true).run.first.to_h[:mode]).to include("not confined")
   end
 
+  # Review of #34, round 4.
+  it "leaves a copy that something may still write to, and says where a check failed" do
+    allow(Reanimator.logger).to receive(:warn)
+    left = nil
+    allow(Reanimator::Isolation).to receive(:copy).and_wrap_original do |copy, *args, **options, &block|
+      copy.call(*args, **options) { |workspace| block.call(left = workspace) }
+    end
+    hold = ->(kept) { allow(Reanimator::Confinement).to receive(:proof).and_return(Reanimator::Confinement::Proof.new(backend: ConfinementStub::HoldingBackend.new([], kept: kept))) }
+
+    hold.call(false)
+    expect(described_class.new(family_with(check: "true"), execute: true).run.first.status).to eq(:error)
+    expect(File.directory?(left)).to be(true)
+    FileUtils.remove_entry(left)
+
+    hold.call(true)
+    Reanimator.configuration.allow_unconfined = false
+    result = described_class.new(family_with(check: "false"), execute: true).run.first
+    expect(result.detail).to eq("false failed in widget-examples, in the stand-in VM, which may be why.")
+    expect(File.exist?(left)).to be(false)
+  end
+
   it "refuses to run a strict member's check when egress cannot be enforced" do
     allow(Reanimator::EgressControl).to receive(:namespace_prefix).and_return(nil)
     strict = "version: 1\nintent: maintain\nprofile: generic\nsecurity:\n  posture: strict\n"

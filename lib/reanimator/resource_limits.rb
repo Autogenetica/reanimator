@@ -130,10 +130,13 @@ module Reanimator
     end
 
     # Why a check that met a limit proves nothing, naming the key to raise.
-    def explain(key)
+    # @param scope [Hash{Symbol=>Array(String, String)}] a label and what
+    #   the limit bounds ("check" or "process") where a confinement backend
+    #   holds a limit differently
+    def explain(key, scope: {})
       cap = SafetyFloor::RESOURCE_CAPS.fetch(key)
-      per = (key == :processes) ? "check" : "process"
-      "The check ran into the #{LABELS.fetch(key)} limit (#{values[key]}#{UNITS[key]} per #{per}), so whether the code " \
+      label, per = scope.fetch(key) { [LABELS.fetch(key), (key == :processes) ? "check" : "process"] }
+      "The check ran into the #{label} limit (#{values[key]}#{UNITS[key]} per #{per}), so whether the code " \
         "works is unknown. Raise security.limits.#{key} in .reanimator.yml if the check needs more (the safety floor " \
         "allows up to #{cap})."
     end

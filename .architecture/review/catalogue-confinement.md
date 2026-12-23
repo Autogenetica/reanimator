@@ -167,9 +167,20 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   `~/.gemrc`, `~/.netrc` and `~/.bundle/config` links into the checkout, and
   the files there links to `/tmp`, a system program and the running Ruby; the
   proof must still hold. (#36 r12)
+- **Silence is taken for an answer.** Test: a service that errors, hangs or
+  is slow when asked whether what was started is gone. (#34 r3)
 - **A command runs checks and does not say how they were held.** Test: run
   every command that takes `--execute`, and `repair`, on a host that cannot
   confine, and look for the statement. (#36 r11)
+
+- **A second attempt starts from what the first one left.** Test: a check
+  whose failed run leaves the file that makes it pass (`make` with an output
+  redirected), objects built for the other system, and a check that needs what
+  an earlier one built. (#34 r5)
+- **Correct code fails only for being confined.** Test: a non-ASCII source,
+  the user's name, another patch of Ruby, a program the image lacks, reached
+  through `make`; the report must not say that the code is at fault. (#34 r2
+  to r4)
 
 ## Lifetime
 

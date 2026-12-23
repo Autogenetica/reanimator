@@ -227,6 +227,234 @@ RSpec.describe Reanimator::ExecutionBoundary do
     end
   end
 
+  # ADR-010 decision 2: a backend that denies the network itself (Apple
+  # `container --network none`) is the denial where the host has no network
+  # namespace, and a check the backend cannot hold is not run without it
+  # where confinement is required.
+  describe "a backend that holds the network and cannot hold every check" do
+    def holding(prefix: [], **options)
+      backend = ConfinementStub::HoldingBackend.new(prefix, **options)
+      allow(Reanimator::Confinement).to receive(:proof).and_return(Reanimator::Confinement::Proof.new(backend: backend))
+      backend
+    end
+
+    it "takes the backend's own denial of the network where no namespace can deny it" do
+      network_namespace(nil)
+      backend = holding
+      result = baseline(:strict, run: "true")
+
+      expect(result.result_for(:suite)).to be_verified
+      expect(backend.calls.first).to include(net: true)
+      expect(mode(result)).to include("network egress denied: the stand-in VM has no network")
+        .and include("limits as the stand-in holds them")
+      expect(backend.torn_down).to eq(1)
+    end
+
+    it "does not run, under strict, a check the backend cannot hold, and says why" do
+      network_namespace(nil)
+      holding
+      marker = File.join(make_repo, "ran")
+      suite = baseline(:strict, run: "bundle exec touch #{marker}").result_for(:suite)
+
+      expect(File.exist?(marker)).to be(false)
+      expect(suite.status).to eq(:error)
+      expect(suite.detail).to eq("Not run: the strict posture requires checks confined to their workspace, and this " \
+        "one cannot be confined here: it needs gems.")
+    end
+
+    it "does not run it under balanced either, unless the user allowed that" do
+      holding
+      Reanimator.configuration.allow_unconfined = false
+      marker = File.join(make_repo, "ran")
+      suite = baseline(:balanced, run: "bundle exec touch #{marker}").result_for(:suite)
+
+      expect(File.exist?(marker)).to be(false)
+      expect(suite.status).to eq(:error)
+      expect(suite.detail).to start_with("Not run: this check cannot be confined here: it needs gems. reanimator --allow-unconfined COMMAND runs it anyway: it then runs as you")
+    end
+
+    it "runs it unconfined under balanced, and the Mode line names it and what that exposes" do
+      holding
+      result = baseline(:balanced, run: "bundle --version >/dev/null 2>&1; true")
+
+      expect(result.result_for(:suite)).to be_verified
+      expect(mode(result)).to include("bundle --version >/dev/null 2>&1; true could not be confined here, or " \
+        "failed so, and ran unconfined, outside all confinement: checks ran as you")
+    end
+
+    it "refuses it even under balanced once the contract declares secrets" do
+      holding
+      suite = baseline(:balanced, run: "bundle exec true", security: "secrets:\n  env: [AWS_PROFILE]").result_for(:suite)
+
+      expect(suite.status).to eq(:error)
+      expect(suite.detail).to include("the contract's secrets (security.secrets) requires checks confined")
+    end
+
+    it "makes an error of a check whose container could not be removed, even one that passed" do
+      holding(kept: false)
+      suite = baseline(:balanced, run: "true").result_for(:suite)
+
+      expect(suite.status).to eq(:error)
+      expect(suite.detail).to include("could not be removed")
+    end
+
+    it "makes an error of a confined check that failed for want of what the backend lacks" do
+      holding
+      Reanimator.configuration.allow_unconfined = false
+      suite = baseline(:balanced, run: "echo Bundler::GemNotFound; exit 1").result_for(:suite)
+
+      expect(suite.status).to eq(:error)
+      expect(suite.detail).to start_with("it lacked its gems")
+    end
+
+    # Review of #34, round 2: `make test` needs gems as much as `rake` does,
+    # and no permission of the user's could run it.
+    it "runs a check once more, unconfined, that lacked its gems, if the user allowed that" do
+      backend = holding(prefix: %w[env HELD=yes])
+      run = 'test -z "$HELD" || { echo Bundler::GemNotFound; exit 1; }'
+      result = baseline(:balanced, run: run)
+      expect(result.result_for(:suite)).to be_verified
+      expect(mode(result)).to include("could not be confined here, or failed so, and ran unconfined")
+      expect(backend.calls.size).to eq(1)
+
+      Reanimator.configuration.allow_unconfined = false
+      suite = baseline(:balanced, run: run).result_for(:suite)
+      expect(suite.status).to eq(:error)
+      expect(suite.detail).to eq("it lacked its gems reanimator --allow-unconfined COMMAND runs it unconfined.")
+
+      Reanimator.configuration.allow_unconfined = true
+      network_namespace(nil)
+      expect(baseline(:strict, run: run).result_for(:suite).detail).to eq("it lacked its gems")
+    end
+
+    # Review of #34, round 4: three rounds each found correct code that failed
+    # only for being in the VM, by words no list had.
+    it "runs any check that failed there once more, unconfined, if the user allowed that, and says where it failed if not" do
+      holding(prefix: %w[env HELD=yes])
+      expect(baseline(:balanced, run: 'test -z "$HELD"').result_for(:suite)).to be_verified
+
+      Reanimator.configuration.allow_unconfined = false
+      suite = baseline(:balanced, run: 'test -z "$HELD"').result_for(:suite)
+      expect(suite.status).to eq(:failed)
+      expect(suite.detail).to end_with("in the stand-in VM, which may be why")
+    end
+
+    # Review of #34, round 5: it ran again in the copy its failed run had
+    # changed, which made a failing suite pass.
+    it "runs it in a copy of its own, brought up to where the virtual machine's was" do
+      backend = holding(prefix: %w[env HELD=yes])
+      checks = {a: "touch built; echo ${HELD:-mac} >> who", b: "[ -e left ] || { touch left; exit 1; }", c: "[ -e built ] && [ -z \"$HELD\" ]", d: "[ -z \"$HELD\" ] && [ \"$(cat who)\" = mac ]"}
+      root = make_repo(files: {".reanimator.yml" => "version: 1\nintent: maintain\nprofile: generic\nacceptance:\n  checks:\n" + checks.map { |id, run| "    - {id: #{id}, claim: c, run: #{run.inspect}, required: true}\n" }.join})
+      result = Reanimator.baseline(root, execute: true)
+
+      expect(result.result_for(:b).status).to eq(:failed)
+      expect(%i[a c d].map { |id| result.result_for(id).status }).to all(eq(:verified))
+      expect(mode(result)).to include("except for the checks named below, confined to its workspace")
+        .and include("[ -e left ] || { touch left; exit 1; }, [ -e built ]")
+        .and include("before them, unconfined too, to prepare their copy: touch built; echo ${HELD:-mac} >> who)")
+      expect(backend.calls.size).to eq(4)
+      expect(Dir.children(root)).to eq([".reanimator.yml"])
+      expect(Dir.glob(File.join(Dir.tmpdir, "reanimator-iso*")).select { |dir| File.exist?("#{dir}/built") }).to be_empty
+    end
+
+    it "lets nothing loose on the host that met a limit or its time there, or never started" do
+      holding(prefix: %w[env HELD=yes])
+      marker = File.join(make_repo, "ran")
+      loose = %([ "$HELD" ] || touch #{marker}; )
+      ["#{loose}echo 'fork: Resource temporarily unavailable'; exit 1", "#{loose}sleep 5"].each do |run|
+        Reanimator::BaselineRunner.new(contract_for(:balanced, run: run), execute: true, timeout: 1).run
+      end
+      holding(prefix: %w[env HELD=yes], starts: false)
+      expect(baseline(:balanced, run: "#{loose}exit 1").result_for(:suite).detail).to include("never started")
+      backend = holding(prefix: %w[env HELD=yes])
+      allow(backend).to receive(:lost).and_return("the VM was lost")
+      expect(baseline(:balanced, run: "#{loose}exit 137").result_for(:suite).detail).to eq("the VM was lost")
+      expect(File.exist?(marker)).to be(false)
+    end
+
+    it "runs nothing more in a copy that something may still write to, and leaves it in place" do
+      allow(Reanimator.logger).to receive(:warn)
+      holding(kept: false)
+      boundary = described_class.for(Reanimator::SecurityPosture[:balanced])
+      kept = nil
+      Reanimator::Isolation.copy(make_repo(files: {"a" => "x"}), keep: -> { boundary.unsettled? }) do |workspace|
+        kept = workspace
+        first, second = 2.times.map { boundary.run("echo ran >> a", workspace: workspace, origin: workspace, timeout: 5) }
+        expect(first.refused).to include("could not be removed")
+        expect(second.refused).to include("an earlier check's virtual machine could not be removed")
+        expect(second.refused).to include("container ls -a").and satisfy { |said| !said.include?("--allow-unconfined") }
+        expect(File.read("#{workspace}/a").scan("ran").size).to eq(1)
+      end
+      expect(File.exist?("#{kept}/a")).to be(true)
+      expect(Reanimator.logger).to have_received(:warn).with(/Left the disposable copy #{Regexp.escape(kept)} in place/)
+
+      Reanimator.baseline(make_repo(files: {"b" => "", ".reanimator.yml" => "version: 1\nintent: maintain\nprofile: generic\nacceptance:\n  checks:\n    - {id: t, claim: c, run: 'true', required: true}\n"}), execute: true)
+      expect(Reanimator.logger).to have_received(:warn).with(/Left the disposable copy/).twice
+    ensure
+      FileUtils.remove_entry(kept, true) if kept
+      Dir.glob(File.join(Dir.tmpdir, "reanimator-iso*")).select { |dir| File.exist?("#{dir}/b") }.each { |dir| FileUtils.remove_entry(dir, true) }
+    end
+
+    it "makes an error of a check that timed out and whose container could not be removed" do
+      holding(kept: false)
+      contract = contract_for(:balanced, run: "sleep 5")
+      suite = Reanimator::BaselineRunner.new(contract, execute: true, timeout: 1).run.result_for(:suite)
+
+      expect(suite.status).to eq(:error)
+      expect(suite.detail).to include("could not be removed")
+    end
+
+    it "makes an error of a check that never started before its time ran out" do
+      confine_with(starts: false)
+      contract = contract_for(:balanced, run: "sleep 5")
+      suite = Reanimator::BaselineRunner.new(contract, execute: true, timeout: 1).run.result_for(:suite)
+
+      expect(suite.status).to eq(:error)
+      expect(suite.detail).to include("never started").and include("it had not started when its time ran out")
+    end
+
+    it "does not say that checks ran where none could be held" do
+      network_namespace(nil)
+      holding
+      expect(mode(baseline(:strict, run: "bundle exec true"))).to eq("Mode:    not executed — no check could be held: bundle exec true could not be confined here and was not run")
+    end
+
+    it "claims no confinement where every check ran without it" do
+      holding
+      said = mode(baseline(:balanced, run: "bundle --version >/dev/null 2>&1; true"))
+      expect(said).to include("no check's result is of a confined run").and include("outside all confinement")
+      expect(said).not_to include("confined to its workspace by a stand-in")
+    end
+
+    it "names the check that was not run beside those that ran" do
+      holding
+      Reanimator.configuration.allow_unconfined = false
+      boundary = described_class.for(Reanimator::SecurityPosture[:balanced])
+      workspace = make_repo
+      ["true", "bundle exec\ntrue"].each { |command| boundary.run(command, workspace: workspace, origin: workspace, timeout: 5) }
+
+      expect(boundary.mode).to start_with("executed (").and end_with("; bundle exec true could not be confined here and was not run)")
+    end
+
+    it "says what could not be proven with the network denied, where it could with it open" do
+      network_namespace(nil)
+      backend = ConfinementStub::HoldingBackend.new([])
+      allow(Reanimator::Confinement).to receive(:proof) { |net, _ruby| net ? Reanimator::Confinement::Proof.new(failure: "the network held more than loopback") : Reanimator::Confinement::Proof.new(backend: backend) }
+      expect(mode(baseline(:strict, run: "true"))).to include("denied network egress").and include("the network held more than loopback")
+    end
+  end
+
+  it "chooses the toolchain by the contract's Ruby floor" do
+    asked = []
+    allow(Reanimator::Confinement).to receive(:proof) { |net, ruby| asked << ruby and Reanimator::Confinement::Proof.new(failure: "x") }
+    root = make_repo(files: {"x.gemspec" => %(Gem::Specification.new { |s| s.required_ruby_version = ">= 3.4.1" }),
+                             ".ruby-version" => "4.0.7\n", ".reanimator.yml" => "version: 1\nintent: maintain\nprofile: generic\n"})
+    contract = Reanimator::EffectivePolicyResolver.new(Reanimator::Repository.at(root)).resolve
+    described_class.for_contract(contract)
+
+    expect(asked).to eq(["3.4"])
+  end
+
   it "keeps control characters a check prints, or a contract's command holds, out of the report" do
     unconfinable
     suite = baseline(:balanced, run: %q(printf "\033[2J\033]0;TITLE\007done\n"; exit 1 # ) + "\a").result_for(:suite)

@@ -33,6 +33,18 @@ module Reanimator
         puts "ok"
       RUBY
 
+      # The Ruby floor chooses the image a check is confined in on a Mac. Not
+      # a .ruby-version, which a version manager would act on.
+      GEMSPEC = <<~RUBY
+        Gem::Specification.new do |s|
+          s.name = "calc"
+          s.version = "0"
+          s.summary = "Commissioning fixture"
+          s.authors = ["Reanimator"]
+          s.required_ruby_version = ">= 3.3"
+        end
+      RUBY
+
       CONTRACT = <<~YAML
         version: 1
         intent: maintain
@@ -54,6 +66,7 @@ module Reanimator
         dir = Dir.mktmpdir("reanimator-commission")
         write(dir, "lib/calc.rb", BUGGY_LIB)
         write(dir, "check.rb", CHECK)
+        write(dir, "calc.gemspec", GEMSPEC)
         write(dir, ".reanimator.yml", CONTRACT)
         write(dir, "README.md", "# Commissioning fixture\n")
         dir

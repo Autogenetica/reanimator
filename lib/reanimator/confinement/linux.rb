@@ -150,6 +150,8 @@ module Reanimator
 
       module_function
 
+      def here? = RUBY_PLATFORM.include?("linux")
+
       def description
         "confined to its workspace by Linux namespaces, proven on this host: read-only system, a copy in the " \
           "checkout's place, the rest of home and declared secrets hidden, the Bundler and RubyGems credentials Reanimator can locate from its " \

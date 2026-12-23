@@ -43,8 +43,7 @@ module Reanimator
         # Commands run inside a throwaway copy so builds/tests cannot mutate the
         # real checkout (no stray .gem, coverage/, or tmp/ artifacts).
         Walk.remember(@checkout || contract.repository.path) do
-          Isolation.copy(contract.repository.path, secrets: contract.secrets,
-            links_out: boundary.links_out(contract.repository.path), links_of: @checkout) { |workspace| measure(workspace) }
+          boundary.in_copies(contract.repository.path, links_of: @checkout) { |workspace| measure(workspace) }
         end
       else
         measure(contract.repository.path)

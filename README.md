@@ -129,7 +129,8 @@ NO SOURCE CHANGES WERE MADE
 Execution is held to the security posture, and the `Mode:` line says how:
 
 - **Network.** Under `strict` or `local`, which deny egress, every command runs
-  inside an empty network namespace (unprivileged `unshare` on Linux). Unix
+  inside an empty network namespace (unprivileged `unshare` on Linux), or on a Mac in a
+  VM with no network (Apple `container`, below). On Linux, Unix
   sockets on the filesystem (`/run/*.sock`) are not network interfaces and
   stay reachable, except the system ones confinement masks.
 - **No terminal, descriptor or keyring of Reanimator's.** Every check starts
@@ -151,6 +152,20 @@ Execution is held to the security posture, and the `Mode:` line says how:
   - `/tmp` is private;
   - it gets no terminal and no capabilities, and no process outlives it.
 
+  On an Apple-silicon Mac with macOS 26 or later and Apple's
+  [`container`](https://github.com/apple/container) 1.8.0 or later running,
+  each check instead runs in a Linux arm64 VM of its own, from the official
+  `ruby` image for the contract's Ruby floor, pinned by digest in
+  Reanimator. Only its disposable copy is shared, the root is read-only, it
+  runs as your uid with no capabilities and no terminal, and its VM is gone
+  when it ends. Its result says it ran on Linux, not on macOS. Reanimator
+  never installs `container`, starts it or pulls the image: it tells you the
+  `container image pull` to run. A check that runs through the bundle is not
+  confined yet (installing gems is a later step), and is not run, unless you
+  allowed an unconfined run (below) under `balanced` or `custom`. The VM is not
+  your Mac, so a check that fails there says so, and with that permission it
+  runs once more on your Mac, whose result stands.
+
   A probe proves each property on the host before any check is trusted to
   it. Where it is not proven, no check runs. Under `balanced` and `custom`
   you can allow it for one run, before the command
@@ -165,7 +180,8 @@ Execution is held to the security posture, and the `Mode:` line says how:
   open files per process (memory on Linux only). When confined, a check also
   gets 512 processes and one shared 4 GiB of scratch space. Memory across a
   check's processes, a tmpfs it mounts in a user namespace of its own, and
-  disk in its workspace are not limited. A check that
+  disk in its workspace are not limited, except that confined on a Mac the
+  check's whole VM, scratch space included, has 4 GiB of memory and 4 CPUs. A check that
   runs into a limit is an *error* - unproven - naming the limit, not a
   failure of the code.
 
@@ -173,22 +189,28 @@ Where a requirement cannot be met, Reanimator refuses to execute rather than
 running unprotected:
 
 ```console
-$ reanimator baseline --execute   # strict posture, on macOS
+$ reanimator baseline --execute   # strict posture, on a Mac without the image
 State:   UNPROVEN — A claim exists but sufficient executable evidence is absent or stale.
-Mode:    not executed — the strict posture requires denied network egress and this runner cannot enforce it (no network sandbox on arm64-darwin23); and the strict posture requires checks confined to their workspace and this runner cannot prove it (no Linux namespaces on arm64-darwin23)
-  ◦* suite: The suite passes. — Not run: the strict posture requires denied network egress and this runner cannot enforce it (no network sandbox on arm64-darwin23); and the strict posture requires checks confined to their workspace and this runner cannot prove it (no Linux namespaces on arm64-darwin23).
+Mode:    not executed — the strict posture requires denied network egress and this runner cannot enforce it (no network sandbox on arm64-darwin23); and the strict posture requires checks confined to their workspace and this runner cannot prove it (the pinned image for Ruby 3.3 is not present; pull it with `container image pull docker.io/library/ruby@sha256:b4412f52b305201f13b9e4b7c6b3596b9cdc8c86de7c5ded37baa4af80ac2da9`)
 ```
 
-macOS has no confinement yet (Apple `container` is planned, ADR-010), so on a
-Mac nothing executes until you allow it, for that run, and the report then
+Once the image is present and the probe passes, the same Mac runs `strict`
+confined, with the VM's network denial standing in for the namespace:
+
+```console
+Mode:    executed (bounded, read-only; network egress denied: each check's VM has no network but loopback (--network none); confined to its workspace in Apple container, proven on this host: each check ran on Linux arm64 in a virtual machine of its own (ruby:3.3, docker.io/library/ruby@sha256:b4412f52b305201f13b9e4b7c6b3596b9cdc8c86de7c5ded37baa4af80ac2da9), not on macOS; only its copy shared, read-only system, private /tmp, nothing of your home, of Reanimator's environment only allowlisted settings, no capabilities, no terminal, no process outlives its check, and its VM is torn down within about 2s of Reanimator being killed outright; limits per check (its VM) 4 CPUs, 4096 MiB of memory for its processes and its /tmp (half of it at most), /var/tmp and home (an eighth each) together, 512 processes; per process 1800s CPU, 1024 open files; not limited: disk in the workspace, and in the log `container` keeps of its output while it runs)
+```
+
+On a Mac without a proven Apple `container`, and for a check that needs the
+bundle, nothing executes until you allow it, for that run, and the report then
 says what the checks could reach. Do that only for code you would run yourself:
 
 ```console
 $ reanimator baseline --execute                      # balanced posture, on macOS
-Mode:    not executed — this runner cannot prove that checks are confined to their workspace (no Linux namespaces on arm64-darwin23); reanimator --allow-unconfined COMMAND runs them anyway: checks then run as you, able to read your home directory and Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their session or outlived a Reanimator killed outright
+Mode:    not executed — this runner cannot prove that checks are confined to their workspace (Apple's `container` is not installed (not found in a root-owned system directory: …)); reanimator --allow-unconfined COMMAND runs them anyway: checks then run as you, able to read your home directory and Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their session or outlived a Reanimator killed outright
 
 $ reanimator --allow-unconfined baseline --execute
-Mode:    executed (bounded, read-only; network not restricted; the balanced posture's package-registry allowlist is advisory; not confined (no Linux namespaces on arm64-darwin23): checks ran as you, able to read your home directory and Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their session or outlived a Reanimator killed outright; limits per process 1800s CPU, 1024 open files; no memory (address space) or process count limit here; not limited: memory across processes, disk in the workspace)
+Mode:    executed (bounded, read-only; network not restricted; the balanced posture's package-registry allowlist is advisory; not confined (Apple's `container` is not installed (not found in a root-owned system directory: …)): checks ran as you, able to read your home directory and Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their session or outlived a Reanimator killed outright; limits per process 1800s CPU, 1024 open files; no memory (address space) or process count limit here; not limited: memory across processes, disk in the workspace)
 ```
 
 Other formats: `--format check` (the GitHub Check surface) and `--format json`.
@@ -590,7 +612,7 @@ Two rules are **enforced**, not just documented:
 | 13 / 17 Bounded repair & run ledger | ✅ `RepairRun`, `Obligation`, `ProposedChange`, `Run` (no writes) |
 | 18 MVP slices 1–4 | ✅ Inventory→baseline→commissioning→bounded repair |
 | 10 Repository families & compatibility graphs | ✅ `Relationship`, `Family`, `FamilyInference`, `Family::GateRunner` |
-| 12 Security controls | ✅ `SecurityControl`, `SecurityPosture#obligations`, `Evaluators::SecurityEvidence`, `EgressControl` (denied egress enforced on Linux, refused elsewhere, filesystem Unix sockets not covered; the balanced registry allowlist is advisory), `Confinement` (checks confined to their workspace on Linux as an ordinary user, proven by probe; required by `strict`/`local` and by declared secrets, best effort under `balanced`; checks run in a copy in the checkout's place, located Bundler/RubyGems credentials left out; no terminal for any check; per-process limits; macOS, cgroup memory/disk limits not yet), `CheckEnvironment`, `ResourceLimits` |
+| 12 Security controls | ✅ `SecurityControl`, `SecurityPosture#obligations`, `Evaluators::SecurityEvidence`, `EgressControl` (denied egress enforced on Linux and in the Mac's VM, refused elsewhere, filesystem Unix sockets not covered; the balanced registry allowlist is advisory), `Confinement` (checks confined to their workspace on Linux as an ordinary user, proven by probe; required by `strict`/`local` and by declared secrets, best effort under `balanced`; checks run in a copy in the checkout's place, located Bundler/RubyGems credentials left out; no terminal for any check; per-process limits; on an Apple-silicon Mac in a VM of its own through Apple `container`; cgroup memory/disk limits on Linux not yet), `CheckEnvironment`, `ResourceLimits` |
 | 16 Escalation delivery | ✅ Exit status 2, `Reports::Annotations`, `ActionsSurface` (annotations + job summary); `SupportMatrix` catches narrowed support |
 | Draft-PR *submission* to GitHub | ⏸ Paused until Linux confinement (ADR-010) is merged and has passed review; it will then require a proven-confined `repair --propose` |
 | GitHub App, web UI | ⏳ Explicitly later (spec sections 03, 18) |

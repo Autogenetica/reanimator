@@ -1,8 +1,9 @@
 # ADR-010: Confine executed checks to their workspace
 
 - Status: Accepted (owner's decisions 2026-12-17). Linux built (see "Built:
-  the Linux slice"); macOS (decision 2), the prepare step (decision 7) and the
-  submit rung (decision 5) not yet
+  the Linux slice") and macOS through Apple `container` (see "Built: the
+  macOS slice"); the prepare step (decision 7) and the submit rung (decision
+  5) not yet
 - Date: 2026-10-30, decided 2026-12-17
 
 ## Context
@@ -720,12 +721,254 @@ failure.
 
 ### Not built in this slice
 
-macOS through Apple `container` (decision 2) - `Confinement::BACKENDS` is the
-seam for it; until then a Mac refuses, and runs `balanced` unconfined only with
-`--allow-unconfined`. The confined gem-install prepare step (decision 7).
-The submit rung (decision 5, PR #14) stays paused until this confinement is
-merged and has passed review. Cgroup limits on a check's total memory and
-disk.
+macOS through Apple `container` (decision 2): built since, see "Built: the
+macOS slice". The confined gem-install prepare step (decision 7). The submit
+rung (decision 5, PR #14) stays paused until this confinement is merged and
+has passed review. Cgroup limits on a check's total memory and disk.
+
+## Built: the macOS slice
+
+`Confinement::AppleContainer` is the second backend behind the same policy
+(`Confinement::BACKENDS`). Only the backends for the platform Reanimator
+runs on are probed, so a Linux refusal never names Apple `container` and a
+Mac's never names namespaces. Nothing about the Linux slice changed.
+
+Each check runs in a `container run --rm` of its own, on Linux arm64 in a
+lightweight VM, from the official `ruby` image the contract's Ruby floor
+selects. The `Mode:` line says the check ran on Linux arm64 inside Apple
+container, not on macOS, and names the image by digest.
+
+What `container run` is given:
+
+- `--mount type=bind` of the disposable copy at the checkout's own path (25
+  above), mounted after `/tmp`: the only host path shared. Links that lead out
+  of the checkout are not put back, since nothing behind them is shared. No home, no credential file, no socket; the probe proves the
+  workspace is the VM's only virtiofs (or 9p, or FUSE) mount.
+- `--read-only` root; tmpfs `/tmp`, `/var/tmp` and `/home/reanimator`
+  (`HOME`), of a half, an eighth and an eighth of `memory_mb`.
+- `--masked-path` over each declared secret inside the copy.
+- `--uid`/`--gid` of the invoking user, `--cap-drop ALL`, no `-t`, no
+  `--ssh`, `--interactive` only to hand over the started line.
+- `--network none --no-dns` when egress is denied.
+- `--memory memory_mb`, `--cpus 4`, `--ulimit cpu`, `nofile` and `nproc`.
+- `--entrypoint /bin/sh` running a waiter, then the check.
+
+How it is decided, run and ended:
+
+1. **Preconditions, then a probe run.** Apple silicon (`hw.optional.arm64`,
+   so a Ruby under Rosetta does not mislead it), macOS 26 or later,
+   `container` in a root-owned system directory (24 above; never through
+   PATH) at 1.8.0 or later (the release it was proven with,
+   and past the GHSA-xwgf-4rc5-p4m4 environment leak), its services running
+   (`container system status`), and the pinned image present by digest.
+   Each failure is refused by name. A missing image is refused with the
+   exact `container image pull` command. Reanimator never installs, starts
+   or pulls.
+2. **The probe runs exactly the production launch** around a throwaway
+   workspace holding a declared secret file and directory, beside a file
+   that must stay out of sight, with a terminal and a descriptor held open
+   on the host. It proves:
+   - the check runs on Linux, as the invoking uid, with an empty effective
+     and bounding capability set;
+   - the workspace is writable and what it writes reaches the host; the
+     root is read-only; `/tmp`, `/var/tmp` and home are writable;
+   - the workspace is the only shared host path; neither the host's home
+     nor the file beside the workspace exists in the VM;
+   - the declared secrets are hidden;
+   - a planted variable and the host's home path are not in the check's
+     environment;
+   - no terminal opens and none is listed; the VM's first process and the
+     check hold only descriptors 0-2, and the check's input is `/dev/null`;
+   - no disk device is readable or writable, and no device directly in
+     `/dev` but `null`, `zero`, `full`, `random`, `urandom`, `tty`, `ptmx` is
+     writable;
+   - the CPU, open-file and process limits are set, the process limit
+     holds (twice as many processes started as it allows, and counted), and
+     the container's `memory.max` is `memory_mb`;
+   - with denied egress, only `lo` exists. The image's own `resolv.conf` may
+     still name a server, which nothing can reach: refusing for that made
+     `strict` impossible with the pinned images;
+   - the copy stands at the checkout's path, and neither the original nor the
+     copy's own path is there;
+   - the started line is in no command line in the VM;
+   - a background process does not outlive its check;
+   - a check that times out loses its container and never does what it
+     would have done later;
+   - a forked stand-in for Reanimator that SIGKILLs itself mid-check
+     leaves no container and nothing written.
+
+   About 7 s, once per process, network setting and Ruby floor.
+3. **Network.** On a Mac no namespace can deny egress, so `strict` and
+   `local` used to refuse. Where egress is refused for that reason and a
+   confinement backend that denies the network itself is proven with the
+   network denied, that backend's `--network none` is the denial
+   (`EgressControl.denied_by`), and the `Mode:` line says so. Under
+   `balanced` the VM has the container network: the internet through NAT,
+   other containers on it, and services on this Mac that listen on its
+   gateway. The `Mode:` line says that too.
+4. **Who runs the check.** The invoking user's uid and gid with no
+   capabilities, as on Linux. A waiter shell is PID 1 and the check its
+   child, so SIGXCPU and a suite's own signals behave normally; it reads
+   the started line from the CLI's input, closes that input, prints the
+   line and runs the check.
+5. **Environment, on both sides.**
+   - `container` itself starts with `PATH=/usr/bin:/bin:/usr/sbin:/sbin` and
+     nothing else of Reanimator's, so no variable of the user's can reach
+     the VM through the CLI, whatever the CLI does with its own environment.
+   - The check gets the allowlist (`CheckEnvironment`) less every name that
+     holds a host path (`PATH`, `GEM_*`, `RUBY_ROOT`, `BUNDLE_PATH`,
+     `SSL_CERT_*`, ...), less what the contract drops, plus
+     `HOME=/home/reanimator` unless the contract dropped `HOME`. The image's
+     own `Env` (its `PATH`, `GEM_HOME`, ...) applies. The locale is
+     `C.UTF-8`, never the host's: the image has no `en_US.UTF-8`, and Ruby
+     then read UTF-8 files as US-ASCII, so correct code failed. Values are
+     passed as `--env KEY=value`, never a bare `KEY`, which would copy the
+     CLI's.
+6. **Ending.**
+   - `--rm` removes a container whose check ended.
+   - After every run, however it ended, Reanimator runs `container kill`,
+     `container delete --force` and then `container inspect` to confirm the
+     container is gone, with Ctrl-C and SIGTERM held off until it has. A
+     container that is still there makes the check an `error`, even one
+     that passed: what it left could still change its workspace.
+   - Gone means that the service says it has no such container. A service that
+     fails to answer has not said so, and that is an error too, as is a VM
+     that never started before its time ran out, or was ended from outside
+     while its check ran.
+   - After such an end nothing more runs in that copy, and the copy is left
+     where it is and named: a VM that may still write to it could swap a
+     directory for a link while it is removed, and have what that leads to
+     removed instead.
+   - The `container` CLI ending does not stop a container (measured: SIGKILL
+     or SIGTERM of the CLI left it running), so killing the process group is
+     not enough on its own.
+   - macOS has no parent-death signal. A host watchdog started beside the
+     CLI, in a process group of its own so that a timeout's kill spares it,
+     checks once a second whether Reanimator still runs, until the container
+     is gone, and if not kills and deletes the container. Measured on this Mac: gone about 0.3
+     s after Ctrl-C or SIGTERM, and 0.5 s after SIGKILL of Reanimator, with
+     nothing written by the check after. A check can run for up to about
+     2 s after a SIGKILL. The disposable copy stays in `$TMPDIR`, as on
+     Linux, since no code of Reanimator's runs.
+7. **Limits.**
+   - Memory and processes bound the whole check: the VM's memory and the
+     container's `memory.max` are `memory_mb`, and the tmpfs scratch
+     directories count against it; `nproc` counts only the check's own
+     processes in its VM. Running out of memory is read from the cgroup's
+     `oom_kill` count, which the waiter reports. The scratch directories
+     together stay below that memory: when each could fill it, a full `/tmp`
+     stalled the VM or ended it before anything could say why, and the code
+     was blamed. One that is full says "No space left on device", which is
+     read as a limit met.
+   - CPU time and open files are per process (`--ulimit`), CPU with the same
+     5 s grace before SIGKILL.
+   - 4 CPUs.
+   - Address space is not limited: the VM's memory is the stronger bound.
+   - Disk written into the workspace is not limited, nor is the log
+     `container` keeps of a check's output, under the user's Library, until
+     the container is removed.
+   - The check's rlimits are not applied to `container` on the host, which
+     they could only stop from starting the VM.
+   - Extreme contract values fail closed. Measured: `memory_mb: 1` is
+     refused by `container` (minimum 200 MiB), so the check never starts;
+     `open_files: 1` stops the VM's setup; `processes: 1` is the process
+     limit met. Each is an `error`, never a pass.
+8. **Only checks that need no gem install run confined** (decision 7 is a
+   later slice).
+   - A check whose command runs through the bundle (`bundle`, `rake`,
+     `rspec`, `rubocop`, `standardrb`) in a repository with
+     a Gemfile is not run confined. It is not run at all: an `error` that says
+     why. Under `balanced` and `custom` the user may allow it
+     (`--allow-unconfined`, decision 1 as amended); it then runs unconfined,
+     and the `Mode:` line names it and what an unconfined check can do.
+   - A confined check that failed saying it could not load what it needs
+     (`Bundler::GemNotFound`, `cannot load such file`, ...) is an `error`,
+     not a failure. Only failed checks are read so, as for limits. So is one
+     whose program is not in the image. What it lacked is read from what it printed, a
+     list that cannot be whole: three review rounds each found correct code
+     that failed only for being elsewhere (a locale, a name for the uid, a
+     Ruby pinned to another patch, `node` under `make`). So the rule is of
+     every failure, not of a list. **A check that failed in the VM says that
+     it was there, which may be why. Where the user allowed an unconfined run
+     it runs once more, unconfined and named, and that result stands**, so
+     installing `container` never makes a run worse than the flag alone. It
+     runs in a copy of its own, never the VM's: what the failed run left there
+     could make it pass, and what is built for Linux does not run on a Mac.
+     Checks share a copy and build on each other, so those that had passed
+     only in the VM run in the Mac's copy first. One that met a limit, its
+     time, or a lost VM does not run again: what ran away in a VM is not let
+     loose on the host. Memory and processes are read from the VM's cgroup,
+     the other limits from what the check printed, which it can keep silent
+     about. A hostile check can fail to be run so; the
+     user who gave the flag allowed it.
+9. **The image** is chosen by `RubyFloor`: the lowest version any declared
+   requirement admits, as major.minor, read like the support-matrix floor.
+   Pinned in source by the digest of each multi-platform index, read from
+   Docker Hub's registry on 2026-12-18: Ruby 3.2, 3.3, 3.4 and 4.0. No floor,
+   an unreadable one, or one with no pinned image is a refusal, not a
+   default.
+10. **Declared secrets.** Nothing of the host but the copy is ever shared,
+    so a declared secret elsewhere is hidden by construction. One inside the
+    copy is masked with `--masked-path` (marked experimental in `container`
+    1.8; the probe proves it). One that holds the copy stops the check, as
+    on Linux.
+11. **The checkout's path** is where the copy is mounted, so paths in output
+    match. One holding a comma, which `--mount` would read as an option, is
+    refused, and so is one that would cover what the VM runs on (`/usr/lib`).
+
+### Where the macOS build departs from, or adds to, decisions 2 and 6
+
+- **A floor with no pinned image is refused, rather than given the newest
+  image.** Decision 6 says the image matches the floor. With none, any
+  choice would be Reanimator's guess about what the repository supports.
+- **The image must be present under its digest reference.** One pulled by
+  tag, even with the same digest, is not accepted, because `container run`
+  given a reference it does not have pulls it. If the image is deleted
+  between the probe and a check, that pull fetches exactly the pinned
+  digest, so nothing unpinned can arrive; it is still a pull, and the only
+  one this slice can cause.
+- **Checks that need the bundle are not confined yet**, rather than
+  refused whatever the user passes. Such a check is treated as one on a host
+  without confinement: with `--allow-unconfined` it runs and says so. This
+  repository's own suite, which runs through `bundle exec`, needs that on a
+  Mac.
+- **The network for `strict` and `local` on a Mac is the VM's**, not a
+  namespace's (above).
+
+### What the VM still holds, stated rather than closed
+
+- **The VM boundary itself.** The check can open vsock sockets and reach
+  whatever the runtime exposes to the guest over vsock and virtio; that is
+  the Virtualization.framework and `container-runtime-linux` attack
+  surface, which no flag narrows.
+- **Setuid programs in the image** (Debian's `su`, `mount`, `passwd`, ...)
+  still run setuid: no-new-privileges cannot be set through `container
+  run`. They can give euid 0 but no capability, since the bounding set is
+  empty. euid 0 would own the VM's root-only device nodes, among them its
+  own root disk, which `--rm` discards.
+- **What the VM sees.** Mounts: the image's ext4 root (read-only), its own
+  `/proc` and `/sys` (root-owned), cgroup2, a devtmpfs `/dev` of the VM's
+  own devices, `/dev/pts`, `/dev/shm` (64 MiB), `/dev/mqueue`, the three
+  tmpfs, the workspace, and the masks. Devices: disks and consoles are
+  root-only; `/dev/kmsg` (the VM's own kernel log) is readable, and
+  `/dev/vfio/vfio` and `/dev/infiniband/rdma_cm` are open to all. Network: `lo`
+  only, or the container network under `balanced`. Environment: the image's
+  and the passed names. Descriptors: 0 (`/dev/null`), 1 and 2.
+- **A user namespace the check makes** holds capabilities of its own, as on
+  Linux (23 above): it can mount a tmpfs there, inside the VM's memory. It
+  reaches the VM's own kernel and nothing of the host's.
+- **No name for the uid.** The image's `/etc/passwd` lacks the user's uid, and
+  `container` shares only whole directories, so none can be given: `whoami`
+  and `Etc.getpwuid` fail. A check that failed saying so is an error, not a
+  failure, and like one that lacks a gem it runs once more, unconfined, where
+  the user allowed that. Running as a uid the image names was rejected: the
+  copy would not be the check's to write.
+- **The host's `container` configuration** (its kernel, init image and
+  default properties) is the user's and is trusted, like the Linux kernel.
+- **macOS CI mostly refuses**: hosted macOS runners have no nested
+  virtualization. Linux namespaces stay the CI path.
+- **Cost**: about 0.5-0.7 s of VM start per check, and each check's VM may
+  take up to `memory_mb` of the Mac's memory while it runs.
 
 ## Alternatives considered
 
