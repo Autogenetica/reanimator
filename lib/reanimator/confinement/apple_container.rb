@@ -82,6 +82,11 @@ module Reanimator
       # How a check that started reads when it lacked its gems after all.
       GEMS_MISSING = /Bundler::GemNotFound|Could not find (?:gem|.+ in locally installed gems)|bundler: command not found|Run `bundle install`|cannot load such file|Could not reach host|Bundler::(?:HTTPError|PermissionError|ReadOnlyFileSystemError)|Read-only file system.*\/bundle/
 
+      # How a program reads that asked for the name of the uid it runs as: the
+      # image has none for the user's, and `container` can share no single
+      # file, so no passwd entry can be given to it.
+      NAMELESS = /cannot find name for user ID #{Process.uid}\b|unknown uid #{Process.uid}\b|can't find user for #{Process.uid}\b|user #{Regexp.escape(ENV["USER"].to_s)} doesn't exist/
+
       # Seconds between the host watchdog's looks at whether Reanimator is
       # still there.
       WATCH = 1
@@ -107,14 +112,17 @@ module Reanimator
             case "$(ps -o stat= -p "$parent")" in ''|Z*) return 1 ;; esac
             [ "$(ps -o lstart= -p "$parent")" = "$born" ]
           }
-          left() { kill -0 "$run" || "$cli" inspect "$name"; }
+          # Gone only where the service says so: one that does not answer
+          # has not said that the container is.
+          gone() { case "$("$cli" inspect "$name" 2>&1)" in *"not found: $name"*) return 0 ;; *) return 1 ;; esac; }
+          left() { kill -0 "$run" || ! gone; }
           while left; do
             if ! alive; then
               kill -KILL "$run"
               for i in 1 2 3 4 5 6 7 8 9 10; do
                 "$cli" kill "$name"; "$cli" delete --force "$name"
                 sleep #{WATCH} # one still being made may appear only now
-                "$cli" inspect "$name" || exit 0
+                gone && exit 0
               done
               exit 1
             fi
@@ -124,6 +132,11 @@ module Reanimator
         set +m
         wait "$run"
       SH
+
+      # Said by the VM of a check that ended by a signal, or as if by one. An
+      # exit status like that without it is of a VM that was lost, not of
+      # the check.
+      ENDED = "reanimator-confinement: the check ended with status"
 
       # What runs first in the VM, as its PID 1: it prints the started line
       # it was handed, runs the check as a child - never PID 1 itself, which
@@ -135,6 +148,7 @@ module Reanimator
         printf '%s\\n' "$started"; unset started
         "$@"
         status=$?
+        [ "$status" -lt 128 ] || echo "#{ENDED} $status" >&2
         if [ "$status" -ne 0 ] && grep -q '^oom_kill [1-9]' /sys/fs/cgroup/memory.events 2>/dev/null; then
           echo 'reanimator-confinement: the check ran out of memory' >&2
         fi
@@ -165,7 +179,7 @@ module Reanimator
           "virtual machine of its own (#{image_name}), not on macOS; only its copy shared, read-only system, private " \
           "/tmp, nothing of your home, of Reanimator's environment only allowlisted settings, no capabilities, no terminal, no process outlives " \
           "its check, and its VM is torn down within about #{WATCH + 1}s of Reanimator being killed outright" \
-          "#{"; its VM has the container network: the internet, and services on this Mac reachable from it" unless net}"
+          "#{"; its VM has the container network: the internet, other containers, and services on this Mac reachable from it" unless net}"
       end
 
       # How egress is denied when this backend denies it.
@@ -208,11 +222,26 @@ module Reanimator
       # or nil. Only a failed check is read this way, so a misreading turns
       # a failure into an error - both block - and never anything into a pass.
       def unmet(outcome)
+        if outcome.output.match?(NAMELESS)
+          return "The check asked for the name of the user it runs as, and your uid (#{Process.uid}) has none in the virtual machine, so " \
+            "whether the code works is unknown."
+        end
+
         # 127 is the shell's word for a program that is not there.
         return unless outcome.exit_code == 127 || outcome.output.match?(GEMS_MISSING)
 
         "The check could not find the code or the program it needs: confinement on macOS runs the image's Ruby with no gems " \
           "installed (ADR-010 decision 7), so whether the code works is unknown."
+      end
+
+      # Why a check that started says nothing of the code: its VM, or the
+      # `container` that ran it, was ended from outside; or nil. Output that
+      # was cut may have lost what the VM said.
+      def lost(outcome)
+        return unless outcome.signal || outcome.exit_code.to_i >= 128
+        return if outcome.output.include?(ENDED) || outcome.output.end_with?(BoundedCommand::TRUNCATED)
+
+        "The check's virtual machine was lost while it ran, so nothing is known about the code."
       end
 
       # @param workspace [String] the disposable copy, the one shared path
@@ -289,8 +318,15 @@ module Reanimator
         Thread.handle_interrupt(SignalException => :never) do
           query(cli, "kill", name)
           query(cli, "delete", "--force", name)
-          !query(cli, "inspect", name).success?
+          gone?(name)
         end
+      end
+
+      # Whether the service says that there is no such container. One that
+      # does not answer, or not in time, has said nothing.
+      def gone?(name)
+        answer = query(cli, "inspect", name)
+        !answer.success? && !answer.timed_out? && answer.output.include?("not found: #{name}")
       end
 
       # Why confinement is not proven on this host, or nil. See {Probe}.

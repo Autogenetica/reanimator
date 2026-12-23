@@ -16,7 +16,8 @@ module Reanimator
       # the host:
       #
       # - the check runs on Linux, as the invoking user's uid, holding no
-      #   capabilities and unable to gain any (an empty bounding set);
+      #   capabilities and unable to gain any over the VM (an empty bounding
+      #   set; a user namespace it makes holds some of its own);
       # - the workspace is writable, and what it writes is on the host; the
       #   root filesystem is not ("Read-only file system");
       # - /tmp, /var/tmp and home are the VM's own and writable;
@@ -242,7 +243,7 @@ module Reanimator
         def outlived(orphan)
           Process.wait(orphan[:pid])
           sleep_until(orphan[:started] + ORPHAN_AFTER + BOOT)
-          gone = !backend.query(backend.cli, "inspect", orphan[:name]).success?
+          gone = backend.gone?(orphan[:name])
           return "a check outlived a Reanimator killed outright" if File.exist?(File.join(orphan[:workspace], "late"))
 
           "a check's container outlived a Reanimator killed outright" unless gone

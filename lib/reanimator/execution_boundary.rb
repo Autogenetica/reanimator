@@ -140,11 +140,15 @@ module Reanimator
     # @param outcome [BoundedCommand::Result]
     def unproven(outcome)
       return outcome.refused if outcome.refused
-      return if outcome.success? || outcome.timed_out?
+      return if outcome.success?
       return setup_failure(outcome) if outcome.started == false
+      return if outcome.timed_out?
 
       limit = limits.met_by(outcome)
       return limits.explain(limit, scope: scope) if limit
+
+      lost = confinement.backend.lost(outcome) if outcome.started && hook?(:lost)
+      return lost if lost
 
       lacking = unmet(outcome)
       lacking && "#{lacking}#{" reanimator --allow-unconfined COMMAND runs it unconfined." unless requires_confinement?}"
@@ -265,6 +269,7 @@ module Reanimator
 
     def setup_failure(outcome)
       said = outcome.output[/reanimator-confinement\[#{outcome.nonce}\]: (.+)$/, 1] || outcome.output.lines.first.to_s.strip
+      said = "it had not started when its time ran out" if outcome.timed_out?
       "The check never started: its confinement could not be set up (#{said}), so nothing is known " \
         "about the code."
     end

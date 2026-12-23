@@ -336,6 +336,15 @@ RSpec.describe Reanimator::ExecutionBoundary do
       expect(suite.detail).to include("could not be removed")
     end
 
+    it "makes an error of a check that never started before its time ran out" do
+      confine_with(starts: false)
+      contract = contract_for(:balanced, run: "sleep 5")
+      suite = Reanimator::BaselineRunner.new(contract, execute: true, timeout: 1).run.result_for(:suite)
+
+      expect(suite.status).to eq(:error)
+      expect(suite.detail).to include("never started").and include("it had not started when its time ran out")
+    end
+
     it "does not say that checks ran where none could be held" do
       network_namespace(nil)
       holding

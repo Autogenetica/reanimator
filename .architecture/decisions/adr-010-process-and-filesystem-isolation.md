@@ -779,8 +779,9 @@ How it is decided, run and ended:
      environment;
    - no terminal opens and none is listed; the VM's first process and the
      check hold only descriptors 0-2, and the check's input is `/dev/null`;
-   - no disk device is readable or writable, and no device but `null`,
-     `zero`, `full`, `random`, `urandom`, `tty`, `ptmx` is writable;
+   - no disk device is readable or writable, and no device directly in
+     `/dev` but `null`, `zero`, `full`, `random`, `urandom`, `tty`, `ptmx` is
+     writable;
    - the CPU, open-file and process limits are set, the process limit
      holds (twice as many processes started as it allows, and counted), and
      the container's `memory.max` is `memory_mb`;
@@ -830,6 +831,10 @@ How it is decided, run and ended:
      container is gone, with Ctrl-C and SIGTERM held off until it has. A
      container that is still there makes the check an `error`, even one
      that passed: what it left could still change its workspace.
+   - Gone means that the service says it has no such container. A service that
+     fails to answer has not said so, and that is an error too, as is a VM
+     that never started before its time ran out, or was ended from outside
+     while its check ran.
    - The `container` CLI ending does not stop a container (measured: SIGKILL
      or SIGTERM of the CLI left it running), so killing the process group is
      not enough on its own.
@@ -923,9 +928,19 @@ How it is decided, run and ended:
   `/proc` and `/sys` (root-owned), cgroup2, a devtmpfs `/dev` of the VM's
   own devices, `/dev/pts`, `/dev/shm` (64 MiB), `/dev/mqueue`, the three
   tmpfs, the workspace, and the masks. Devices: disks and consoles are
-  root-only; `/dev/kmsg` (the VM's own kernel log) is readable. Network: `lo`
+  root-only; `/dev/kmsg` (the VM's own kernel log) is readable, and
+  `/dev/vfio/vfio` and `/dev/infiniband/rdma_cm` are open to all. Network: `lo`
   only, or the container network under `balanced`. Environment: the image's
   and the passed names. Descriptors: 0 (`/dev/null`), 1 and 2.
+- **A user namespace the check makes** holds capabilities of its own, as on
+  Linux (23 above): it can mount a tmpfs there, inside the VM's memory. It
+  reaches the VM's own kernel and nothing of the host's.
+- **No name for the uid.** The image's `/etc/passwd` lacks the user's uid, and
+  `container` shares only whole directories, so none can be given: `whoami`
+  and `Etc.getpwuid` fail. A check that failed saying so is an error, not a
+  failure, and like one that lacks a gem it runs once more, unconfined, where
+  the user allowed that. Running as a uid the image names was rejected: the
+  copy would not be the check's to write.
 - **The host's `container` configuration** (its kernel, init image and
   default properties) is the user's and is trusted, like the Linux kernel.
 - **macOS CI mostly refuses**: hosted macOS runners have no nested

@@ -124,7 +124,7 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
     it "names the container without the nonce, and tears down that container" do
       plan = launch
       allow(backend).to receive(:query).and_return(result("", success: false))
-      allow(backend).to receive(:query).with(cli, "inspect", "reanimator-spec").and_return(result("", success: false))
+      allow(backend).to receive(:query).with(cli, "inspect", "reanimator-spec").and_return(result("Error: container not found: reanimator-spec\n", success: false))
 
       expect(plan.teardown.call).to be(true)
       expect(backend).to have_received(:query).with(cli, "kill", "reanimator-spec")
@@ -135,6 +135,16 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
       allow(backend).to receive(:query).and_return(result("[]"))
 
       expect(launch.teardown.call).to be(false)
+    end
+
+    # Review of #34, round 3: a service that did not answer was read as
+    # saying that the container was gone.
+    it "does not take a service that fails to answer for a container that is gone" do
+      silent = Reanimator::BoundedCommand::Result.new(success: false, output: "not found: reanimator-spec", timed_out: true)
+      [result("Error: XPC connection error", success: false), result("Error: container not found: another", success: false), silent].each do |answer|
+        allow(backend).to receive(:query).and_return(answer)
+        expect(launch.teardown.call).to be(false), answer.output
+      end
     end
   end
 
@@ -188,9 +198,23 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
       ["Could not reach host index.rubygems.org.", "Errno::EROFS: Read-only file system @ dir_s_mkdir - /usr/local/bundle/cache"].each do |said|
         expect(backend.unmet(result(said, success: false))).to include("no gems installed"), said
       end
+      ["whoami: cannot find name for user ID #{Process.uid}", "test.rb:2:in 'Etc.getpwuid': can't find user for #{Process.uid} (ArgumentError)"].each do |said|
+        expect(backend.unmet(result(said, success: false))).to include("has none in the virtual machine"), said
+      end
+      expect(backend.unmet(result("user nobody-we-know doesn't exist", success: false))).to be_nil
       absent = Reanimator::BoundedCommand::Result.new(success: false, output: "sh: 1: node: not found", exit_code: 127)
       expect(backend.unmet(absent)).to include("could not find the code or the program")
     end
+  end
+
+  it "takes a check that ended as if by a signal for a lost VM, unless the VM said how it ended" do
+    ended = ->(code, output, signal = nil) { backend.lost(Reanimator::BoundedCommand::Result.new(success: false, exit_code: code, output: output, signal: signal)) }
+
+    expect(ended.call(137, "working")).to include("was lost while it ran")
+    expect(ended.call(nil, "working", "KILL")).to include("was lost while it ran")
+    expect(ended.call(137, "working\n#{described_class::ENDED} 137\n")).to be_nil
+    expect(ended.call(137, "x#{Reanimator::BoundedCommand::TRUNCATED}")).to be_nil
+    expect(ended.call(1, "1 failure")).to be_nil
   end
 
   it "says the check ran on Linux arm64 in a VM of its own, not on macOS" do
@@ -276,7 +300,7 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
     allow(backend).to receive(:query) do |*argv|
       asked << argv[1]
       sleep 0.2
-      result("", success: false)
+      result("not found: reanimator-spec", success: false)
     end
     caller = Thread.new { backend.teardown("reanimator-spec") }
     caller.report_on_exception = false
@@ -433,6 +457,50 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
       sleep 2
       expect(File.exist?(File.join(workspace, "late"))).to be(false)
       expect(left_behind).to be_empty
+    end
+
+    # Round 3: each of these was graded as the code failing.
+    it "says that nothing is known where the VM was lost or never started, or the uid has no name" do
+      bounded = boundary
+      killer = Thread.new {
+        sleep(0.2) until started.any? && real.query(real.cli, "exec", started.last, "true").success?
+        sleep 0.5
+        real.query(real.cli, "kill", started.last)
+      }
+      result = bounded.run("sleep 8", workspace: workspace, origin: workspace, timeout: 20)
+      killer.join
+      expect(bounded.unproven(result)).to include("was lost while it ran")
+
+      result = bounded.run("true", workspace: workspace, origin: workspace, timeout: 0.05)
+      expect(bounded.unproven(result)).to include("never started").and include("its time ran out")
+
+      result = bounded.run("whoami", workspace: workspace, origin: workspace, timeout: 20)
+      expect(bounded.unproven(result)).to include("has none in the virtual machine").or include("could not find")
+
+      result = bounded.run("kill -KILL $$", workspace: workspace, origin: workspace, timeout: 20)
+      expect(result.exit_code).to eq(137)
+      expect(bounded.unproven(result)).to be_nil # the check's own doing
+      expect(left_behind).to be_empty
+    end
+
+    it "keeps watching where the service does not answer, and tears down once it does" do
+      name = "reanimator-spec-#{SecureRandom.hex(6)}"
+      started << name
+      mute = File.join(make_repo, "mute")
+      File.write(mute, "#!/bin/sh\n[ \"$1\" = run ] || [ -e #{mute}.speaks ] || { echo 'Error: XPC connection error'; exit 1; }\nexec #{real.cli} \"$@\"\n")
+      File.chmod(0o755, mute)
+      backend = described_class.new("3.3", image: image, cli: mute)
+      plan = backend.launch(workspace: workspace, env: {}, secrets: Reanimator::Secrets.none, limits: Reanimator::ResourceLimits.default, net: true, nonce: "n", name: name)
+      Reanimator::BoundedCommand.run("sleep 20", chdir: workspace, timeout: 2, env: plan.env, prefix: plan.prefix)
+
+      expect(plan.teardown.call).to be(false)
+      File.write("#{mute}.speaks", "")
+      expect(plan.teardown.call).to be(true)
+      expect(left_behind).to be_empty
+      # The watchdog hears it too, while its program is still there to ask.
+      watching = -> { !`ps ax -o command=`.lines.grep(/reanimator-container .*#{name}/).empty? }
+      20.times { watching.call ? sleep(0.5) : break }
+      expect(watching.call).to be(false)
     end
 
     it "tears the VM down when Reanimator is killed outright" do

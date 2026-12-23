@@ -161,7 +161,8 @@ Execution is held to the security posture, and the `Mode:` line says how:
   when it ends. Its result says it ran on Linux, not on macOS. Reanimator
   never installs `container`, starts it or pulls the image: it tells you the
   `container image pull` to run. A check that runs through the bundle is not
-  confined yet (installing gems is a later step). It is not run, unless you
+  confined yet (installing gems is a later step), nor one that asks for the name
+  of its user, which the VM does not know. It is not run, unless you
   allowed an unconfined run (below) under `balanced` or `custom`; so is one
   that turns out in the VM to need gems, such as `make test`.
 
@@ -197,7 +198,7 @@ Once the image is present and the probe passes, the same Mac runs `strict`
 confined, with the VM's network denial standing in for the namespace:
 
 ```console
-Mode:    executed (bounded, read-only; network egress denied: each check's VM has no network but loopback (--network none); confined to its workspace in Apple container, proven on this host: each check ran on Linux arm64 in a virtual machine of its own (ruby:3.3, docker.io/library/ruby@sha256:b4412f52b305201f13b9e4b7c6b3596b9cdc8c86de7c5ded37baa4af80ac2da9), not on macOS; only its copy shared, read-only system, private /tmp, nothing of your home or Reanimator's environment, no capabilities, no terminal, no process outlives its check, and its VM is torn down within about 2s of Reanimator being killed outright; limits per check (its VM) 4 CPUs, 4096 MiB of memory for its processes and its /tmp, /var/tmp and home together, 512 processes; per process 1800s CPU, 1024 open files; not limited: disk in the workspace)
+Mode:    executed (bounded, read-only; network egress denied: each check's VM has no network but loopback (--network none); confined to its workspace in Apple container, proven on this host: each check ran on Linux arm64 in a virtual machine of its own (ruby:3.3, docker.io/library/ruby@sha256:b4412f52b305201f13b9e4b7c6b3596b9cdc8c86de7c5ded37baa4af80ac2da9), not on macOS; only its copy shared, read-only system, private /tmp, nothing of your home, of Reanimator's environment only allowlisted settings, no capabilities, no terminal, no process outlives its check, and its VM is torn down within about 2s of Reanimator being killed outright; limits per check (its VM) 4 CPUs, 4096 MiB of memory for its processes and its /tmp, /var/tmp and home together, 512 processes; per process 1800s CPU, 1024 open files; not limited: disk in the workspace)
 ```
 
 On a Mac without a proven Apple `container`, and for a check that needs the
@@ -206,10 +207,10 @@ says what the checks could reach. Do that only for code you would run yourself:
 
 ```console
 $ reanimator baseline --execute                      # balanced posture, on macOS
-Mode:    not executed — this runner cannot prove that checks are confined to their workspace (Apple's `container` is not installed); reanimator --allow-unconfined COMMAND runs them anyway: checks then run as you, able to read your home directory and Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their session or outlived a Reanimator killed outright
+Mode:    not executed — this runner cannot prove that checks are confined to their workspace (Apple's `container` is not installed (not found in a root-owned system directory: …)); reanimator --allow-unconfined COMMAND runs them anyway: checks then run as you, able to read your home directory and Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their session or outlived a Reanimator killed outright
 
 $ reanimator --allow-unconfined baseline --execute
-Mode:    executed (bounded, read-only; network not restricted; the balanced posture's package-registry allowlist is advisory; not confined (Apple's `container` is not installed): checks ran as you, able to read your home directory and Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their session or outlived a Reanimator killed outright; limits per process 1800s CPU, 1024 open files; no memory (address space) or process count limit here; not limited: memory across processes, disk in the workspace)
+Mode:    executed (bounded, read-only; network not restricted; the balanced posture's package-registry allowlist is advisory; not confined (Apple's `container` is not installed (not found in a root-owned system directory: …)): checks ran as you, able to read your home directory and Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their session or outlived a Reanimator killed outright; limits per process 1800s CPU, 1024 open files; no memory (address space) or process count limit here; not limited: memory across processes, disk in the workspace)
 ```
 
 Other formats: `--format check` (the GitHub Check surface) and `--format json`.

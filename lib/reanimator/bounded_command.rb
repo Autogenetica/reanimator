@@ -35,6 +35,8 @@ module Reanimator
     # the time bound fires. The pipe is still drained past the cap so the child
     # never blocks on a full pipe; only accumulation stops.
     MAX_OUTPUT_BYTES = 1 << 20 # 1 MiB
+    # Ends output that was cut at that cap.
+    TRUNCATED = "\n...[output truncated]"
     READ_CHUNK = 16_384
 
     # started - for a confined command, whether its confinement reported the
@@ -90,7 +92,7 @@ module Reanimator
         out_and_err.close
       end
 
-      output << "\n...[output truncated]" if truncated
+      output << TRUNCATED if truncated
 
       status = wait_thread.value
       Result.new(
