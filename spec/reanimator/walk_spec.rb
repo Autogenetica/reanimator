@@ -27,10 +27,10 @@ RSpec.describe Reanimator::Walk do
     second = Thread.new do
       first_in.pop
       described_class.remember("/b") { second_in << 1 and first_out.pop }
-      2.times.map { |n| described_class.fetch("/a", :x) { [n.to_s] } }
+      %w[/a /b].flat_map { |root| 2.times.flat_map { |n| described_class.fetch(root, :x) { ["#{root}#{n}"] } } }
     end
     first.join(5)
-    expect(second.value).to eq([["0"], ["1"]])
+    expect(second.value).to eq(%w[/a0 /a1 /b0 /b1])
   end
 
   it "keeps the searches of a run's checkout, not those of its copy" do
