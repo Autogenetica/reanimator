@@ -46,6 +46,8 @@ module Reanimator
     def mode
       return boundary.mode if boundary
 
+      return ExecutionBoundary::DISABLED if execution_withheld?
+
       executed? ? "executed; how its checks were held was not recorded" : "read-only (planned)"
     end
 

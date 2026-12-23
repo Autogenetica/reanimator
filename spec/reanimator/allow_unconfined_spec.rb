@@ -104,6 +104,44 @@ RSpec.describe "running checks where they cannot be confined" do
     Dir.chdir(top) { expect { expect(cli("portfolio", "pkg", "--execute").last).to eq(1) }.to output(/named --execute/).to_stderr }
   end
 
+  # Round 2: Thor reads an option on any line of a word, and `true` or `T`
+  # after one as its value, even after --no-.
+  it "is not given by a name that holds an option on another line, or stands where a value could" do
+    names = ["x\n--allow-unconfined", "y\n--execute", "z\n--allow-unconfined=", "T", "true", "F"]
+    top = make_repo(files: names.to_h { |name| ["#{name}/.reanimator.yml", contract] })
+    globs = [names, names.map { |name| "./#{name}" }, names.map { |name| "#{name}/" }, names.map { |name| "#{top}/#{name}" }]
+    Dir.chdir(top) do
+      globs.each do |given|
+        expect(cli("portfolio", *given).first).to include("Mode: read-only (planned)", "6 repositories")
+        [["--execute"], ["--execute", "--no-allow-unconfined"], ["--execute", "--"]].each do |options|
+          output, status = cli("portfolio", *options, *given)
+          expect(output).to include("Mode: not executed", "6 repositories")
+          expect(status).to eq(2)
+        end
+        expect(cli("portfolio", "--allow-unconfined", "--no-execute", *given).first).to include("Mode: read-only (planned)")
+      end
+    end
+    expect(File.exist?(ran)).to be(false)
+  end
+
+  it "says how a commissioned agent's checks were held, and why nothing ran where execution is disabled" do
+    expect(cli("commission", "--allow-unconfined").first).to match(/^Mode: executed .*not confined/)
+    Reanimator.configuration.allow_execution = false
+    path = make_repo(files: {".reanimator.yml" => contract})
+    [["baseline", path], ["baseline", path, "--format", "check"], ["gates", *family]].each do |command|
+      output, status = cli(*command, "--execute")
+      expect(output).to include("not executed — execution is disabled (REANIMATOR_ALLOW_EXECUTION=false"), command.join(" ")
+      expect(status).to eq(2)
+    end
+  end
+
+  it "reports a bad setting as itself" do
+    allow(Reanimator).to receive(:configuration).and_raise(ArgumentError, "invalid value")
+    expect { cli("version") }.not_to raise_error
+    expect { cli("baseline", "/x") }.to raise_error(ArgumentError, "invalid value")
+    RSpec::Mocks.space.proxy_for(Reanimator).reset
+  end
+
   it "ends with the command it was given to, in one process too" do
     path = make_repo(files: {".reanimator.yml" => contract})
     expect(cli("baseline", path, "--execute", "--allow-unconfined").first).to include("not confined")

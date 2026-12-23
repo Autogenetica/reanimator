@@ -91,7 +91,7 @@ module Reanimator
       end
 
       def planned(gate, check)
-        result(gate, :planned, detail: "Would run #{check} in #{gate.requires_repository}.")
+        result(gate, :planned, mode: (ExecutionBoundary::DISABLED if execute), detail: "Would run #{check} in #{gate.requires_repository}.")
       end
 
       def missing(gate, detail)

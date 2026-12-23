@@ -17,6 +17,7 @@ module Reanimator
           "Readiness: #{@report.readiness.to_s.upcase}",
           "Capabilities: #{present(@report.capabilities)}"
         ]
+        lines << "Mode: #{@report.mode}" if @report.mode
         lines << objective_line if @report.objective
         lines << telemetry_line unless @report.readiness == :unavailable
         lines << "Reason: #{@report.reason}" if @report.reason

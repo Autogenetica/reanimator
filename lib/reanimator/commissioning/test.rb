@@ -139,7 +139,8 @@ module Reanimator
           cost_usd: result&.cost_usd || 0.0,
           latency_s: result&.latency_s || 0.0,
           tool_use: result&.tool_use || [],
-          network: result&.network || []
+          network: result&.network || [],
+          mode: (post || pre)&.mode
         )
       end
     end

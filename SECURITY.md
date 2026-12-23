@@ -209,9 +209,9 @@ disclosure timeline.
   - `balanced` and `custom` confine where it is proven and otherwise refuse
     too, unless you pass `--allow-unconfined` for that run. Neither a
     repository's contract nor an environment variable can give that
-    permission, nor a file named like the option that `*` expands to, and it
+    permission, nor a file name that `*` puts on the command line, and it
     overrides neither `strict`, `local` nor declared secrets. Checks then run unconfined, and the `Mode:` line says so, in the
-    reports of `baseline`, `portfolio`, `gates` and `repair`. Such a check runs as
+    reports of `baseline`, `portfolio`, `gates`, `repair` and `commission`. Such a check runs as
     you, can read your home directory and Reanimator's own environment
     (`/proc/<ppid>/environ`, `ps eww`), write outside its copy and signal
     your processes, and a process it starts in a session of its own can

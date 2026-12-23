@@ -53,6 +53,9 @@ module Reanimator
       "#{egress.reason}; #{confinement.reason}; #{limits.describe(confined: confinement.confined?)}"
     end
 
+    # Why nothing ran though it was asked to, with no boundary to ask.
+    DISABLED = "not executed — execution is disabled (REANIMATOR_ALLOW_EXECUTION=false, or configuration.allow_execution)"
+
     # What a run held by this did, as a report's Mode line states it.
     def mode = refused? ? "not executed — #{refusal}" : "executed (bounded, read-only; #{summary})"
 

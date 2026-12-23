@@ -91,8 +91,9 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   system programs such as `mount`; the same for `TMPDIR`; the Mode line must
   still say confined. (#36 r7 to r9) Since `--allow-unconfined`, such a run
   must refuse; look for a way that a repository, or its `.envrc`, gives that
-  permission itself. A directory named as the option did, through `*`.
-  (#40 r1)
+  permission itself. Commit names that `*`, `./*`, `*/` or an
+  absolute glob puts on the command line: the option itself, one with it on
+  a second line, `true`, `T`, `--`. (#40 r1, r2)
 - **Something records a path that confinement moved.** Test: run what
   ordinary tools write into a checkout and outside it that names the
   checkout (configs, `activate`, shims, `.pth`, shebangs), and compare with

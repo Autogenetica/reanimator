@@ -86,7 +86,7 @@ module Reanimator
     # running unconfined, so it is named first.
     def remedy(failure)
       return "; to confine them, run Reanimator as an ordinary user" if Process.uid.zero? && RUBY_PLATFORM.include?("linux") && !failure.include?("ordinary user")
-      return unless failure.include?("unshare failed")
+      return unless failure.match?(/\bunshare: /) # its own words differ by kernel and by what restricts it
 
       "; to confine them, allow unprivileged user namespaces on this host (on Ubuntu: " \
         "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0)"

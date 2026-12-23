@@ -659,7 +659,7 @@ module ReanimatorSafetyGuard
       elsif Command::DETACHING.include?(name) then "detaching a process escapes the session's limits and cleanup"
       elsif name == "ulimit" && args.any? { |arg| !arg.match?(/\A-[a-zA-Z]+\z/) }
         "changing resource limits is not allowed"
-      elsif name == "reanimator" && args.any?(/\A--allow[-_]unconfined(=|\z)/)
+      elsif name == "reanimator" && args.any?(/\A--(allow[-_]unconfined(=|\z)|(no|skip)[-_]allow[-_]unconfined=)/)
         "running repository code unconfined is the owner's decision, never an agent's"
       elsif %w[orb orbctl].include?(name) && args.first == "config" && ![nil, "show", "get"].include?(args[1])
         "sandbox runtime settings are the owner's to change"

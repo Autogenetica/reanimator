@@ -53,7 +53,12 @@ RSpec.describe Reanimator::Confinement do
       restricted = unproven("unshare: unshare failed: Operation not permitted")
       %i[balanced strict].each { |name| expect(described_class.for(posture(name), proof: restricted).reason).to include("on Ubuntu: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0") }
       expect(described_class.for(posture(:balanced), proof: restricted).reason).to match(/sysctl.*--allow-unconfined/)
-      expect(described_class.for(posture(:balanced), proof: unproven("no Linux namespaces on arm64-darwin")).reason).not_to include("sysctl")
+      ["unshare: write failed /proc/self/uid_map: Operation not permitted", "unshare: cannot change root filesystem propagation: Permission denied"].each do |ubuntu|
+        expect(described_class.for(posture(:balanced), proof: unproven(ubuntu)).reason).to include("sysctl")
+      end
+      ["no Linux namespaces on arm64-darwin", "unshare not found in a root-owned system directory"].each do |other|
+        expect(described_class.for(posture(:balanced), proof: unproven(other)).reason).not_to include("sysctl")
+      end
       stub_const("RUBY_PLATFORM", "x86_64-linux")
       allow(Process).to receive(:uid).and_return(0)
       expect(described_class.for(posture(:balanced), proof: restricted).reason).to match(/run Reanimator as an ordinary user; --allow-unconfined/)

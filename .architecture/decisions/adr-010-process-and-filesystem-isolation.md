@@ -99,9 +99,12 @@ read the submit step's token.
    - **Only the user gives it, for one run.** Not the contract, which is the
      repository's, nor an environment variable, which its `.envrc` may set
      (one that sets `RUBYLIB` runs code before Reanimator does, which nothing
-     here can stop), nor a committed directory named `--allow-unconfined`,
-     which `portfolio *` passes as the option: an option that is also a name
-     in the current directory stops the command.
+     here can stop), nor a committed file name. `portfolio *` passes names as
+     words, and Thor took one named `--allow-unconfined` for the option, then
+     (review, round 2) one with it on its second line, and one named `T` for
+     the value of the option before. So Reanimator settles what is an option
+     before Thor sees it (`CommandLine`): a word that starts with a dash and
+     is no name in the current directory. Every other goes after `--`.
      It overrides neither `strict`, `local` nor declared secrets, and the
      refusal says so. The library has `configuration.allow_unconfined`.
    - **One rule for every command that runs a check,** `commission` included,
