@@ -38,8 +38,8 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
 
       expect(argv).to include("--read-only")
       expect(pairs(argv, "--mount")).to eq([
-        "type=tmpfs,target=/tmp,size=2048m", "type=tmpfs,target=/var/tmp,size=2048m",
-        "type=tmpfs,target=/home/reanimator,size=2048m",
+        "type=tmpfs,target=/tmp,size=1024m", "type=tmpfs,target=/var/tmp,size=256m",
+        "type=tmpfs,target=/home/reanimator,size=256m",
         "type=bind,source=#{File.realpath(workspace)},target=#{File.realpath(workspace)}"
       ])
       expect(argv).not_to include("-v", "--volume", "--ssh", "--publish-socket", "--rosetta", "--virtualization")
@@ -238,6 +238,7 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
     expect(ended.call(137, "working\n#{described_class::ENDED} 137\n")).to be_nil
     expect(ended.call(137, "x#{Reanimator::BoundedCommand::TRUNCATED}")).to include("too much to tell")
     expect(ended.call(1, "1 failure")).to be_nil
+    expect(ended.call(1, "write error: No space left on device")).to include("ran out of space")
   end
 
   it "says the check ran on Linux arm64 in a VM of its own, not on macOS" do
@@ -247,7 +248,7 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
 
   it "states the limits per check and per process as they hold in the VM" do
     expect(backend.describe_limits(limits)).to eq("limits per check (its VM) 4 CPUs, 2048 MiB of memory for its " \
-      "processes and its /tmp, /var/tmp and home together, 64 processes; per process 60s CPU, 256 open files; " \
+      "processes and its /tmp (half of it at most), /var/tmp and home (an eighth each) together, 64 processes; per process 60s CPU, 256 open files; " \
       "not limited: disk in the workspace, and in the log `container` keeps of its output while it runs")
   end
 
@@ -454,6 +455,18 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
 
       result = bounded.run("(for i in $(seq 5); do sleep 1 & done; wait); exit 1", workspace: workspace, origin: workspace, timeout: 30)
       expect(bounded.unproven(result)).to be_nil
+    end
+
+    # Review of #34, round 6: each could fill the VM's memory, which stalled or
+    # ended it, and the code was blamed for the time that took.
+    it "tells scratch space that is full from code that fails, and keeps the VM alive for it" do
+      bounded = boundary(limits: Reanimator::ResourceLimits.new(memory_mb: 256))
+      fill = "for d in /tmp /var/tmp $HOME; do head -c 300000000 /dev/zero > $d/a; done; echo filled; exit 1"
+      result = bounded.run(fill, workspace: workspace, origin: workspace, timeout: 20)
+
+      expect(result).not_to be_timed_out
+      expect(result.output).to include("filled")
+      expect(bounded.unproven(result)).to include("ran out of space")
     end
 
     it "holds a memory hog to the VM's memory, and calls that an error naming the limit per check" do

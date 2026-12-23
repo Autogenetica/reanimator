@@ -745,7 +745,7 @@ What `container run` is given:
   of the checkout are not put back, since nothing behind them is shared. No home, no credential file, no socket; the probe proves the
   workspace is the VM's only virtiofs (or 9p, or FUSE) mount.
 - `--read-only` root; tmpfs `/tmp`, `/var/tmp` and `/home/reanimator`
-  (`HOME`), each sized to `memory_mb`.
+  (`HOME`), of a half, an eighth and an eighth of `memory_mb`.
 - `--masked-path` over each declared secret inside the copy.
 - `--uid`/`--gid` of the invoking user, `--cap-drop ALL`, no `-t`, no
   `--ssh`, `--interactive` only to hand over the started line.
@@ -855,7 +855,11 @@ How it is decided, run and ended:
      container's `memory.max` are `memory_mb`, and the tmpfs scratch
      directories count against it; `nproc` counts only the check's own
      processes in its VM. Running out of memory is read from the cgroup's
-     `oom_kill` count, which the waiter reports.
+     `oom_kill` count, which the waiter reports. The scratch directories
+     together stay below that memory: when each could fill it, a full `/tmp`
+     stalled the VM or ended it before anything could say why, and the code
+     was blamed. One that is full says "No space left on device", which is
+     read as a limit met.
    - CPU time and open files are per process (`--ulimit`), CPU with the same
      5 s grace before SIGKILL.
    - 4 CPUs.

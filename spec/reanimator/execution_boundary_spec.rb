@@ -279,7 +279,7 @@ RSpec.describe Reanimator::ExecutionBoundary do
 
       expect(result.result_for(:suite)).to be_verified
       expect(mode(result)).to include("bundle --version >/dev/null 2>&1; true could not be confined here, or " \
-        "failed so, and ran unconfined, without the confinement and the limits above: checks ran as you")
+        "failed so, and ran unconfined, outside all confinement: checks ran as you")
     end
 
     it "refuses it even under balanced once the contract declares secrets" do
@@ -349,7 +349,9 @@ RSpec.describe Reanimator::ExecutionBoundary do
 
       expect(result.result_for(:b).status).to eq(:failed)
       expect(%i[a c d].map { |id| result.result_for(id).status }).to all(eq(:verified))
-      expect(mode(result)).to include("touch built; echo ${HELD:-mac} >> who, [ -e left ]")
+      expect(mode(result)).to include("except for the checks named below, confined to its workspace")
+        .and include("[ -e left ] || { touch left; exit 1; }, [ -e built ]")
+        .and include("before them, unconfined too, to prepare their copy: touch built; echo ${HELD:-mac} >> who)")
       expect(backend.calls.size).to eq(4)
       expect(Dir.children(root)).to eq([".reanimator.yml"])
       expect(Dir.glob(File.join(Dir.tmpdir, "reanimator-iso*")).select { |dir| File.exist?("#{dir}/built") }).to be_empty
@@ -380,6 +382,7 @@ RSpec.describe Reanimator::ExecutionBoundary do
         first, second = 2.times.map { boundary.run("echo ran >> a", workspace: workspace, origin: workspace, timeout: 5) }
         expect(first.refused).to include("could not be removed")
         expect(second.refused).to include("an earlier check's virtual machine could not be removed")
+        expect(second.refused).to include("container ls -a").and satisfy { |said| !said.include?("--allow-unconfined") }
         expect(File.read("#{workspace}/a").scan("ran").size).to eq(1)
       end
       expect(File.exist?("#{kept}/a")).to be(true)
@@ -414,6 +417,13 @@ RSpec.describe Reanimator::ExecutionBoundary do
       network_namespace(nil)
       holding
       expect(mode(baseline(:strict, run: "bundle exec true"))).to eq("Mode:    not executed — no check could be held: bundle exec true could not be confined here and was not run")
+    end
+
+    it "claims no confinement where every check ran without it" do
+      holding
+      said = mode(baseline(:balanced, run: "bundle --version >/dev/null 2>&1; true"))
+      expect(said).to include("no check's result is of a confined run").and include("outside all confinement")
+      expect(said).not_to include("confined to its workspace by a stand-in")
     end
 
     it "names the check that was not run beside those that ran" do

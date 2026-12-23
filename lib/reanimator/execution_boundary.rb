@@ -74,6 +74,8 @@ module Reanimator
       @not_run = []
       @unsettled = false
       @only_there = []
+      @replayed = []
+      @held = 0
       @ran = 0
     end
 
@@ -86,7 +88,7 @@ module Reanimator
 
     # What held for the checks that ran, as the report's Mode line states it.
     def summary
-      [egress.reason, confinement.reason, limits_held, *unconfined_note, *not_run_note].join("; ")
+      [egress.reason, *held_note, *unconfined_note, *not_run_note].join("; ")
     end
 
     # Why nothing ran though it was asked to, with no boundary to ask.
@@ -129,7 +131,8 @@ module Reanimator
 
     # Why nothing more runs in a copy: a check's container could not be
     # removed, and may still be writing there.
-    UNSETTLED = "an earlier check's virtual machine could not be removed and may still be writing to the same copy"
+    UNSETTLED = "an earlier check's virtual machine could not be removed and may still be writing to the same copy " \
+      "(see `container ls -a`)"
 
     # Whether something a check started may still be writing to its copy,
     # which then must not be removed under it.
@@ -160,6 +163,7 @@ module Reanimator
       outcome = within(command, workspace, origin, timeout, env, held: confined?) unless why
       once_more = why || (may_run_unconfined? && fails_elsewhere?(outcome))
       unless once_more
+        @held += 1
         @only_there << command if outcome.success? && hook?(:elsewhere)
         return outcome
       end
@@ -167,7 +171,7 @@ module Reanimator
       # This check cannot be held here, or failed on another system than the
       # user's, and the user allowed an unconfined run: it runs as an
       # unconfined check does, and the Mode line says so.
-      workspace = here(workspace) { |copy, earlier| unconfined << earlier and within(earlier, copy, origin, timeout, env, held: false) }
+      workspace = here(workspace) { |copy, earlier| @replayed << earlier and within(earlier, copy, origin, timeout, env, held: false) }
       unconfined << command
       within(command, workspace, origin, timeout, env, held: false)
     end
@@ -285,7 +289,8 @@ module Reanimator
       refused = if needs
         "Not run: the #{needs} requires checks confined to their workspace, and this one cannot be confined here: #{why}."
       else
-        "Not run: this check cannot be confined here: #{why}. reanimator --allow-unconfined COMMAND runs it anyway: it then runs #{Confinement.reach}."
+        "Not run: this check cannot be confined here: #{why}." \
+          "#{" reanimator --allow-unconfined COMMAND runs it anyway: it then runs #{Confinement.reach}." unless unsettled?}"
       end
       BoundedCommand::Result.new(success: false, output: "", duration: 0, timed_out: false, refused: refused)
     end
@@ -307,11 +312,21 @@ module Reanimator
 
     def scope = hook?(:limit_scope) ? confinement.backend.limit_scope : {}
 
+    # What held for the checks that ran confined, or for all where none ran
+    # otherwise. Where some did, it says that it is not of them.
+    def held_note
+      return [confinement.reason, limits_held] if unconfined.empty?
+      return ["no check's result is of a confined run"] if @held.zero?
+
+      ["except for the checks named below, #{confinement.reason}", limits_held]
+    end
+
     def unconfined_note
       return [] if unconfined.empty?
 
       ["#{Printable.line(unconfined.uniq.join(", "))} could not be confined here, or failed so, and ran unconfined, " \
-        "without the confinement and the limits above: #{Confinement.exposure}; #{limits.describe(confined: false)}"]
+        "outside all confinement: #{Confinement.exposure}; #{limits.describe(confined: false)}",
+        *("before them, unconfined too, to prepare their copy: #{Printable.line(@replayed.uniq.join(", "))}" if @replayed.any?)]
     end
 
     def not_run_note

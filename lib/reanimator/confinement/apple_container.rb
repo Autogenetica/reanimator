@@ -51,7 +51,12 @@ module Reanimator
 
       CPUS = 4
       GUEST_HOME = "/home/reanimator"
-      SCRATCH = ["/tmp", "/var/tmp", GUEST_HOME].freeze
+      # Private scratch space, and what part of the VM's memory each may take.
+      # Together less than the whole: files in them are in that memory, and
+      # one that could fill it stalled the VM, or ended it, before anything
+      # could say why.
+      SHARES = {"/tmp" => 2, "/var/tmp" => 8, GUEST_HOME => 8}.freeze
+      SCRATCH = SHARES.keys.freeze
       # What the VM runs on, where no checkout can stand.
       SYSTEM = %w[/bin /sbin /lib /usr/bin /usr/lib /usr/local/bin /usr/local/lib /etc /proc /sys /dev /run /tmp /var/tmp].freeze
 
@@ -163,6 +168,9 @@ module Reanimator
         if [ "$status" -ne 0 ] && [ "$peak" -ge "$limit" ]; then
           echo 'reanimator-confinement: the check met its process limit (fork: Resource temporarily unavailable)' >&2
         fi
+        [ "$status" -eq 0 ] || df -P #{SCRATCH.join(" ")} 2>/dev/null | while read -r _ _ _ free _; do
+          [ "$free" != 0 ] || echo 'reanimator-confinement: the check filled its scratch space (No space left on device)' >&2
+        done
         [ "$status" -lt 128 ] || echo "#{ENDED} $status" >&2
         if [ "$status" -ne 0 ] && grep -q '^oom_kill [1-9]' /sys/fs/cgroup/memory.events 2>/dev/null; then
           echo 'reanimator-confinement: the check ran out of memory' >&2
@@ -204,7 +212,7 @@ module Reanimator
       # check, CPU time and open files each process.
       def describe_limits(limits)
         "limits per check (its VM) #{CPUS} CPUs, #{limits[:memory_mb]} MiB of memory for its processes and its " \
-          "/tmp, /var/tmp and home together, #{limits[:processes]} processes; per process #{limits[:cpu_seconds]}s " \
+          "/tmp (half of it at most), /var/tmp and home (an eighth each) together, #{limits[:processes]} processes; per process #{limits[:cpu_seconds]}s " \
           "CPU, #{limits[:open_files]} open files; not limited: disk in the workspace, and in the log " \
           "`container` keeps of its output while it runs"
       end
@@ -253,7 +261,11 @@ module Reanimator
       # Why a check that started says nothing of the code: its VM, or the
       # `container` that ran it, was ended from outside; or nil. Output that
       # was cut may have lost what the VM said, and then it cannot be told.
+      # Nor does one that filled its scratch space, which is a limit of the VM's.
       def lost(outcome)
+        if outcome.output.match?(/No space left on device|ENOSPC/)
+          return "The check ran out of space, which in its virtual machine is a part of security.limits.memory_mb, so whether the code works is unknown."
+        end
         return unless outcome.signal || outcome.exit_code.to_i >= 128
         return if outcome.output.include?(ENDED)
         return "The check printed too much to tell whether it or its virtual machine was ended." if outcome.output.end_with?(BoundedCommand::TRUNCATED)
@@ -306,7 +318,7 @@ module Reanimator
           "--ulimit", "nproc=#{limits[:processes]}:#{limits[:processes]}",
           *(net ? %w[--network none --no-dns] : []),
           # The copy last, since the checkout it stands for may be in /tmp.
-          *SCRATCH.flat_map { |dir| ["--mount", "type=tmpfs,target=#{dir},size=#{limits[:memory_mb]}m"] },
+          *SHARES.flat_map { |dir, part| ["--mount", "type=tmpfs,target=#{dir},size=#{limits[:memory_mb] / part}m"] },
           "--mount", "type=bind,source=#{real(workspace)},target=#{place}",
           *masked(workspace, place, secrets, host).flat_map { |path| ["--masked-path", path] },
           "--workdir", place,
