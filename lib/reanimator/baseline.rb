@@ -194,6 +194,7 @@ module Reanimator
         repository: repository.full_name,
         state: state.to_sym,
         executed: executed?,
+        mode: mode,
         egress: egress&.mode,
         confinement: confinement&.mode,
         generated_at: generated_at.iso8601,

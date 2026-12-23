@@ -40,7 +40,7 @@ RSpec.describe Reanimator::Confinement do
 
         expect(decision).to be_refused
         expect(decision.reason).to eq("this runner cannot prove that checks are confined to their workspace (no Linux namespaces on " \
-          "arm64-darwin); --allow-unconfined, right after the command, runs them anyway: checks then run as you, able to read your home directory and " \
+          "arm64-darwin); reanimator --allow-unconfined COMMAND runs them anyway: checks then run as you, able to read your home directory and " \
           "Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their " \
           "session or outlived a Reanimator killed outright")
       end
@@ -61,7 +61,7 @@ RSpec.describe Reanimator::Confinement do
       end
       stub_const("RUBY_PLATFORM", "x86_64-linux")
       allow(Process).to receive(:uid).and_return(0)
-      expect(described_class.for(posture(:balanced), proof: restricted).reason).to match(/run Reanimator as an ordinary user; --allow-unconfined/)
+      expect(described_class.for(posture(:balanced), proof: restricted).reason).to match(/run Reanimator as an ordinary user; reanimator --allow-unconfined/)
     end
 
     it "lets no permission override a posture or a contract that requires confinement" do

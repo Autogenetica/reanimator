@@ -121,7 +121,7 @@ RSpec.describe ReanimatorSafetyGuard do
       ["unconfined", ["reanimator baseline x --execute --allow-unconfined", "bundle exec exe/reanimator baseline --allow-unconfined",
         "reanimator baseline $(pwd) --execute --allow-unconfined", "ruby -Ilib exe/reanimator baseline --allow-unconfined",
         "reanimator baseline x --execute --allow_unconfined", "reanimator baseline x --execute --allow-unconfined=true",
-        "reanimator baseline x --execute --no-allow-unconfined=true"]],
+        "reanimator --allow-unconfined baseline x --execute", "ls | xargs bundle exec reanimator --allow-unconfined repair"]],
       ["owner's to change", ["orb config set cpu 12", "orbctl config set cpu 12", "orb config reset"]],
       ["safety settings", ["echo x > ~/.claude/settings.json", "echo x >> .claude/settings.local.json", "echo x &> .claude/settings.json",
         "echo x>.claude/settings.json", "cat x | tee ~/.claude/settings.json",

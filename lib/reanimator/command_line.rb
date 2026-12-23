@@ -13,9 +13,10 @@ module Reanimator
   #
   # A script that splits names on spaces (`ls | xargs`, `$(ls)`) makes words
   # of its own out of one name, which nothing here can tell from the user's.
-  # Two things narrow that: an option stops the command if a name in the
-  # current directory holds it, and the one that permits an unconfined run
-  # counts only right after the command, where such words seldom land.
+  # An option stops the command if a name in the current directory holds it,
+  # which catches most. The one that matters, the permission to run checks
+  # unconfined, is not taken from there at all: it goes before the command,
+  # and what a shell or a script makes of file names comes after it.
   module CommandLine
     # The command line cannot be told from file names, or cannot be read.
     class Unclear < Error; end
@@ -26,17 +27,29 @@ module Reanimator
 
     BOOLEAN = {nil => "true", "true" => "true", "false" => "false"}.freeze
 
+    # Before the command, and only so.
+    PERMISSION = "--allow-unconfined"
+    SPELLINGS = /\A--(?:(?:no|skip)[-_])?allow[-_]unconfined(?:=|\z)/
+
     module_function
+
+    # @param given [Array<String>] the words after the program's name
+    # @return [Array(Boolean, Array<String>)] whether they start with the
+    #   permission, and the rest
+    def permission(given)
+      return [false, given] unless given.first&.match?(/\A--allow[-_]unconfined\z/)
+
+      refuse_a_file(given.first)
+      [true, given.drop(1)]
+    end
 
     # @param given [Array<String>] the words after the program's name
     # @param booleans [Array<String>] the options that are on or off, as Thor
     #   names them (`allow_unconfined`)
     # @param valued [Array<String>] those that take a value
-    # @param leading [Array<String>] those that count only as the first word
-    #   after the command
     # @return [Array<String>] the same command, its options, `--`, its paths
     # @raise [Unclear]
-    def separate(given, booleans:, valued:, leading: [])
+    def separate(given, booleans:, valued:)
       command, *rest = given
       return given if command.nil? || command.start_with?("-") # Thor's own, such as --version
 
@@ -47,8 +60,6 @@ module Reanimator
         next paths << word if word == "-" || !word.start_with?("-")
 
         options << option(word, rest, booleans, valued, command)
-        misplaced = leading.map { |name| "#{switch(name)}=true" }.include?(options.last) && (options.size > 1 || paths.any?)
-        refuse_misplaced(word, command) if misplaced
       end
       [command, *options, *(paths.empty? ? [] : ["--", *paths])]
     end
@@ -56,6 +67,8 @@ module Reanimator
     def option(word, rest, booleans, valued, command)
       refuse_a_file(word)
       raise Unclear, "#{command} cannot take #{Printable.text(word)}, which is not text." unless word.valid_encoding?
+
+      refuse_misplaced(command) if word.match?(SPELLINGS)
 
       said = OPTION.match(word)
       name = said && said[:name].tr("-", "_")
@@ -88,9 +101,9 @@ module Reanimator
       nil
     end
 
-    def refuse_misplaced(word, command)
-      raise Unclear, "#{word} counts only right after the command, so that no file name can be taken for it. Nothing was run. " \
-        "Write: reanimator #{Printable.text(command)} #{word} ..."
+    def refuse_misplaced(command)
+      raise Unclear, "#{PERMISSION} counts only before the command, where no file name can be taken for it. Nothing was run. " \
+        "Write: reanimator #{PERMISSION} #{Printable.text(command)} ..."
     end
   end
 end

@@ -28,8 +28,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `local` now *require* confinement and refuse to execute where it cannot be
   proven (macOS, or Linux without unprivileged user namespaces), as they
   already did for denied egress. **`balanced` and `custom` refuse there too,
-  unless you pass `--allow-unconfined`** to `baseline`, `portfolio`, `gates`,
-  `repair` or `commission` (or set `configuration.allow_unconfined`); the
+  unless you allow it before the command**, as in `reanimator
+  --allow-unconfined baseline --execute` (or set
+  `configuration.allow_unconfined`). It applies to `baseline`, `portfolio`,
+  `gates`, `repair` and `commission`; the
   `Mode:` line then says that checks ran unconfined. On a Mac, executing
   checks needs that flag until macOS confinement is built.
 - **`gates` exits 2** when an edge broke, or was not proven under `--execute`,
@@ -38,6 +40,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The command line is read more strictly.** An option that the command does
   not have is refused, where it was read as a path. An option that is on or
   off takes no separate value (`--execute true`), only `=true` or `=false`.
+  One that takes a value needs one (`--name ''` and a bare `--format` are
+  refused), and none may be a name in the current directory.
 - `--format check` and the job summary say how checks were held, or why none
   ran.
   `portfolio --execute`, `gates --execute` and `repair` print that line too.

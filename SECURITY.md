@@ -211,10 +211,8 @@ disclosure timeline.
     repository's contract nor an environment variable can give that
     permission, nor a file name that `*` puts on the command line, and it
     overrides neither `strict`, `local` nor declared secrets. It counts only
-    right after the command (`reanimator baseline --allow-unconfined ...`).
-    A script that splits file names on spaces can still make one of its words
-    out of a hostile name: `find ... | xargs -n1 reanimator repair` over
-    names from other directories. Use `-print0` and `xargs -0`. Checks then run unconfined, and the `Mode:` line says so, in the
+    before the command (`reanimator --allow-unconfined baseline`), since what
+    a glob or a script makes of file names comes after it. Checks then run unconfined, and the `Mode:` line says so, in the
     reports of `baseline`, `portfolio`, `gates`, `repair` and `commission`. Such a check runs as
     you, can read your home directory and Reanimator's own environment
     (`/proc/<ppid>/environ`, `ps eww`), write outside its copy and signal

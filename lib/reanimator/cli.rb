@@ -21,32 +21,67 @@ module Reanimator
 
     def self.exit_on_failure? = true
 
-    # Offered by every command that runs checks.
-    def self.unconfined_option
-      option :allow_unconfined, type: :boolean, default: false,
-        desc: "Run checks even where they cannot be confined: they run as you, able to read your files"
+    # What comes before the command, so it is no option of one.
+    PERMISSION_HELP = "#{CommandLine::PERMISSION}, before the command, runs checks even where they cannot be confined: " \
+      "they run as you, able to read your files."
+    RUN_CHECKS = %w[baseline portfolio gates repair commission].freeze
+
+    def self.help(shell, subcommand = false)
+      super
+      shell.say("#{PERMISSION_HELP} It applies to: #{RUN_CHECKS.join(", ")}.")
     end
-    private_class_method :unconfined_option
+
+    def self.command_help(shell, name)
+      super
+      shell.say("\n#{PERMISSION_HELP}") if RUN_CHECKS.include?(normalize_command_name(name))
+    end
 
     # Thor asks `stty` and `tput`, found through PATH, how wide the terminal
     # is before it prints help, and a relative entry there leads into the
     # repository. It is told instead.
     def self.start(given = ARGV, config = {})
       ENV["THOR_COLUMNS"] ||= terminal_columns.to_s
-      booleans, valued = options_by_kind(given.first)
-      super(CommandLine.separate(given, booleans: booleans, valued: valued, leading: %w[allow_unconfined]), config)
+      permitted, given = CommandLine.permission(given)
+      permitting_unconfined(permitted) { super(options_settled(given), config) }
     rescue CommandLine::Unclear => e
       ActionsSurface.print_report("reanimator: #{e.message}", out: $stderr)
       exit EXIT_ERROR
     end
 
+    # A command that is none is Thor's to name, with what was meant.
+    def self.options_settled(given)
+      return given if commands_named(given.first).empty?
+
+      booleans, valued = options_by_kind(given.first)
+      CommandLine.separate(given, booleans: booleans, valued: valued)
+    end
+
+    # The permission is given for this command line alone.
+    def self.permitting_unconfined(given)
+      return yield unless given
+
+      configuration = Reanimator.configuration
+      before = configuration.allow_unconfined
+      begin
+        configuration.allow_unconfined = true
+        yield
+      ensure
+        configuration.allow_unconfined = before
+      end
+    end
+    private_class_method :options_settled, :permitting_unconfined
+
     # The options of a command, by its name or a beginning of it that Thor
     # takes for it: those that are on or off, and those that take a value.
     # @return [Array(Array<String>, Array<String>)]
     def self.options_by_kind(command)
-      named = command.to_s.tr("-", "_")
-      all_commands.select { |name, _| all_commands.key?(named) ? name == named : name.start_with?(named) }.values.flat_map { |command| command.options.values }
+      commands_named(command).flat_map { |found| found.options.values }
         .partition { |option| option.type == :boolean }.map { |options| options.map { |option| option.name.to_s }.uniq }
+    end
+
+    def self.commands_named(command)
+      named = command.to_s.tr("-", "_")
+      all_commands.select { |name, _| all_commands.key?(named) ? name == named : name.start_with?(named) }.values
     end
 
     def self.terminal_columns
@@ -106,7 +141,6 @@ module Reanimator
       each such criterion is annotated and the check is added to the job summary.
     DESC
     option :execute, type: :boolean, default: false, desc: "Actually run discovered checks (bounded, read-only)"
-    unconfined_option
     option :intent, desc: "Override the inferred lifecycle intent"
     option :format, default: "text", enum: %w[text check json], desc: "Output format"
     def baseline(path = Dir.pwd)
@@ -120,7 +154,6 @@ module Reanimator
 
     desc "portfolio [PATH...]", "Baseline several repositories into one report (Appendix A)"
     option :execute, type: :boolean, default: false, desc: "Actually run discovered checks (bounded, read-only)"
-    unconfined_option
     option :name, default: "portfolio", desc: "Portfolio name shown in the report header"
     def portfolio(*paths)
       guard do
@@ -152,7 +185,6 @@ module Reanimator
       providers report themselves unavailable until connected.
     DESC
     option :provider, default: "local", desc: "Provider to commission (local, codex, claude, amp)"
-    unconfined_option
     def commission
       guard do
         report = Reanimator.commission(provider: options[:provider].to_sym)
@@ -172,7 +204,6 @@ module Reanimator
     DESC
     option :provider, default: "local", desc: "Provider to use (local, codex, claude, amp)"
     option :task_class, default: "patch_dependency", desc: "Task class governing autonomy"
-    unconfined_option
     def repair(path = Dir.pwd)
       guard do
         run = Reanimator.repair(path, provider: options[:provider].to_sym, task_class: options[:task_class].to_sym)
@@ -244,7 +275,6 @@ module Reanimator
     DESC
     option :family, desc: "Limit to one family id"
     option :execute, type: :boolean, default: false, desc: "Actually run downstream checks (bounded, read-only)"
-    unconfined_option
     def gates(*paths)
       guard do
         paths = [Dir.pwd] if paths.empty?
@@ -377,22 +407,10 @@ module Reanimator
     # Turns library errors into a clean, single-line CLI failure instead of a
     # backtrace - the tool is for maintainers, not for reading stack traces.
     def guard
-      permitting_unconfined(options[:allow_unconfined]) { yield }
+      yield
     rescue Reanimator::Error => e
       alert("reanimator: #{e.message}")
       exit EXIT_ERROR
-    end
-
-    # The permission is given for this command alone.
-    def permitting_unconfined(given)
-      configuration = Reanimator.configuration
-      before = configuration.allow_unconfined
-      begin
-        configuration.allow_unconfined = before || given || false
-        yield
-      ensure
-        configuration.allow_unconfined = before
-      end
     end
   end
 end

@@ -99,20 +99,22 @@ read the submit step's token.
    - **Only the user gives it, for one run.** Not the contract, which is the
      repository's, nor an environment variable, which its `.envrc` may set
      (one that sets `RUBYLIB` runs code before Reanimator does, which nothing
-     here can stop), nor a committed file name. `portfolio *` passes names as
-     words, and Thor took one named `--allow-unconfined` for the option, then
-     (review, round 2) one with it on its second line, and one named `T` for
-     the value of the option before. So Reanimator settles what is an option
-     before Thor sees it (`CommandLine`): a word that starts with a dash and
-     is no name in the current directory. Every other goes after `--`, and
-     each option carries its value, since Thor looks for one past `--`.
-     Round 3 split a name on its spaces (`ls | xargs`, `$(ls)`), and no
-     program can tell those words from the user's. So the permission counts
-     only as the first word after the command, and stops the command if a
-     name in the current directory holds it. What is left is a script that
-     splits names from elsewhere and puts one first; `SECURITY.md` says so.
-     It overrides neither `strict`, `local` nor declared secrets, and the
-     refusal says so. The library has `configuration.allow_unconfined`.
+     here can stop), nor a committed file name. The permission goes *before*
+     the command, `reanimator --allow-unconfined baseline`, and is refused
+     after it. Whatever a glob or a script puts on a command line from file
+     names comes after the command the user typed, so none can stand there.
+     It was an option of each command first, and four review rounds made it
+     out of a committed name: one named so, one with it on a second line,
+     one split on its spaces by `ls | xargs`, one whose quotes `xargs`
+     removed. Each check of the word missed the next form of it.
+   - **The rest of the command line is settled before Thor sees it**
+     (`CommandLine`), since names could still stand for `--execute`, and
+     Thor reads an option on any line of a word and takes a directory named
+     `T` for the value of the one before. An option starts with a dash, is
+     one the command has, and is no name in the current directory; it is
+     given with its value; every other word goes after `--`. A script that
+     splits or unquotes names can still ask for `--execute` this way, which
+     runs only what can be confined.
    - **One rule for every command that runs a check,** `commission` included,
      though its fixture is Reanimator's own: a connected agent's patch runs in
      it.
