@@ -342,6 +342,16 @@ RSpec.describe Reanimator::ExecutionBoundary do
       expect(mode(baseline(:strict, run: "bundle exec true"))).to eq("Mode:    not executed — no check could be held: bundle exec true could not be confined here and was not run")
     end
 
+    it "names the check that was not run beside those that ran" do
+      holding
+      Reanimator.configuration.allow_unconfined = false
+      boundary = described_class.for(Reanimator::SecurityPosture[:balanced])
+      workspace = make_repo
+      ["true", "bundle exec\ntrue"].each { |command| boundary.run(command, workspace: workspace, origin: workspace, timeout: 5) }
+
+      expect(boundary.mode).to start_with("executed (").and end_with("; bundle exec true could not be confined here and was not run)")
+    end
+
     it "says what could not be proven with the network denied, where it could with it open" do
       network_namespace(nil)
       backend = ConfinementStub::HoldingBackend.new([])
