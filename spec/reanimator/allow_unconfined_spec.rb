@@ -199,6 +199,10 @@ RSpec.describe "running checks where they cannot be confined" do
     end
   end
 
+  it "prints no report with a control character in it, whichever field held it" do
+    expect { Reanimator::ActionsSurface.print_report("Mode: x\n\e[1A\rfoo\u009b2J\tbar") }.to output("Mode: x\n[1Afoo2J\tbar\n").to_stdout
+  end
+
   it "is asked for in one form, which any other is answered with" do
     [["--allow-unconfined=true", "baseline"], ["--no-allow-unconfined", "baseline"], ["--allow-unconfined", "--allow-unconfined", "baseline"], ["--allow-unconfined", "--execute", "baseline"]].each do |words|
       expect { expect(cli(*words).last).to eq(1) }.to output(/reanimator --allow-unconfined baseline --execute/).to_stderr
