@@ -34,13 +34,24 @@ module Reanimator
     # `--map-current-user` keeps the caller's uid inside the namespace; older
     # util-linux only offers `--map-root-user`, which still isolates the network.
     NAMESPACE_PREFIXES = [
-      %w[unshare --user --map-current-user --net],
-      %w[unshare --user --map-root-user --net]
+      %w[--user --map-current-user --net],
+      %w[--user --map-root-user --net]
     ].freeze
 
+    # What denied egress holds, and what it does not: a Unix socket on the
+    # filesystem is reached through a path, not a network interface, so a
+    # listener at /run/*.sock still answers. Confinement masks the system
+    # sockets that would be root on the host (Confinement::Linux::SOCKETS);
+    # the rest stay, since a check may need one (a test database's).
+    DENIED = "network egress denied by an empty network namespace, though Unix sockets on the filesystem other " \
+      "than the masked system ones stay reachable"
+
     # Passes only when the namespace really is empty: the sole interface listed
-    # in the process's own /proc/net/dev is loopback.
-    LOOPBACK_ONLY = %q(test "$(sed -n '3,$p' /proc/net/dev | cut -d: -f1 | tr -d ' ')" = lo)
+    # in the process's own /proc/net/dev, after its two header lines, is
+    # loopback. Shell builtins only, so no program found through a PATH can
+    # answer for it.
+    LOOPBACK_ONLY = "(n=0; while IFS= read -r line; do n=$((n + 1)); [ $n -gt 2 ] || continue; " \
+      "i=${line%%:*}; [ \"${i##* }\" = lo ] || exit 1; done < /proc/net/dev; [ $n -eq 3 ])"
 
     module_function
 
@@ -52,7 +63,7 @@ module Reanimator
       when :deny
         prefix = namespace.call
         if prefix
-          Decision.new(mode: :denied, prefix: prefix, reason: "network egress denied by an empty network namespace")
+          Decision.new(mode: :denied, prefix: prefix, reason: DENIED)
         else
           Decision.new(mode: :refused, prefix: nil, reason: refusal(posture))
         end
@@ -68,11 +79,22 @@ module Reanimator
     def namespace_prefix
       return @namespace_prefix if defined?(@namespace_prefix)
 
-      @namespace_prefix = linux? ? NAMESPACE_PREFIXES.find { |prefix| isolates?(prefix) } : nil
+      @namespace_prefix = linux? ? candidates.find { |prefix| isolates?(prefix) } : nil
+    end
+
+    # `unshare` and the probe's `sh` come from root-owned system directories
+    # ({SystemTools}), never PATH, where a relative entry leads into the
+    # repository and its own `bin/unshare` could fake the proof. The probe
+    # gets that PATH and nothing else of Reanimator's environment.
+    def candidates
+      unshare = SystemTools.path("unshare")
+      unshare ? NAMESPACE_PREFIXES.map { |args| [unshare, *args] } : []
     end
 
     def isolates?(prefix)
-      system(*prefix, "sh", "-c", LOOPBACK_ONLY, out: File::NULL, err: File::NULL) == true
+      sh = SystemTools.path("sh")
+      sh && system({"PATH" => SystemTools.search_path}, *prefix, sh, "-c", LOOPBACK_ONLY,
+        out: File::NULL, err: File::NULL, unsetenv_others: true) == true
     rescue SystemCallError
       false
     end

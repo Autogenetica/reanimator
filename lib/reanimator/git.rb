@@ -9,6 +9,9 @@ module Reanimator
   # git is absent or the command fails - a repository without git history is a
   # fact to record, not a crash.
   module Git
+    # Settings that keep a read-only command from running a program.
+    SAFE_CONFIG = %w[safe.bareRepository=explicit core.fsmonitor=false log.showSignature=false].flat_map { |setting| ["-c", setting] }.freeze
+
     module_function
 
     # @param root [String] repository working directory
@@ -109,11 +112,149 @@ module Reanimator
       out ? out.split("\n") : []
     end
 
+    # Names repositories this run reads, before any of them is read. What the
+    # user's environment leads to (PATH, GEM_HOME) can lie in one while git is
+    # asked about another: a second repository of a portfolio, or the
+    # disposable copy a repair is graded in.
+    def distrust(*paths)
+      paths.flatten.compact.each { |path| distrusted.concat(work_trees(path) - distrusted) if File.directory?(path.to_s) }
+    end
+
+    # Every work tree a repository of this run could have supplied something
+    # from: this one's, those named so far, and the one Reanimator was started
+    # in, which direnv may have set the environment for.
+    # @return [Array<String>]
+    def repositories(root)
+      here = work_tree(Dir.pwd)
+      here = nil unless File.exist?(File.join(here, ".git")) && !home?(here)
+      (work_trees(root) + distrusted + (here ? work_trees(here) : [])).uniq
+    end
+
+    # The user's PATH without what a repository could supply: a relative
+    # entry (`bin`), which resolves against the directory Reanimator runs in,
+    # and a directory in a work tree of this run, by the name given or the
+    # real one (direnv's `PATH_add bin`, in a monorepo at its top). Git gets
+    # it as its PATH too, for the helpers it runs.
+    # @return [Array<String>]
+    def trusted_path(root)
+      trees = repositories(root)
+      CheckEnvironment.entries(ENV.fetch("PATH", SystemTools.search_path)).select do |dir|
+        dir.start_with?("/") && [File.expand_path(dir), real(dir)].compact.none? { |place| held?(place, trees) }
+      end
+    rescue SystemCallError
+      []
+    end
+
+    # The user's git, or nil. A `git` that is itself a link into a repository
+    # is the repository's.
+    # @return [String, nil]
+    def executable(root)
+      trees = repositories(root)
+      trusted_path(root).map { |dir| File.join(dir, "git") }
+        .find { |path| File.file?(path) && File.executable?(path) && !held?(real(path), trees) }
+    rescue SystemCallError
+      nil
+    end
+
+    # Every work tree this directory belongs to, by the name given and the
+    # real one: its own, the main one a linked worktree was made from, the
+    # superproject of a submodule, and any that it lies in.
+    # @return [Array<String>]
+    def work_trees(root)
+      given = File.expand_path(root.to_s)
+      [given, File.realpath(given)].uniq.each_with_object([]) do |dir, seen|
+        tree = work_tree(dir)
+        add_with_owners((tree != dir && home?(tree)) ? dir : tree, seen)
+      end
+    end
+
+    def add_with_owners(tree, seen)
+      return if tree.nil? || seen.include?(tree)
+
+      seen << tree
+      add_with_owners(owner(tree), seen)
+      add_with_owners(container(tree), seen)
+    end
+
+    # The work tree whose .git holds this one's, if its .git is a pointer.
+    def owner(tree)
+      directory = git_directory(tree)
+      top = directory && directory.b[%r{\A(.+?)/\.git/(?:worktrees|modules)/}n, 1]
+      top && work_tree(real(top) || top)
+    end
+
+    # The work tree this one lies in: a submodule's superproject, whatever its
+    # own .git looks like. Not a home that is itself a repository (of
+    # dotfiles): what is in it is the user's.
+    def container(tree)
+      return if tree == "/"
+
+      outer = work_tree(File.dirname(tree))
+      outer if File.exist?(File.join(outer, ".git")) && !home?(outer)
+    end
+
+    def home?(dir) = Confinement::Linux.homes(ENV.to_h).any? { |home| within?(home, real(dir) || dir) }
+
+    def distrusted = (@distrusted ||= [])
+
+    # Where a work tree's repository is: its .git, or what that points to.
+    # @return [String, nil]
+    def git_directory(tree)
+      git = File.join(tree, ".git")
+      return (git if File.directory?(git)) unless File.file?(git)
+
+      target = File.binread(git, 4096).to_s[/\Agitdir: (.+)$/n, 1]
+      target && File.expand_path(target.force_encoding(Encoding.default_external), tree)
+    rescue SystemCallError
+      nil
+    end
+
+    # The nearest directory at or above this one that holds a .git, or this
+    # one when none does.
+    def work_tree(dir)
+      top = dir = File.expand_path(dir)
+      top = File.dirname(top) until File.exist?(File.join(top, ".git")) || top == "/"
+      (top == "/") ? dir : top
+    end
+
+    # As bytes, since a path need not be text.
+    def within?(path, dir) = path.to_s.b == dir.b || path.to_s.b.start_with?("#{dir}/".b)
+
+    # Whether a place is in one of these directories, by name or because a
+    # directory above it is the same one: macOS shows /Users under
+    # /System/Volumes/Data as well, and a bind mount gives a second name too.
+    def held?(place, dirs)
+      return true if dirs.any? { |dir| within?(place, dir) }
+
+      known = dirs.filter_map { |dir| identity_of(dir) }
+      above = [place.to_s]
+      above << File.dirname(above.last) until ["/", "."].include?(above.last)
+      above.any? { |dir| dir != "/" && known.include?(identity_of(dir)) }
+    end
+
+    def identity_of(path)
+      File.stat(path).then { |stat| [stat.dev, stat.ino] }
+    rescue SystemCallError
+      nil
+    end
+
+    def real(path)
+      File.realpath(path)
+    rescue SystemCallError
+      nil
+    end
+
     # Runs a read-only git command, returning trimmed stdout or nil on any
     # failure. stderr is discarded - callers treat "no answer" as the signal.
     def capture(root, *args)
       require "time"
-      stdout, _stderr, status = Open3.capture3("git", "-C", root.to_s, *args)
+      program = executable(root) or return
+      # What a repository could have git run even so: a directory committed
+      # in the shape of a bare repository brings its own config, whose
+      # fsmonitor is a program; and a user who has log show signatures would
+      # have it run gpg.
+      stdout, _stderr, status = Open3.capture3({"PATH" => trusted_path(root).join(File::PATH_SEPARATOR)}, program,
+        *SAFE_CONFIG, "-C", root.to_s, *args)
       return nil unless status.success?
       value = stdout.strip
       value.empty? ? nil : value

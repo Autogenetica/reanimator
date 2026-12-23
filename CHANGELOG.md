@@ -16,7 +16,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   only its own processes; and nothing it started still running once it ends.
   The command runs as your own uid in a second namespace with no
   capabilities, so it cannot unmount what hides your files. Known credential
-  files (`~/.gem/credentials`, `~/.bundle/config`, `~/.netrc`, ...) stay
+  files (`~/.gem/credentials`, `~/.netrc`, ...) stay
   masked even inside kept toolchain directories, and so do the common system
   sockets (Docker, containerd, D-Bus). The account's home is masked even
   when `HOME` is unset or wrong. Only the Ruby toolchain is bound back under
@@ -27,8 +27,36 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   kernel holds root to no process limit. `strict` and
   `local` now *require* confinement and refuse to execute where it cannot be
   proven (macOS, or Linux without unprivileged user namespaces), as they
-  already did for denied egress; `balanced` and `custom` confine where they
-  can and otherwise say on the `Mode:` line that checks ran unconfined.
+  already did for denied egress. **`balanced` and `custom` refuse there too,
+  unless you allow it before the command**, as in `reanimator
+  --allow-unconfined baseline --execute` (or set
+  `configuration.allow_unconfined`). It applies to `baseline`, `portfolio`,
+  `gates`, `repair` and `commission`; the
+  `Mode:` line then says that checks ran unconfined. On a Mac without
+  proven confinement, and for checks that need the bundle, executing needs
+  that flag.
+- **`gates` exits 2** when an edge broke, or was not proven under `--execute`,
+  and says "All family edges hold" only when each was proven. It exited 0.
+  A path that is no repository, or an unknown `--family`, exits 1.
+- **The command line is read more strictly.** An option that the command does
+  not have is refused, where it was read as a path. An option that is on or
+  off takes no separate value (`--execute true`), only `=true` or `=false`.
+  One that takes a value needs one (`--name ''` and a bare `--format` are
+  refused), and none may be a name in the current directory.
+- **No text of a repository's can hide how checks were held.** Escape sequences
+  in a claim or a directory name reached the terminal, where they could
+  rewrite the `Mode:` line above them, and a line break could forge one.
+- `--format check` and the job summary say how checks were held, or why none
+  ran.
+  `portfolio --execute`, `gates --execute` and `repair` print that line too.
+- **A repository cannot supply the tools that confine it.** `unshare`,
+  `mount`, `prlimit` and `sh` are found in root-owned system directories, not
+  through `PATH`, where a relative entry such as `bin` leads into the
+  repository. A Linux host that keeps them elsewhere cannot confine, and says
+  so. The `git` Reanimator runs to read a repository is never the
+  repository's own either, and runs nothing the repository configures.
+- **A declared secret inside the checkout is left out of the disposable
+  copy.** It was hidden where it lay and readable in the copy.
 - **Executed checks are confined on an Apple-silicon Mac** (ADR-010), through
   Apple's `container` 1.8.0+ on macOS 26+. Each check runs in a Linux arm64
   VM of its own (`container run --rm`) from the official `ruby` image for the
@@ -45,8 +73,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `container image pull` command. A probe proves every property, by running
   exactly a check's launch, before any check is trusted to it. A check that
   runs through the repository's bundle is not confined yet (installing gems
-  is a later step): `strict` and `local` make it an error, `balanced` runs
-  it unconfined and names it on the `Mode:` line.
+  is a later step): it is not run, an error, unless `--allow-unconfined` was
+  given under `balanced` or `custom`, and then the `Mode:` line names it.
 - **No check gets your terminal, descriptors or keyring.** Every executed
   check starts in a session of its own with `/dev/null` as input and no
   other descriptor, and on Linux in a new session keyring. So it cannot open
@@ -74,6 +102,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unconfined check could read a dropped variable from Reanimator's own
   environment. Drift reports a secret no longer hidden, or a raised limit, as
   a policy change.
+- **Confined checks no longer see the Bundler and RubyGems credentials
+  Reanimator can locate.** In the official `ruby` image `bundle config set
+  --local` writes to `/usr/local/bundle/config`, outside `$HOME`, and a
+  source token stored there was readable under `strict`. Now:
+  - a confined check runs in the copy at the checkout's own path, so the
+    original is out of reach, and everything that records that path
+    (setup-ruby's `path $PWD/vendor/bundle`, direnv's `GEM_HOME`, a venv)
+    goes on working. The check sees `$PWD` as the checkout's path, where it
+    was a temporary directory before;
+  - Bundler's config files, its cached git sources (whose URL holds the
+    token) and RubyGems' gemrc files, wherever Reanimator's environment
+    locates them, are covered by read-only copies without credentials;
+  - the disposable copy's own (hidden directories, a relative
+    `BUNDLE_APP_CONFIG`, links, a `vendor/bundle` git cache included) are
+    rewritten the same way.
+
+  Every setting Bundler names, and a local git override, is kept, so
+  `bundle exec` still works. Files too large or not text are hidden whole
+  rather than read, and nothing is passed through the setup's argument
+  list. The probe proves the masks on files it plants. Finding the
+  credentials is a search of the places `SECURITY.md` lists, not a wall: one
+  that is not found stays readable, so declare what must be hidden.
+- **The `Mode:` line says what denied egress and the scratch budget do not
+  cover.** An empty network namespace does not stop a connection to a Unix
+  socket on the filesystem (`/run/*.sock`) other than the masked system
+  ones, and a confined check can still make a user namespace of its own and
+  mount a tmpfs there of any size, beyond its scratch space. Both are now
+  stated where the run reports what held, and in `SECURITY.md`.
 
 ### Changed
 

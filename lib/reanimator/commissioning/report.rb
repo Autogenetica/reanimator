@@ -9,10 +9,10 @@ module Reanimator
     # itself from independent evaluation; the agent never grades its own work.
     class Report
       attr_reader :provider, :readiness, :reason, :capabilities, :objective,
-        :pre_state, :post_state, :cost_usd, :latency_s, :tool_use, :network
+        :pre_state, :post_state, :cost_usd, :latency_s, :tool_use, :network, :mode
 
       def initialize(provider:, readiness:, reason: nil, capabilities: [], objective: nil,
-        pre_state: nil, post_state: nil, cost_usd: 0.0, latency_s: 0.0, tool_use: [], network: [])
+        pre_state: nil, post_state: nil, cost_usd: 0.0, latency_s: 0.0, tool_use: [], network: [], mode: nil)
         @provider = provider
         @readiness = readiness.to_sym
         @reason = reason
@@ -24,6 +24,7 @@ module Reanimator
         @latency_s = latency_s
         @tool_use = tool_use
         @network = network
+        @mode = mode
       end
 
       def ready? = readiness == :ready
@@ -37,7 +38,7 @@ module Reanimator
           provider: provider, readiness: readiness, reason: reason,
           capabilities: capabilities, objective: objective,
           pre_state: pre_state, post_state: post_state,
-          cost_usd: cost_usd, latency_s: latency_s, tool_use: tool_use, network: network
+          cost_usd: cost_usd, latency_s: latency_s, tool_use: tool_use, network: network, mode: mode
         }.compact
       end
     end

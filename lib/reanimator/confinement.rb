@@ -12,8 +12,11 @@ module Reanimator
   # without it.
   #
   # - `strict` and `local` require it (ADR-010 decision 1).
-  # - `balanced` and `custom` take it where the host can prove it, and
-  #   otherwise run unconfined and say so.
+  # - `balanced` and `custom` take it where the host can prove it. Where it
+  #   cannot, they refuse as well, unless the user allowed an unconfined run
+  #   (`--allow-unconfined`), which then says so. Only the user can: a
+  #   repository's contract cannot, and no environment variable does, since
+  #   a repository's .envrc may set one.
   # - A contract that declares secrets - paths to hide or environment names
   #   to drop - requires it under any posture ({Secrets#require_confinement?}):
   #   a declared secret that silently stayed readable is the
@@ -49,9 +52,11 @@ module Reanimator
     # @param secrets [Secrets]
     # @param net [Boolean] whether the run also denies network egress
     # @param ruby [String, nil] the contract's Ruby floor, major.minor
+    # @param allow_unconfined [Boolean] whether the user allowed checks to run
+    #   unconfined where nothing requires confinement
     # @param proof [#call, nil] (net) -> Proof; by default {.proof}
     # @return [Decision]
-    def for(posture, secrets: Secrets.none, net: false, ruby: nil, proof: nil)
+    def for(posture, secrets: Secrets.none, net: false, ruby: nil, allow_unconfined: false, proof: nil)
       found = (proof || ->(asked) { self.proof(asked, ruby) }).call(net)
       required = requirement(posture, secrets) if required?(posture, secrets)
       if found.backend
@@ -60,7 +65,10 @@ module Reanimator
 
       if required
         Decision.new(mode: :refused, required: required, reason: "the #{required} requires checks confined to their " \
-          "workspace and this runner cannot prove it (#{found.failure})")
+          "workspace and this runner cannot prove it (#{found.failure})#{remedy(found.failure)}#{"; --allow-unconfined does not change that" if allow_unconfined}")
+      elsif !allow_unconfined
+        Decision.new(mode: :refused, reason: "this runner cannot prove that checks are confined to their workspace " \
+          "(#{found.failure})#{remedy(found.failure)}; reanimator --allow-unconfined COMMAND runs them anyway: checks then run #{reach}")
       else
         Decision.new(mode: :unconfined, reason: "not confined (#{found.failure}): #{exposure}")
       end
@@ -68,13 +76,28 @@ module Reanimator
 
     # What an unconfined check could reach, as the report states it.
     def exposure
+      "checks ran #{reach}"
+    end
+
+    # The same for one that is yet to run.
+    def reach
       if Process.uid.zero?
-        "checks ran as root with full capabilities, able to read and change anything on this host, " \
+        "as root with full capabilities, able to read and change anything on this host, " \
           "Reanimator's own environment included"
       else
-        "checks ran as you, able to read your home directory and Reanimator's own environment, write outside " \
+        "as you, able to read your home directory and Reanimator's own environment, write outside " \
           "their copy, signal your processes, and leave running a process that left their session or outlived a Reanimator killed outright"
       end
+    end
+
+    # What would let this host confine, where the failure says: better than
+    # running unconfined, so it is named first.
+    def remedy(failure)
+      return "; to confine them, run Reanimator as an ordinary user" if Process.uid.zero? && RUBY_PLATFORM.include?("linux") && !failure.include?("ordinary user")
+      return unless failure.match?(/\bunshare: /) # its own words differ by kernel and by what restricts it
+
+      "; to confine them, allow unprivileged user namespaces on this host (on Ubuntu: " \
+        "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0)"
     end
 
     # The line a confinement backend prints once its setup is done and just

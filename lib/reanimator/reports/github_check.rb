@@ -17,6 +17,7 @@ module Reanimator
         lines << @baseline.state.to_s.upcase.tr("_", " ")
         lines << "Verified: #{@baseline.generated_at.strftime("%Y-%m-%d %H:%M %Z")}"
         lines << "Contract: #{@baseline.policy_version}"
+        lines << "Mode: #{@baseline.mode}" if @baseline.executed? || @baseline.execution_withheld?
         lines << "Agent: none required"
         @baseline.results.each do |result|
           lines << "#{Reports.glyph(result.status)} #{result.criterion.claim}"

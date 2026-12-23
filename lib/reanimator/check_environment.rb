@@ -75,6 +75,13 @@ module Reanimator
       source.select { |name, _| allowed?(name) && !drop.include?(name) }
     end
 
+    # The entries of a PATH-like variable, split as bytes: one need not be
+    # text.
+    # @return [Array<String>]
+    def entries(value)
+      value.to_s.b.split(File::PATH_SEPARATOR).map { |entry| entry.force_encoding(value.encoding) }
+    end
+
     def allowed?(name) = NAMES.include?(name) || PREFIXES.any? { |prefix| name.start_with?(prefix) }
 
     # The environment Reanimator itself was started with. Under `bundle exec`

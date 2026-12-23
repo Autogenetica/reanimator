@@ -58,7 +58,7 @@ module Reanimator
 
     def attempt(pre, target, profile)
       adapter = Agents.for(profile.connection)
-      workspace = Isolation.copy(@contract.repository.path)
+      workspace = Isolation.copy(@contract.repository.path, secrets: @contract.secrets)
       begin
         task = build_task(target, workspace, pre)
         result = adapter.repair(task)
@@ -97,9 +97,10 @@ module Reanimator
     # Apply the patch to a fresh, clean copy and grade it there - never in the
     # agent's workspace (verifier isolation, section 09).
     def evaluate_isolated(patch)
-      Isolation.copy(@contract.repository.path) do |eval_dir|
+      Isolation.copy(@contract.repository.path, secrets: @contract.secrets) do |eval_dir|
         patch.apply(eval_dir)
-        BaselineRunner.new(EffectivePolicyResolver.new(Repository.at(eval_dir)).resolve, execute: true).run
+        BaselineRunner.new(EffectivePolicyResolver.new(Repository.at(eval_dir)).resolve, execute: true,
+          checkout: @contract.repository.path).run
       end
     end
 
@@ -179,7 +180,7 @@ module Reanimator
         outcome: outcome, repository: @contract.repository, policy_version: @contract.policy_version,
         trigger: @trigger, objective: objective, provider: provider, access: {tools: tools},
         pre_state: pre&.state&.to_sym, post_state: post&.state&.to_sym,
-        cost_usd: cost, proposed_change: proposed_change, reason: reason
+        cost_usd: cost, proposed_change: proposed_change, reason: reason, mode: (post || pre)&.mode
       )
     end
   end

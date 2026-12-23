@@ -9,9 +9,11 @@ module Reanimator
     class GateResult
       STATUSES = %i[verified failed error missing_evidence planned skipped].freeze
 
-      attr_reader :gate, :relationship, :status, :detail, :duration
+      attr_reader :gate, :relationship, :status, :detail, :duration, :mode
 
-      def initialize(gate:, status:, relationship: nil, detail: nil, duration: nil)
+      # @param mode [String, nil] how the check was held, once one was to run
+      #   ({ExecutionBoundary#mode})
+      def initialize(gate:, status:, relationship: nil, detail: nil, duration: nil, mode: nil)
         @gate = gate
         @status = status.to_sym
         unless STATUSES.include?(@status)
@@ -21,6 +23,7 @@ module Reanimator
         @relationship = relationship
         @detail = detail
         @duration = duration
+        @mode = mode
       end
 
       def verified? = status == :verified
@@ -39,7 +42,7 @@ module Reanimator
       def to_h
         {
           edge: edge, on: gate.on, requires: gate.requires_repository,
-          status: status, detail: detail, duration: duration
+          status: status, detail: detail, duration: duration, mode: mode
         }.compact
       end
     end

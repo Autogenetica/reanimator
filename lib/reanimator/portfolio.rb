@@ -28,6 +28,7 @@ module Reanimator
     # @param paths [Array<String>]
     # @return [Portfolio]
     def self.scan(paths)
+      Git.distrust(paths)
       entries = paths.filter_map do |path|
         repository = begin
           Repository.at(path)

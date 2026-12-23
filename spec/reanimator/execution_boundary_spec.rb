@@ -35,6 +35,62 @@ RSpec.describe Reanimator::ExecutionBoundary do
     allow(Reanimator::EgressControl).to receive(:namespace_prefix).and_return(prefix)
   end
 
+  # Review of #36, round 5: the checks of a run share one copy, and one moved
+  # a masked secret's directory for the next to read.
+  it "asks which links a check can follow with the secrets it declares" do
+    backend = confine_with
+    secrets = Reanimator::Secrets.new(paths: ["/srv/private"])
+    allow(backend).to receive(:reaches?).and_return(false)
+    described_class.for(Reanimator::SecurityPosture[:balanced], secrets: secrets).links_out("/co").call("/srv/private")
+    expect(backend).to have_received(:reaches?).with("/srv/private", "/co", secrets: secrets)
+  end
+
+  it "keeps a declared secret in the checkout from every check of a run" do
+    confine_with
+    root = make_repo(files: {"config/master.key" => "K"})
+    File.write(File.join(root, ".reanimator.yml"), <<~YAML)
+      version: 1
+      intent: maintain
+      profile: generic
+      security:
+        secrets:
+          paths: [#{root}/config/master.key]
+      acceptance:
+        checks:
+          - {id: move, claim: "a", run: "mkdir -p config && mv config moved && mkdir config && echo decoy > config/master.key", required: true}
+          - {id: read, claim: "b", run: "grep -rqx K .", required: true}
+    YAML
+    contract = Reanimator::EffectivePolicyResolver.new(Reanimator::Repository.at(root)).resolve
+    result = Reanimator::BaselineRunner.new(contract, execute: true).run
+
+    expect(result.result_for(:move)).to be_verified
+    expect(result.result_for(:read).status).to eq(:failed)
+  end
+
+  it "gives a confined check the links that lead out of the checkout, and an unconfined one none" do
+    check = "test -L out"
+    linked = lambda do
+      contract = contract_for(:balanced, run: check)
+      File.symlink("/etc", File.join(contract.repository.path, "out"))
+      Reanimator::BaselineRunner.new(contract, execute: true).run.result_for(:suite).status
+    end
+    confine_with
+    expect(linked.call).to eq(:verified)
+    unconfinable
+    expect(linked.call).to eq(:failed)
+  end
+
+  it "tells the confinement the checkout's full path, however it was given" do
+    backend = confine_with
+    root = File.realpath(make_repo(files: {"a" => ""}))
+    Dir.chdir(root) do
+      boundary = described_class.new(egress: Reanimator::EgressControl.for(Reanimator::SecurityPosture[:balanced]),
+        confinement: Reanimator::Confinement.for(Reanimator::SecurityPosture[:balanced], secrets: Reanimator::Secrets.none, net: false))
+      Reanimator::Isolation.copy(".") { |copy| boundary.run("true", workspace: copy, origin: ".", timeout: 20) }
+    end
+    expect(backend.calls.first[:origin]).to eq(root)
+  end
+
   describe "under strict and local" do
     it "refuses to execute when confinement cannot be proven, though egress can be denied" do
       network_namespace
@@ -46,9 +102,9 @@ RSpec.describe Reanimator::ExecutionBoundary do
       expect(result.execution_refused?).to be(true)
       expect(result.result_for(:suite).status).to eq(:skipped)
       expect(result.result_for(:suite).detail).to eq("Not run: the strict posture requires checks confined to " \
-        "their workspace and this runner cannot prove it (unprivileged user namespaces are unavailable).")
+        "their workspace and this runner cannot prove it (unprivileged user namespaces are unavailable); --allow-unconfined does not change that.")
       expect(mode(result)).to eq("Mode:    not executed — the strict posture requires checks confined to their " \
-        "workspace and this runner cannot prove it (unprivileged user namespaces are unavailable)")
+        "workspace and this runner cannot prove it (unprivileged user namespaces are unavailable); --allow-unconfined does not change that")
     end
 
     it "names both requirements when neither can be had" do
@@ -68,6 +124,13 @@ RSpec.describe Reanimator::ExecutionBoundary do
       expect(backend.calls.first).to include(net: true)
       expect(mode(result)).to include("network egress denied").and include("confined to its workspace")
     end
+  end
+
+  it "runs nothing itself when it refuses, whoever forgot to ask" do
+    unconfinable
+    Reanimator.configuration.allow_unconfined = false
+    boundary = described_class.for(Reanimator::SecurityPosture[:balanced])
+    expect { boundary.run("true", workspace: "/tmp", origin: "/tmp", timeout: 5) }.to raise_error(Reanimator::PolicyViolation, /cannot prove/)
   end
 
   describe "under balanced" do
@@ -199,6 +262,17 @@ RSpec.describe Reanimator::ExecutionBoundary do
         "one cannot be confined here: it needs gems.")
     end
 
+    it "does not run it under balanced either, unless the user allowed that" do
+      holding
+      Reanimator.configuration.allow_unconfined = false
+      marker = File.join(make_repo, "ran")
+      suite = baseline(:balanced, run: "bundle exec touch #{marker}").result_for(:suite)
+
+      expect(File.exist?(marker)).to be(false)
+      expect(suite.status).to eq(:error)
+      expect(suite.detail).to start_with("Not run: this check cannot be confined here: it needs gems. reanimator --allow-unconfined COMMAND runs it anyway: it then runs as you")
+    end
+
     it "runs it unconfined under balanced, and the Mode line names it and what that exposes" do
       holding
       result = baseline(:balanced, run: "bundle --version >/dev/null 2>&1; true")
@@ -258,6 +332,17 @@ RSpec.describe Reanimator::ExecutionBoundary do
     baseline(:strict, run: "true", security: "secrets:\n  env: [HOME, GEM_HOME]")
 
     expect(backend.calls.first[:host]).to include("HOME" => ENV["HOME"])
+  end
+
+  # The copy took the checkout's own .bundle/config, so the checkout's is
+  # one more Bundler config file the confinement must reach.
+  it "tells the confinement which checkout the copy came from" do
+    network_namespace
+    backend = confine_with
+    contract = contract_for(:strict, run: "true")
+    Reanimator::BaselineRunner.new(contract, execute: true).run
+
+    expect(backend.calls.first[:origin]).to eq(contract.repository.path)
   end
 
   it "never decides, so never probes, in the read-only default" do

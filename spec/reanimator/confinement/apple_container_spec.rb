@@ -38,9 +38,9 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
 
       expect(argv).to include("--read-only")
       expect(pairs(argv, "--mount")).to eq([
-        "type=bind,source=#{File.realpath(workspace)},target=#{workspace}",
         "type=tmpfs,target=/tmp,size=2048m", "type=tmpfs,target=/var/tmp,size=2048m",
-        "type=tmpfs,target=/home/reanimator,size=2048m"
+        "type=tmpfs,target=/home/reanimator,size=2048m",
+        "type=bind,source=#{File.realpath(workspace)},target=#{File.realpath(workspace)}"
       ])
       expect(argv).not_to include("-v", "--volume", "--ssh", "--publish-socket", "--rosetta", "--virtualization")
     end
@@ -87,7 +87,17 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
         "~/.aws", "/etc/hosts"])
 
       expect(pairs(run_argv(secrets: secrets), "--masked-path"))
-        .to contain_exactly(File.join(workspace, "config/master.key"), File.join(workspace, "cache"))
+        .to contain_exactly(File.join(File.realpath(workspace), "config/master.key"), File.join(File.realpath(workspace), "cache"))
+    end
+
+    # ADR-010 item 25, as on Linux.
+    it "stands the copy at the checkout's path, and runs the check there" do
+      checkout = File.realpath(make_repo)
+      plan = backend.launch(workspace: workspace, origin: checkout, env: {}, secrets: Reanimator::Secrets.none, limits: limits, net: true, nonce: "n")
+
+      expect(pairs(plan.prefix, "--mount").last).to eq("type=bind,source=#{File.realpath(workspace)},target=#{checkout}")
+      expect(pairs(plan.prefix, "--workdir")).to eq([checkout])
+      expect(backend.reaches?("/usr/bin/env", checkout, secrets: Reanimator::Secrets.none)).to be(false)
     end
 
     it "starts `container` with nothing of Reanimator's environment" do
@@ -139,6 +149,28 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
 
       expect(backend.unsupported("true", workspace: workspace, secrets: secrets)).to include("holds the check's workspace")
     end
+  end
+
+  describe "where the checkout may stand" do
+    def refusal(origin) = backend.unsupported("true", workspace: workspace, origin: origin, secrets: Reanimator::Secrets.none)
+
+    it "refuses a path the VM's own system is at, or one --mount cannot take" do
+      ["/", "/usr", "/etc/app", "/proc/x"].each { |path| expect(refusal(path)).to match(/own system|cannot take/), path }
+      expect(refusal("/work/a,b")).to include("holds a comma")
+      ["/Users/u/app", "/tmp/app", "/private/tmp/app", "/work", "/usr/local/src/app"].each { |path| expect(refusal(path)).to be_nil, path }
+    end
+  end
+
+  # Review of #34, round 1: `container` was found through PATH, where a
+  # relative entry leads into the repository.
+  it "finds container in a root-owned system directory, never through PATH" do
+    fake = make_repo(files: {"container" => "#!/bin/sh\n"})
+    File.chmod(0o755, "#{fake}/container")
+    stub_const("ENV", ENV.to_h.merge("PATH" => "#{fake}:#{ENV["PATH"]}"))
+    found = described_class.new("3.3").cli
+
+    expect(found).to eq(Reanimator::SystemTools.path("container"))
+    expect(found.to_s).not_to start_with(fake)
   end
 
   describe "#unmet" do
@@ -201,7 +233,7 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
       allow(bare).to receive(:cli).and_return(nil)
       allow(bare).to receive(:query) { |*argv| backend.query(*argv) }
 
-      expect(bare.precondition).to eq("Apple's `container` is not installed (it is not on PATH)")
+      expect(bare.precondition).to start_with("Apple's `container` is not installed (not found in a root-owned system directory")
     end
 
     it "names the exact pull command when the pinned image is absent, and never pulls" do
@@ -261,7 +293,7 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
       Reanimator::ExecutionBoundary.new(egress: egress, confinement: decision, secrets: secrets, limits: limits)
     end
 
-    def confined(command, timeout: 30, **options) = boundary(**options).run(command, workspace: workspace, timeout: timeout)
+    def confined(command, timeout: 30, **options) = boundary(**options).run(command, workspace: workspace, origin: workspace, timeout: timeout)
 
     # The containers this example started that still exist; other runs on
     # this Mac may have their own.
@@ -335,21 +367,21 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
 
     it "holds a fork bomb to the process limit, and calls that an error naming the limit" do
       bounded = boundary(limits: Reanimator::ResourceLimits.new(processes: 32))
-      result = bounded.run("for i in $(seq 100); do sleep 5 & done; wait", workspace: workspace, timeout: 30)
+      result = bounded.run("for i in $(seq 100); do sleep 5 & done; wait", workspace: workspace, origin: workspace, timeout: 30)
 
       expect(bounded.unproven(result)).to include("process count limit (32 processes per check)")
     end
 
     it "holds a memory hog to the VM's memory, and calls that an error naming the limit per check" do
       bounded = boundary(limits: Reanimator::ResourceLimits.new(memory_mb: 256))
-      result = bounded.run(%(awk 'BEGIN { s = "x"; while (1) s = s s }'), workspace: workspace, timeout: 30)
+      result = bounded.run(%(awk 'BEGIN { s = "x"; while (1) s = s s }'), workspace: workspace, origin: workspace, timeout: 30)
 
       expect(bounded.unproven(result)).to include("memory limit (256 MiB per check)")
     end
 
     it "lets the CPU limit end a check with SIGXCPU" do
       bounded = boundary(limits: Reanimator::ResourceLimits.new(cpu_seconds: 1))
-      result = bounded.run("exec sh -c 'while :; do :; done'", workspace: workspace, timeout: 30)
+      result = bounded.run("exec sh -c 'while :; do :; done'", workspace: workspace, origin: workspace, timeout: 30)
 
       expect(result.exit_code).to eq(152)
       expect(bounded.unproven(result)).to include("CPU time limit")

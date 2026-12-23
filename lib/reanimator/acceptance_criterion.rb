@@ -37,7 +37,7 @@ module Reanimator
     def initialize(id:, claim:, evaluator:, run: nil, target: nil, required: true,
       scope: {}, freshness: nil, owner: "repository", risk_class: :normal, provenance: nil, runs_code: true)
       @id = id.to_sym
-      @claim = claim
+      @claim = Printable.line(claim)
       @evaluator = evaluator.to_sym
       @run = run
       @target = target

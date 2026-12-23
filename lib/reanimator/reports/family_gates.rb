@@ -12,12 +12,18 @@ module Reanimator
       end
 
       def render
-        ([header] + lines + [footer]).compact.join("\n")
+        ([header] + modes + lines + [footer]).compact.join("\n")
       end
 
       private
 
       def header = "Family gates — #{@family.id}"
+
+      # Of the checks that ran, or were refused; the others say they did not.
+      def modes
+        ran = @results.select(&:mode).map { |result| [result.gate.requires_repository, result.mode] }
+        ran.empty? ? [] : Reports.modes(ran)
+      end
 
       def lines
         return ["  (no gates declared or inferred)"] if @results.empty?
@@ -31,10 +37,11 @@ module Reanimator
 
       def footer
         broken = @results.select(&:failed?)
-        return "All family edges hold." if broken.empty? && @results.any?(&:verified?)
-        return nil if broken.empty?
+        return "BROKEN EDGE#{"S" unless broken.size == 1}: #{broken.map(&:edge).join("; ")}" if broken.any?
+        return if @results.none?(&:verified?)
 
-        "BROKEN EDGE#{"S" unless broken.size == 1}: #{broken.map(&:edge).join("; ")}"
+        unproven = @results.reject(&:verified?)
+        unproven.empty? ? "All family edges hold." : "NOT PROVEN: #{unproven.map(&:edge).join("; ")}"
       end
     end
   end

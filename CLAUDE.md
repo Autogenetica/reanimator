@@ -32,12 +32,38 @@ changing a single line of code*. Read-only first, and read-only by default.
   which is usually the more useful half.
 - Commit messages explain **why** in prose, not what the diff already shows.
 
+### Reviewing changes
+
+Every pull request gets fresh adversarial reviewers, one round at a time,
+until one returns MERGE; see `.architecture/review/README.md` for the
+process, `lenses.md` for briefs, and the catalogues of attack classes.
+Write the threat model into the brief first, never show a reviewer an
+earlier round's answers, and turn each confirmed finding into a catalogue
+class. `script/review/linux` and `script/review/mutate` are the harnesses.
+These tools and `bin/ci` are trusted only as origin/main's copies, since a
+pull request can edit its own: they run main's copy when theirs differs,
+`--self` is for developing them, and for an untrusted change start main's
+copy yourself, from a directory outside the checkout (the README's "Trust
+the tools only from main").
+
+## Agent safety
+
+Agents here run repository code on purpose, so the process limit that keeps
+them from taking the machine down is enforced, not advised: start Claude with
+`claude-safe` (installed by `script/safety/setup`) at the root of a checkout of
+main, and the committed `.claude/settings.json` hook refuses risky work in a
+session that was not started with it. A branch cut before PR #37 has no hook
+until main is merged into it. The rest are rules to follow:
+hostile fixtures run only in the lab account, a capped container or a remote
+agent; at most one Docker- or VM-heavy agent at a time. See
+`.architecture/review/SAFETY.md`.
+
 ## Commands
 
 ```bash
 bin/setup                                       # bundle install
-bundle exec rake                                # specs + StandardRB (expect 608 examples; 26 pending on Linux as an ordinary user, 24 of them Apple container's; on a Mac with Apple container and alpine:latest present, the Linux-only ones)
-bundle exec exe/reanimator baseline . --execute  # prove this repo on itself
+bundle exec rake                                # specs + StandardRB (expect 1348 examples, 69 pending on a Mac without Apple container running; LINUXCOUNT)
+bundle exec exe/reanimator baseline . --execute  # prove this repo on itself (on a Mac its bundle checks need --allow-unconfined)
 bundle exec exe/reanimator contract .            # resolved contract, incl. security posture
 bundle exec exe/reanimator drift .               # compare with the committed snapshot (CI does)
 bundle exec exe/reanimator drift . --record      # re-record after an intended contract change
@@ -103,8 +129,8 @@ Each of these was stopped on purpose, not forgotten.
    pinned `ruby` image pulled by the user) each check runs in a Linux VM of
    its own (`Confinement::AppleContainer`), except checks that run through
    the bundle: not built is the confined gem-install prepare step, so those
-   are errors under `strict`/`local` and run unconfined, named, under
-   `balanced`. `balanced`'s package-registry allowlist
+   are errors, or with `--allow-unconfined` under `balanced` run unconfined
+   and named. `balanced`'s package-registry allowlist
    is advisory and the report says so. Do not let `SECURITY.md` or the README
    claim more.
 3. **Platform work (§03, §18).** GitHub App, web UI, scheduled/continuous runs.

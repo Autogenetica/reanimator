@@ -20,7 +20,8 @@ module Reanimator
       # - the workspace is writable, and what it writes is on the host; the
       #   root filesystem is not ("Read-only file system");
       # - /tmp, /var/tmp and home are the VM's own and writable;
-      # - the workspace is the only host path shared, and neither the host's
+      # - the workspace is the only host path shared, it stands at the
+      #   checkout's path in place of the original, and neither the host's
       #   home nor a file beside the workspace is there;
       # - the declared secret file and directory are hidden;
       # - no variable outside the allowlist, and no host path, is passed;
@@ -33,7 +34,8 @@ module Reanimator
       #   limit holds: twice as many processes as it allows are started and
       #   counted;
       # - the VM's memory is the limit;
-      # - with denied egress, only loopback exists and no DNS server is set;
+      # - with denied egress, only loopback exists (the image's own
+      #   resolv.conf may still name a server, which nothing can reach);
       # - the started line is in no command line in the VM;
       # - a background process does not outlive its check;
       # - a check that times out is stopped, its container gone, and what
@@ -59,7 +61,7 @@ module Reanimator
 
         # @return [String, nil] the first property that did not hold
         def failure
-          Dir.mktmpdir("reanimator-probe") { |dir| run(File.realpath(dir)) }
+          Dir.mktmpdir("reanimator-probe", Linux.temporary_directory) { |dir| run(File.realpath(dir)) }
         rescue SystemCallError, IOError => e
           "the probe could not run (#{e.message})"
         end
@@ -73,9 +75,11 @@ module Reanimator
           FileUtils.mkdir_p(File.join(workspace, "secret-dir"))
           File.write(File.join(workspace, "secret-file"), "token")
           File.write(File.join(workspace, "secret-dir", "credentials"), "token")
-          File.write(File.join(dir, "beside"), "host")
+          checkout = File.join(dir, "checkout")
+          FileUtils.mkdir_p(checkout)
+          [File.join(dir, "beside"), File.join(checkout, "original")].each { |path| File.write(path, "host") }
 
-          outcome, ended = with_a_terminal_open { launch(workspace, command(workspace, File.join(dir, "beside"))) }
+          outcome, ended = with_a_terminal_open { launch(workspace, command(workspace, checkout, File.join(dir, "beside")), origin: checkout) }
           return reason(outcome) unless outcome.success? && outcome.output.include?(PROVEN)
           return "the check's container could not be removed" unless ended
           return "what the check wrote did not reach the host" unless File.exist?(File.join(workspace, "written"))
@@ -94,9 +98,9 @@ module Reanimator
 
         # Runs the probe command exactly as a check runs. Returns the outcome
         # and whether the container was gone after.
-        def launch(workspace, command, timeout: TIMEOUT, limits: self.limits)
+        def launch(workspace, command, origin: workspace, timeout: TIMEOUT, limits: self.limits)
           nonce = SecureRandom.hex(16)
-          plan = backend.launch(workspace: workspace, env: environment, secrets: secrets(workspace), limits: limits,
+          plan = backend.launch(workspace: workspace, origin: origin, env: environment, secrets: secrets(workspace), limits: limits,
             net: net, nonce: nonce, name: "reanimator-probe-#{SecureRandom.hex(6)}")
           outcome = begin
             BoundedCommand.run(command, chdir: workspace, timeout: timeout, env: plan.env, prefix: plan.prefix,
@@ -130,7 +134,7 @@ module Reanimator
 
         def q(text) = Shellwords.escape(text)
 
-        def command(workspace, beside)
+        def command(workspace, checkout, beside)
           home = CheckEnvironment.base["HOME"].to_s
           values = limits
           <<~SH
@@ -144,7 +148,10 @@ module Reanimator
             for d in /tmp /var/tmp #{AppleContainer::GUEST_HOME}; do touch "$d/probe" 2>/dev/null || no "$d was not writable"; done
             [ "$HOME" = #{AppleContainer::GUEST_HOME} ] || no "home was not the VM's own"
             shared=$(awk '$3 ~ /^(virtiofs|9p|fuse)/ { print $2 }' /proc/mounts)
-            [ "$shared" = #{q workspace} ] || no "a host path other than the workspace was shared"
+            [ "$shared" = #{q checkout} ] || no "a host path other than the workspace was shared"
+            [ "$PWD" = #{q checkout} ] || no "the check did not run at the checkout's path"
+            [ -e #{q checkout}/original ] && no "the checkout the workspace was copied from was visible"
+            [ -e #{q workspace} ] && no "the workspace was visible at its own path"
             #{home.empty? ? ":" : "[ -e #{q home} ] && no \"the home directory #{home} was visible\""}
             [ -e #{q beside} ] && no "a file beside the workspace was visible"
             grep -q token secret-file 2>/dev/null && no "a declared secret file was readable"
@@ -176,14 +183,13 @@ module Reanimator
         def network_checks
           <<~SH.strip
             [ "$(ls /sys/class/net | tr '\\n' ' ')" = "lo " ] || no "the network held more than loopback"
-            grep -qs nameserver /etc/resolv.conf && no "the check was given a DNS server"
           SH
         end
 
         # Starts twice as many processes as the probe's limit allows and
         # counts what ran, as the Linux probe does.
         def crowded
-          Dir.mktmpdir("reanimator-probe") do |dir|
+          Dir.mktmpdir("reanimator-probe", Linux.temporary_directory) do |dir|
             outcome, = launch(File.realpath(dir),
               "(for i in $(seq #{PROCESSES * 2}); do sleep 2 & done; set -- /proc/[0-9]*; echo $# > processes) " \
                 ">/dev/null 2>&1; n=0; [ ! -f processes ] || read -r n < processes; echo \"processes=$n\"")
@@ -199,7 +205,7 @@ module Reanimator
         # A check that outlives its time is stopped, its container is gone,
         # and what it meant to do later never happens.
         def timed_out
-          Dir.mktmpdir("reanimator-probe") do |dir|
+          Dir.mktmpdir("reanimator-probe", Linux.temporary_directory) do |dir|
             workspace = File.realpath(dir)
             started = BoundedCommand.clock
             outcome, ended = launch(workspace, "echo up; sleep #{TIMED_OUT_AFTER + 1}; touch late", timeout: TIMED_OUT_AFTER)

@@ -25,11 +25,18 @@ module Reanimator
     #   plans, never spawns a process.
     attr_accessor :allow_execution
 
+    # @return [Boolean] whether checks may run unconfined where the host
+    #   cannot prove confinement and nothing requires it (ADR-010, decision 1).
+    #   Off, and set only by the user: `--allow-unconfined`, or here. Not read
+    #   from the environment, which a repository's .envrc may set.
+    attr_accessor :allow_unconfined
+
     def initialize
       @security_posture = (ENV["REANIMATOR_SECURITY_POSTURE"] || "balanced").to_sym
       @contract_filename = ENV["REANIMATOR_CONTRACT_FILE"] || DEFAULT_CONTRACT_FILENAME
       @command_timeout = Integer(ENV["REANIMATOR_COMMAND_TIMEOUT"] || 900)
       @allow_execution = ENV["REANIMATOR_ALLOW_EXECUTION"] != "false"
+      @allow_unconfined = false
     end
 
     # Execution is doubly gated: a run must ask for it and the configuration

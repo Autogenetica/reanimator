@@ -43,6 +43,44 @@ RSpec.describe Reanimator::Family::GateRunner do
     expect(File.exist?(File.join(downstream, "sentinel.txt"))).to be(false)
   end
 
+  it "tells the confinement which checkout the downstream copy came from" do
+    backend = confine_with
+    _upstream, downstream = make_portfolio({"widget" => {}, "widget-examples" => {"lib/x.rb" => "x"}})
+
+    described_class.new(family_with(check: "true", downstream_path: downstream), execute: true).run
+    expect(backend.calls.first[:origin]).to eq(downstream)
+  end
+
+  it "leaves a member's declared secret out of the copy its check runs in" do
+    confine_with
+    _upstream, downstream = make_portfolio({"widget" => {}, "widget-examples" => {"master.key" => "K"}})
+    File.write(File.join(downstream, ".reanimator.yml"), "version: 1\nintent: maintain\nprofile: generic\n" \
+      "security:\n  secrets:\n    paths: [#{downstream}/master.key]\n")
+
+    expect(described_class.new(family_with(check: "test ! -e master.key", downstream_path: downstream), execute: true).run.first).to be_verified
+    expect(File.exist?(File.join(downstream, "master.key"))).to be(true)
+  end
+
+  it "gives a confined check the member's links that lead out, and an unconfined one none" do
+    _upstream, downstream = make_portfolio({"widget" => {}, "widget-examples" => {"x" => ""}})
+    File.symlink("/etc", File.join(downstream, "out"))
+    run = -> { described_class.new(family_with(check: "test -L out", downstream_path: downstream), execute: true).run.first }
+    confine_with
+    expect(run.call).to be_verified
+    unconfinable
+    expect(run.call).to be_failed
+  end
+
+  it "says how a check that ran was held, and nothing of one that did not" do
+    unconfinable("no namespaces here")
+    family = family_with(check: "true")
+    report = ->(**options) { Reanimator::Reports::FamilyGates.new(family, described_class.new(family, **options).run).render }
+
+    expect(report.call(execute: true)).to match(/^Mode: executed .*not confined \(no namespaces here\)/)
+    expect(report.call).not_to include("Mode:")
+    expect(described_class.new(family, execute: true).run.first.to_h[:mode]).to include("not confined")
+  end
+
   it "refuses to run a strict member's check when egress cannot be enforced" do
     allow(Reanimator::EgressControl).to receive(:namespace_prefix).and_return(nil)
     strict = "version: 1\nintent: maintain\nprofile: generic\nsecurity:\n  posture: strict\n"

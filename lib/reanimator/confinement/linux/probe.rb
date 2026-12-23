@@ -22,7 +22,16 @@ module Reanimator
       #   tmpfs, and an entry of $HOME outside the
       #   toolchain is not visible (a home under /tmp would be hidden by the
       #   private /tmp alone, so a fake home could not prove the mask);
-      # - each credential file this host has is unreadable;
+      # - the copy stands in the checkout's place, by its own file, the
+      #   absence of the original's, and a mount exactly there (under /tmp
+      #   alone, the private /tmp would hide the original too);
+      # - no credential planted where Bundler and RubyGems keep one reaches
+      #   the check: a `.bundle/config` in a hidden directory and a relative
+      #   BUNDLE_APP_CONFIG in the copy, a cached git source's URL under its
+      #   vendor/bundle, and a user config file, a user git cache, a gemrc and
+      #   RubyGems' credentials named by Reanimator's environment - while each config keeps the
+      #   setting `bundle exec` needs;
+      # - a gemrc of the system's shows the check nothing;
       # - the running Ruby is usable, and its directory read-only;
       # - no terminal can be opened, and no terminal of the user's is there;
       # - a descriptor Reanimator holds open without close-on-exec is closed;
@@ -40,11 +49,26 @@ module Reanimator
       # - neither the check nor a namespace it makes can lift a mask;
       # - with denied egress, only loopback exists;
       # - a background process does not outlive the check.
+      #
+      # The proof is of the host, so nothing a repository can choose may
+      # change it: no check runs where it fails, or it runs unconfined where
+      # the user allowed that. It is planned
+      # from where the account's home is and what it plants itself, never from
+      # the files in that home, which may be links into a repository of
+      # dotfiles (a run masks those), nor from the
+      # variables a run is planned from (GEM_HOME, GEMRC, ...), which may name
+      # places in the checkout. What those lead to can stop a check's own
+      # setup, and then the check is an error.
       class Probe
         PROVEN = "reanimator-probe: proven"
         SURVIVOR_DELAY = 1 # seconds the background process waits before writing
         PROCESSES = 16 # the probe's own process limit, small enough to run into
         TIMEOUT = 30
+        # A setting the probe's planted Bundler config files must keep, and
+        # the credential planted beside it.
+        KEPT_SETTING = 'BUNDLE_PATH: "kept"'
+        CREDENTIAL = "reanimator-probe-credential"
+        APP_CONFIG = "ci-bundle"
 
         def initialize(backend, net:)
           @backend = backend
@@ -64,13 +88,13 @@ module Reanimator
         attr_reader :backend, :net
 
         def probe
-          Dir.mktmpdir("reanimator-probe") { |dir| run(dir) }
+          Dir.mktmpdir("reanimator-probe", Linux.temporary_directory) { |dir| run(dir) }
         rescue SystemCallError, IOError => e
           "the probe could not run (#{e.message})"
         end
 
         def run(dir)
-          layout = build(dir)
+          layout = build(dir).merge(filtered_dir: FileUtils.mkdir_p(File.join(dir, "filtered")).first)
           outside = "/tmp/reanimator-probe-outside-#{SecureRandom.hex(6)}"
           inside = "/tmp/reanimator-probe-inside-#{SecureRandom.hex(6)}"
           File.write(outside, "host")
@@ -111,11 +135,55 @@ module Reanimator
           FileUtils.mkdir_p(File.join(workspace, "secret-dir"))
           File.write(File.join(workspace, "secret-file"), "token")
           File.write(File.join(workspace, "secret-dir", "credentials"), "token")
-          {workspace: workspace, home_entry: home_entry}
+          workspace = File.realpath(workspace)
+          plant_bundler(workspace)
+          Isolation.filter_bundler_files(workspace, APP_CONFIG)
+          host = plant_host(workspace)
+          File.write(File.join(workspace, "git-caches"), Linux.git_caches(host).map { |path| "#{path}\n" }.join)
+          {workspace: workspace, home_entry: home_entry, host: host}
+        end
+
+        # Where Bundler keeps a credential in a checkout: a `.bundle/config`
+        # in a hidden directory, a relative BUNDLE_APP_CONFIG, and the URL of
+        # a git source cached under vendor/bundle. Planted in the workspace
+        # and filtered as a copy is.
+        def plant_bundler(root)
+          config = "---\n#{KEPT_SETTING}\nBUNDLE_PROBE__EXAMPLE: \"x:#{CREDENTIAL}\"\n"
+          {".tools/.bundle/config" => config, "#{APP_CONFIG}/config" => config,
+           "vendor/bundle/ruby/0/cache/bundler/git/probe-0/config" => git_config}.each do |path, text|
+            FileUtils.mkdir_p(File.dirname(File.join(root, path)))
+            File.write(File.join(root, path), text)
+          end
+        end
+
+        def git_config = "[remote \"origin\"]\n\turl = https://x:#{CREDENTIAL}@probe.invalid/probe.git\n"
+
+        # Files Reanimator's environment names: a user config, a user git
+        # cache, a gemrc and RubyGems' credentials, each holding the credential.
+        # @return [Hash] the environment the prefix is planned from
+        def plant_host(workspace)
+          files = {"user-config" => "---\n#{KEPT_SETTING}\nBUNDLE_PROBE__EXAMPLE: \"x:#{CREDENTIAL}\"\n",
+                   "user-cache/git/probe-0/config" => git_config,
+                   "data/gem/credentials" => ":rubygems_api_key: #{CREDENTIAL}\n",
+                   "gemrc" => ":sources:\n- https://x:#{CREDENTIAL}@probe.invalid/\n"}
+          files.each do |path, text|
+            FileUtils.mkdir_p(File.dirname(File.join(workspace, path)))
+            File.write(File.join(workspace, path), text)
+          end
+          own_environment.merge("BUNDLE_USER_CONFIG" => File.join(workspace, "user-config"),
+            "BUNDLE_USER_CACHE" => File.join(workspace, "user-cache"), "GEMRC" => File.join(workspace, "gemrc"), "XDG_DATA_HOME" => File.join(workspace, "data"))
         end
 
         def environment
-          @environment ||= CheckEnvironment.for(CheckEnvironment.base.merge("REANIMATOR_PROBE_SECRET" => "token"))
+          @environment ||= CheckEnvironment.for(own_environment.merge("REANIMATOR_PROBE_SECRET" => "token"))
+        end
+
+        # The account's home, or HOME where the account has none; and only
+        # the system's programs, so none of the repository's (a `$PWD/bin` in
+        # PATH, a library RUBYOPT names) can answer for the probe.
+        def own_environment
+          home = Linux.homes({}).first || Linux.homes(CheckEnvironment.base).first
+          {"PATH" => SystemTools.search_path, "HOME" => home, PROOF => "1"}.compact
         end
 
         # Something in the real home that the mask must hide: an entry that
@@ -125,14 +193,15 @@ module Reanimator
           home = Linux.home_of(environment)
           return unless home
 
-          kept = Linux.toolchain(environment).filter_map { |path| Linux.real(path) }
+          kept = Linux.toolchain(own_environment).filter_map { |path| Linux.real(path) }
           Dir.children(home).sort.map { |name| File.join(home, name) }
             .find { |entry| kept.none? { |path| Linux.inside?(path, entry) } }
         end
 
         def prefix(layout)
           secrets = Secrets.new(paths: %w[secret-file secret-dir].map { |name| File.join(layout[:workspace], name) })
-          backend.prefix(workspace: layout[:workspace], secrets: secrets, limits: limits, net: net)
+          backend.prefix(workspace: layout[:workspace], secrets: secrets, limits: limits, net: net,
+            host: layout[:host], filtered_dir: layout[:filtered_dir])
         end
 
         def limits = ResourceLimits.new(processes: PROCESSES)
@@ -147,8 +216,9 @@ module Reanimator
           own_keyring = own_keyring_check(ruby)
           masked = homes.map { |home| "[ \"$(fs_at #{Linux.q(home)})\" = tmpfs ] || no #{Linux.q("the home directory #{home} was not masked")}" }
           devices = (Linux::DEVICES + %w[pts shm ptmx fd stdin stdout stderr]).join(" ")
-          credentials = Linux.credential_files(environment).select { |path| File.exist?(path) }
+          credentials = Linux.credential_files(layout[:host]).select { |path| File.exist?(path) }
             .map { |path| "cat #{Linux.q(path)} >/dev/null 2>&1 && no #{Linux.q("the credential file #{path} was readable")}" }
+          bundler = bundler_checks(layout)
           <<~SH
             no() { echo "reanimator-probe: $*"; exit 1; }
             fs_at() {
@@ -173,6 +243,7 @@ module Reanimator
               case " #{devices} " in *" ${d#/dev/} "*) ;; *) no "the device $d was visible" ;; esac
             done
             #{credentials.join("\n")}
+            #{bundler.join("\n")}
             [ -x #{Linux.q(ruby)} ] || no "the running Ruby was hidden"
             LC_ALL=C touch #{Linux.q(File.join(File.dirname(ruby), "reanimator-probe"))} 2>&1 | grep -q 'Read-only file system' ||
               no "the Ruby toolchain was writable"
@@ -197,18 +268,49 @@ module Reanimator
           SH
         end
 
-        # Starts twice as many processes as the probe's limit allows, in a
-        # run of its own (its sleepers would starve the other checks of
-        # forks), and counts what ran with shell builtins. A shell that gives
-        # up at a refused fork writes no count: that is the limit holding.
-        # Reading the limit proves nothing for root, whom the kernel exempts.
+        # No planted credential is anywhere in the
+        # workspace; each planted config keeps its setting; and each file of
+        # the host's, as the check sees it, holds only what is kept. A file
+        # the check cannot read (grep's status 2) shows it nothing.
+        def bundler_checks(layout)
+          host = layout[:host]
+          settings = "^(---|(#{BundlerConfig::KEPT.join("|")}|BUNDLE_LOCAL__[A-Z0-9_]+):[[:space:]]+[^[:space:]].*)$"
+          planted = [".tools/.bundle/config", "#{APP_CONFIG}/config", "user-config"]
+          [
+            "f=$(grep -rlsF #{CREDENTIAL} . | head -n 1); [ -z \"$f\" ] || no \"the credential in $f reached the check\"",
+            *planted.map do |path|
+              "grep -qxF #{Linux.q(KEPT_SETTING)} #{path} || no #{Linux.q("the Bundler config file #{path} lost its settings, which bundle exec needs")}"
+            end,
+            *Linux.bundler_configs(host).map do |path|
+              "[ -e #{Linux.q(path)} ] && grep -Eqv #{Linux.q(settings)} #{Linux.q(path)} && " \
+                "no #{Linux.q("the Bundler config file #{path} showed the check more than its settings")}"
+            end,
+            # Listed in a file: there can be more than an argument holds.
+            "while IFS= read -r f; do grep -Eqs '://[^/[:space:]@]*@' \"$f\" && no \"the cached git source $f showed the check its password\"; done < git-caches",
+            *Linux.gemrc_files(host).map do |path|
+              "[ -r #{Linux.q(path)} ] && [ \"$(cat #{Linux.q(path)})\" != #{Linux.q(Linux::EMPTY_GEMRC.chomp)} ] && " \
+                "no #{Linux.q("the RubyGems config file #{path} was visible")}"
+            end
+          ]
+        end
+
+        # A second run, with a checkout: the copy must stand in its place.
+        # Then it starts twice as many processes as the probe's limit allows
+        # (its sleepers would starve the first run's checks of forks), and
+        # counts what ran with shell builtins. A shell that gives up at a
+        # refused fork writes no count: that is the limit holding. Reading the
+        # limit proves nothing for root, whom the kernel exempts.
         def crowded
-          Dir.mktmpdir("reanimator-probe") do |dir|
+          Dir.mktmpdir("reanimator-probe", Linux.temporary_directory) do |dir|
+            copy, checkout = %w[copy checkout].map { |name| File.realpath(FileUtils.mkdir_p(File.join(dir, name)).first) }
+            File.write(File.join(copy, "copied"), "")
+            File.write(File.join(checkout, "original"), "")
             outcome = BoundedCommand.run(
-              "(for i in $(seq #{PROCESSES * 2}); do sleep 2 & done; set -- /proc/[0-9]*; echo $# > processes) " \
+              "#{in_place(checkout)}\n(for i in $(seq #{PROCESSES * 2}); do sleep 2 & done; set -- /proc/[0-9]*; echo $# > processes) " \
                 ">/dev/null 2>&1; n=0; [ ! -f processes ] || read -r n < processes; echo \"processes=$n\"",
-              chdir: dir, timeout: TIMEOUT, env: environment,
-              prefix: backend.prefix(workspace: dir, secrets: Secrets.none, limits: limits, net: net)
+              chdir: copy, timeout: TIMEOUT, env: environment,
+              prefix: backend.prefix(workspace: copy, secrets: Secrets.none, limits: limits, net: net, origin: checkout,
+                host: own_environment, filtered_dir: FileUtils.mkdir_p(File.join(dir, "filtered")).first)
             )
             count = outcome.output[/processes=(\d+)/, 1]
             if count.nil?
@@ -217,6 +319,18 @@ module Reanimator
               "the process limit did not hold (#{count} processes ran under a limit of #{PROCESSES})"
             end
           end
+        end
+
+        def in_place(checkout)
+          <<~SH
+            no() { echo "reanimator-probe: $*"; exit 1; }
+            [ "$PWD" = #{Linux.q(checkout)} ] || no "the check did not run at the checkout's path"
+            [ -e #{Linux.q(checkout)}/copied ] || no "the copy was not in the checkout's place"
+            [ ! -e #{Linux.q(checkout)}/original ] || no "the checkout the workspace was copied from was visible"
+            found=
+            while read -r _ _ _ _ mp _; do [ "$(printf '%b' "$mp")" = #{Linux.q(checkout)} ] && found=1; done < /proc/self/mountinfo
+            [ -n "$found" ] || no "nothing was mounted at the checkout's path"
+          SH
         end
 
         # The kernel exempts root from the process limit, and root in the

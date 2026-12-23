@@ -52,6 +52,8 @@ module Reanimator
       CPUS = 4
       GUEST_HOME = "/home/reanimator"
       SCRATCH = ["/tmp", "/var/tmp", GUEST_HOME].freeze
+      # What the VM runs on, where no checkout can stand.
+      SYSTEM = %w[/bin /sbin /lib /usr/bin /usr/lib /usr/local/bin /usr/local/lib /etc /proc /sys /dev /run /tmp /var/tmp].freeze
 
       # What `container` itself is started with: nothing of Reanimator's
       # environment, so no variable of the user's can reach the VM through
@@ -130,6 +132,9 @@ module Reanimator
         @net = false
       end
 
+      # No link that leads out of the checkout: nothing but the copy is shared.
+      def reaches?(_path, _origin, secrets: nil) = false
+
       def here? = RUBY_PLATFORM.include?("darwin")
 
       def description
@@ -160,7 +165,7 @@ module Reanimator
       # Why a check cannot be run confined here, or nil. Decided before it
       # runs: under a posture that requires confinement it is not run, and
       # otherwise it runs unconfined and the report says so.
-      def unsupported(command, workspace:, secrets:, host: CheckEnvironment.base)
+      def unsupported(command, workspace:, secrets:, origin: workspace, host: CheckEnvironment.base)
         if bundled?(command, workspace)
           return "it runs through the repository's bundle, and confinement on macOS cannot install gems yet " \
             "(ADR-010 decision 7), so it would fail for want of them, which proves nothing about the code"
@@ -169,7 +174,11 @@ module Reanimator
         covering = declared(secrets, host).find { |path| inside?(real(workspace), path) }
         return "the declared secret #{covering} holds the check's workspace, so it cannot be hidden without hiding the check" if covering
 
-        "its workspace path #{workspace} holds a comma, which `container --mount` cannot take" if workspace.include?(",")
+        place = real(origin) || origin
+        return "the checkout #{place} stands where the virtual machine's own system does" if SYSTEM.any? { |dir| inside?(dir, place) || (!SCRATCH.include?(dir) && inside?(place, dir)) }
+
+        comma = [real(workspace), place].find { |path| path.include?(",") }
+        "its path #{comma} holds a comma, which `container --mount` cannot take" if comma
       end
 
       # Why a confined check that failed proves nothing - it lacked gems -
@@ -183,6 +192,8 @@ module Reanimator
       end
 
       # @param workspace [String] the disposable copy, the one shared path
+      # @param origin [String] the checkout it was copied from, at whose path
+      #   the check finds it, as on Linux (ADR-010 item 25)
       # @param env [Hash] the check's environment ({CheckEnvironment})
       # @param host [Hash] Reanimator's own environment, from which home is
       #   read to expand `~/` in declared secrets
@@ -195,9 +206,9 @@ module Reanimator
       # `container` itself on the host, which they could only stop from
       # starting the VM.
       # @return [ExecutionBoundary::Launch]
-      def launch(workspace:, env:, secrets:, limits:, net:, nonce:, host: CheckEnvironment.base,
+      def launch(workspace:, env:, secrets:, limits:, net:, nonce:, origin: workspace, host: CheckEnvironment.base,
         name: "reanimator-#{SecureRandom.hex(8)}")
-        argv = run_argv(workspace: workspace, env: env, secrets: secrets, limits: limits, net: net, host: host, name: name)
+        argv = run_argv(workspace: workspace, origin: origin, env: env, secrets: secrets, limits: limits, net: net, host: host, name: name)
         ExecutionBoundary::Launch.new(
           prefix: ["/bin/sh", "-c", SUPERVISOR, "reanimator-container", cli, name, Process.pid.to_s,
             Confinement.started_line(nonce), *argv],
@@ -208,7 +219,8 @@ module Reanimator
       end
 
       # `container run`, up to the image and the waiter that runs the check.
-      def run_argv(workspace:, env:, secrets:, limits:, net:, host:, name:)
+      def run_argv(workspace:, origin:, env:, secrets:, limits:, net:, host:, name:)
+        place = real(origin) || origin
         [
           cli, "run", "--rm", "--name", name, "--progress", "none", "--interactive",
           "--read-only", "--cap-drop", "ALL", "--uid", Process.uid.to_s, "--gid", Process.gid.to_s,
@@ -217,10 +229,11 @@ module Reanimator
           "--ulimit", "nofile=#{limits[:open_files]}:#{limits[:open_files]}",
           "--ulimit", "nproc=#{limits[:processes]}:#{limits[:processes]}",
           *(net ? %w[--network none --no-dns] : []),
-          "--mount", "type=bind,source=#{real(workspace)},target=#{workspace}",
+          # The copy last, since the checkout it stands for may be in /tmp.
           *SCRATCH.flat_map { |dir| ["--mount", "type=tmpfs,target=#{dir},size=#{limits[:memory_mb]}m"] },
-          *masked(workspace, secrets, host).flat_map { |path| ["--masked-path", path] },
-          "--workdir", workspace,
+          "--mount", "type=bind,source=#{real(workspace)},target=#{place}",
+          *masked(workspace, place, secrets, host).flat_map { |path| ["--masked-path", path] },
+          "--workdir", place,
           *guest_env(env).flat_map { |key, value| ["--env", "#{key}=#{value}"] },
           "--entrypoint", "/bin/sh", image, "-c", WAITER, "reanimator-check"
         ]
@@ -236,10 +249,10 @@ module Reanimator
 
       # Declared secrets inside the copy, which is shared, as the VM sees
       # them. Everything else of the host is never shared at all.
-      def masked(workspace, secrets, host)
+      def masked(workspace, place, secrets, host)
         top = real(workspace)
         declared(secrets, host).select { |path| path != top && inside?(path, top) }
-          .map { |path| File.join(workspace, path.delete_prefix(top)) }
+          .map { |path| File.join(place, path.delete_prefix(top)) }
       end
 
       def declared(secrets, host)
@@ -270,7 +283,7 @@ module Reanimator
 
         macos = query("/usr/bin/sw_vers", "-productVersion").output.strip
         return "Apple container needs macOS #{MINIMUM_MACOS} or later (this is macOS #{macos})" if macos.to_i < MINIMUM_MACOS
-        return "Apple's `container` is not installed (it is not on PATH)" unless cli
+        return "Apple's `container` is not installed (not found in a root-owned system directory: #{SystemTools::DIRS.join(", ")}; PATH is not searched)" unless cli
 
         version = query(cli, "--version").output[/version (\d+(?:\.\d+)+)/, 1]
         return "could not read the version of #{cli}" unless version
@@ -309,18 +322,13 @@ module Reanimator
         false
       end
 
-      # The `container` CLI, found on Reanimator's PATH once.
-      def cli
-        return @cli if @cli
-
-        path = ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).map { |dir| File.join(dir, "container") }
-          .find { |candidate| File.file?(candidate) && File.executable?(candidate) }
-        @cli = path && File.realpath(path)
-      end
+      # The `container` CLI, never through PATH, where a relative entry leads
+      # into the repository: one of its own could answer for the proof.
+      def cli = @cli ||= SystemTools.path("container")
 
       # Runs a host command with nothing of Reanimator's environment.
       def query(*argv)
-        BoundedCommand.run(Shellwords.join(argv), chdir: Dir.tmpdir, timeout: 30, env: CLI_ENV)
+        BoundedCommand.run(Shellwords.join(argv), chdir: "/", timeout: 30, env: CLI_ENV)
       end
 
       def bundled?(command, workspace)

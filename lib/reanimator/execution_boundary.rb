@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "securerandom"
+require "tmpdir"
 
 module Reanimator
   # Everything that holds an executed check in (specification section 12):
@@ -18,11 +19,13 @@ module Reanimator
     # nothing); rlimits nil means the limits' own ({ResourceLimits#spawn_options}).
     Launch = Struct.new(:prefix, :env, :teardown, :rlimits)
 
-    attr_reader :egress, :confinement, :secrets, :limits, :unconfined
+    attr_reader :egress, :confinement, :secrets, :limits, :checkout, :unconfined
 
     # @param contract [EffectiveContract]
-    def self.for_contract(contract)
-      self.for(contract.security_posture, secrets: contract.secrets, limits: contract.limits,
+    # @param checkout [String, nil] the user's checkout, where the contract's
+    #   own repository is a copy of it
+    def self.for_contract(contract, checkout: nil)
+      self.for(contract.security_posture, secrets: contract.secrets, limits: contract.limits, checkout: checkout,
         ruby: RubyFloor.of(contract.discovery))
     end
 
@@ -35,15 +38,16 @@ module Reanimator
     # @param secrets [Secrets]
     # @param limits [ResourceLimits]
     # @param ruby [String, nil] the contract's Ruby floor, major.minor
-    def self.for(posture, secrets: Secrets.none, limits: ResourceLimits.default, ruby: nil)
+    def self.for(posture, secrets: Secrets.none, limits: ResourceLimits.default, checkout: nil, ruby: nil)
       egress = EgressControl.for(posture)
       denying = egress.refused? && denying_confinement(posture, secrets, ruby)
       if denying
-        return new(egress: EgressControl.denied_by(denying.backend), confinement: denying, secrets: secrets, limits: limits)
+        return new(egress: EgressControl.denied_by(denying.backend), confinement: denying, secrets: secrets, limits: limits, checkout: checkout)
       end
 
-      confinement = Confinement.for(posture, secrets: secrets, net: egress.denied?, ruby: ruby)
-      new(egress: egress, confinement: confinement, secrets: secrets, limits: limits)
+      confinement = Confinement.for(posture, secrets: secrets, net: egress.denied?, ruby: ruby,
+        allow_unconfined: Reanimator.configuration.allow_unconfined)
+      new(egress: egress, confinement: confinement, secrets: secrets, limits: limits, checkout: checkout)
     end
 
     # Confinement proven with the network denied by a backend that denies it
@@ -54,11 +58,12 @@ module Reanimator
     end
     private_class_method :denying_confinement
 
-    def initialize(egress:, confinement:, secrets: Secrets.none, limits: ResourceLimits.default)
+    def initialize(egress:, confinement:, secrets: Secrets.none, limits: ResourceLimits.default, checkout: nil)
       @egress = egress
       @confinement = confinement
       @secrets = secrets
       @limits = limits
+      @checkout = checkout
       @unconfined = []
     end
 
@@ -74,18 +79,43 @@ module Reanimator
       [egress.reason, confinement.reason, limits_held, *unconfined_note].join("; ")
     end
 
-    # Runs one command inside the boundary.
-    # @return [BoundedCommand::Result]
-    def run(command, workspace:, timeout:)
-      env = CheckEnvironment.for(drop: secrets.env)
-      why = unsupported(command, workspace)
-      return within(command, workspace, timeout, env, held: confinement.confined?) unless why
-      return not_run(why) if confinement.required || egress.denied?
+    # Why nothing ran though it was asked to, with no boundary to ask.
+    DISABLED = "not executed — execution is disabled (REANIMATOR_ALLOW_EXECUTION=false, or configuration.allow_execution)"
 
-      # Best effort: this check cannot be held here, so it runs as an
-      # unconfined check would, and the Mode line says so.
+    # What a run held by this did, as a report's Mode line states it.
+    def mode = refused? ? "not executed — #{refusal}" : "executed (bounded, read-only; #{summary})"
+
+    # Whether checks run confined, in the copy but at the checkout's path.
+    def confined? = confinement.confined?
+
+    # Which links that lead out of the checkout a check gets, or nil for
+    # none; see {Isolation.copy}.
+    # @return [Proc, nil]
+    def links_out(origin)
+      origin = File.expand_path(checkout || origin)
+      ->(target) { confinement.backend.reaches?(target, origin, secrets: secrets) } if confined?
+    end
+
+    # Runs one command inside the boundary.
+    # @param workspace [String] the disposable copy the command runs in
+    # @param origin [String] the checkout it was copied from, whose Bundler
+    #   config files the copy's were filtered from and the confinement
+    #   filters too ({Confinement::Linux.bundler_configs})
+    # @return [BoundedCommand::Result]
+    # @raise [PolicyViolation] when nothing may run; callers ask {refused?}
+    def run(command, workspace:, origin:, timeout:)
+      raise PolicyViolation, refusal if refused?
+
+      origin = File.expand_path(checkout || origin)
+      env = CheckEnvironment.for(drop: secrets.env)
+      why = unsupported(command, workspace, origin)
+      return within(command, workspace, origin, timeout, env, held: confined?) unless why
+      return not_run(why) if confinement.required || egress.denied? || !Reanimator.configuration.allow_unconfined
+
+      # This check cannot be held here, and the user allowed that: it runs as
+      # an unconfined check does, and the Mode line says so.
       unconfined << command
-      within(command, workspace, timeout, env, held: false)
+      within(command, workspace, origin, timeout, env, held: false)
     end
 
     # Why a check that did not succeed proves nothing either way - it was
@@ -108,9 +138,17 @@ module Reanimator
 
     # Runs the command held by the confinement, or, when not `held`, behind
     # the egress prefix alone.
-    def within(command, workspace, timeout, env, held:)
+    # Filtered copies of credential files are written to a directory that
+    # outlives the check and no longer.
+    def within(command, workspace, origin, timeout, env, held:)
       nonce = SecureRandom.hex(16)
-      plan = held ? launch(workspace, nonce, env) : Launch.new(prefix: egress.prefix, env: env)
+      outcome = Dir.mktmpdir("reanimator-filtered", Confinement::Linux.temporary_directory) do |filtered|
+        launched(command, workspace, timeout, held ? launch(workspace, origin, nonce, env, filtered) : Launch.new(prefix: egress.prefix, env: env))
+      end
+      held ? started(outcome, nonce) : outcome
+    end
+
+    def launched(command, workspace, timeout, plan)
       ended = true
       outcome = begin
         BoundedCommand.run(command, chdir: workspace, timeout: timeout, env: plan.env, prefix: plan.prefix,
@@ -118,7 +156,6 @@ module Reanimator
       ensure
         ended = plan.teardown.call if plan.teardown
       end
-      outcome = held ? started(outcome, nonce) : outcome
       ended ? outcome : survived(outcome)
     end
 
@@ -127,13 +164,13 @@ module Reanimator
     # egress is denied. The confinement is planned from Reanimator's own
     # environment (`host:`), never the check's, which the contract may thin
     # out.
-    def launch(workspace, nonce, env)
+    def launch(workspace, origin, nonce, env, filtered)
       backend = confinement.backend
       plan = {workspace: workspace, host: CheckEnvironment.base, secrets: secrets, limits: limits,
-              net: egress.denied?, nonce: nonce}
+              net: egress.denied?, nonce: nonce, origin: origin}
       return backend.launch(env: env, **plan) if hook?(:launch)
 
-      Launch.new(prefix: backend.prefix(**plan), env: env)
+      Launch.new(prefix: backend.prefix(**plan, filtered_dir: filtered), env: env)
     end
 
     # Whether the proven backend offers one of the optional hooks a backend
@@ -141,17 +178,20 @@ module Reanimator
     # `unmet`, `describe_limits`, `limit_scope`.
     def hook?(name) = confinement.confined? && confinement.backend.respond_to?(name)
 
-    def unsupported(command, workspace)
+    def unsupported(command, workspace, origin)
       return unless hook?(:unsupported)
 
-      confinement.backend.unsupported(command, workspace: workspace, secrets: secrets, host: CheckEnvironment.base)
+      confinement.backend.unsupported(command, workspace: workspace, origin: origin, secrets: secrets, host: CheckEnvironment.base)
     end
 
     def not_run(why)
-      needs = confinement.required || "posture's denied network"
-      BoundedCommand::Result.new(success: false, output: "", duration: 0, timed_out: false,
-        refused: "Not run: the #{needs} requires checks confined to their workspace, and this one cannot be " \
-          "confined here: #{why}.")
+      needs = confinement.required || ("posture's denied network" if egress.denied?)
+      refused = if needs
+        "Not run: the #{needs} requires checks confined to their workspace, and this one cannot be confined here: #{why}."
+      else
+        "Not run: this check cannot be confined here: #{why}. reanimator --allow-unconfined COMMAND runs it anyway: it then runs #{Confinement.reach}."
+      end
+      BoundedCommand::Result.new(success: false, output: "", duration: 0, timed_out: false, refused: refused)
     end
 
     # A check whose container outlived it proves nothing, whatever it
@@ -174,7 +214,7 @@ module Reanimator
     def unconfined_note
       return [] if unconfined.empty?
 
-      ["#{Printable.text(unconfined.uniq.join(", "))} could not be confined here and ran unconfined: #{Confinement.exposure}"]
+      ["#{Printable.line(unconfined.uniq.join(", "))} could not be confined here and ran unconfined: #{Confinement.exposure}"]
     end
 
     # Whether the confinement said the check started - a line carrying a
