@@ -236,9 +236,8 @@ module Reanimator
             "whether the code works is unknown."
         end
 
-        # 127 is the shell's word for a program that is not there, 126 for
-        # one that is not of this system.
-        return unless [126, 127].include?(outcome.exit_code) || outcome.output.match?(GEMS_MISSING)
+        # 127 is the shell's word for a program that is not there.
+        return unless outcome.exit_code == 127 || outcome.output.match?(GEMS_MISSING)
 
         "The check could not find the code or the program it needs: confinement on macOS runs the image's Ruby with no gems " \
           "installed (ADR-010 decision 7), so whether the code works is unknown."
