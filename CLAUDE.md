@@ -62,8 +62,8 @@ agent; at most one Docker- or VM-heavy agent at a time. See
 
 ```bash
 bin/setup                                       # bundle install
-bundle exec rake                                # specs + StandardRB (expect 1242 examples, 44 pending on a Mac; 1233, 2 pending on Linux as an ordinary user)
-bundle exec exe/reanimator baseline . --execute  # prove this repo on itself
+bundle exec rake                                # specs + StandardRB (expect 1250 examples, 44 pending on a Mac; 1241, 2 pending on Linux as an ordinary user)
+bundle exec exe/reanimator baseline . --execute  # prove this repo on itself (on a Mac this refuses without --allow-unconfined)
 bundle exec exe/reanimator contract .            # resolved contract, incl. security posture
 bundle exec exe/reanimator drift .               # compare with the committed snapshot (CI does)
 bundle exec exe/reanimator drift . --record      # re-record after an intended contract change
@@ -125,8 +125,8 @@ Each of these was stopped on purpose, not forgotten.
    (`EgressControl`, ADR-007), and on Linux executed checks are confined to
    their workspace, given an environment allowlist and held to resource
    limits (`Confinement`, `ExecutionBoundary`, ADR-010), each proven by probe.
-   Not built: macOS confinement through Apple `container` (a Mac refuses under
-   `strict`/`local` and runs `balanced` unconfined, saying so) and the
+   Not built: macOS confinement through Apple `container` (a Mac refuses, and
+   runs `balanced` unconfined only with `--allow-unconfined`) and the
    confined gem-install prepare step. `balanced`'s package-registry allowlist
    is advisory and the report says so. Do not let `SECURITY.md` or the README
    claim more.

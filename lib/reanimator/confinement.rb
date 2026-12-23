@@ -12,8 +12,11 @@ module Reanimator
   # without it.
   #
   # - `strict` and `local` require it (ADR-010 decision 1).
-  # - `balanced` and `custom` take it where the host can prove it, and
-  #   otherwise run unconfined and say so.
+  # - `balanced` and `custom` take it where the host can prove it. Where it
+  #   cannot, they refuse as well, unless the user allowed an unconfined run
+  #   (`--allow-unconfined`), which then says so. Only the user can: a
+  #   repository's contract cannot, and no environment variable does, since
+  #   a repository's .envrc may set one.
   # - A contract that declares secrets - paths to hide or environment names
   #   to drop - requires it under any posture ({Secrets#require_confinement?}):
   #   a declared secret that silently stayed readable is the
@@ -44,15 +47,21 @@ module Reanimator
     # @param posture [SecurityPosture]
     # @param secrets [Secrets]
     # @param net [Boolean] whether the run also denies network egress
+    # @param allow_unconfined [Boolean] whether the user allowed checks to run
+    #   unconfined where nothing requires confinement
     # @param proof [#call] (net) -> Proof
     # @return [Decision]
-    def for(posture, secrets: Secrets.none, net: false, proof: method(:proof))
+    def for(posture, secrets: Secrets.none, net: false, allow_unconfined: false, proof: method(:proof))
       found = proof.call(net)
       return Decision.new(mode: :confined, backend: found.backend, reason: found.backend.description) if found.backend
 
       if required?(posture, secrets)
         Decision.new(mode: :refused, reason: "the #{requirement(posture, secrets)} requires checks confined to their " \
-          "workspace and this runner cannot prove it (#{found.failure})")
+          "workspace and this runner cannot prove it (#{found.failure})#{"; --allow-unconfined does not change that" if allow_unconfined}")
+      elsif !allow_unconfined
+        Decision.new(mode: :refused, reason: "this runner cannot prove that checks are confined to their workspace " \
+          "(#{found.failure}); --allow-unconfined runs them anyway, as #{Process.uid.zero? ? "root" : "you"}, able to read " \
+          "#{Process.uid.zero? ? "and change anything on this host" : "your home directory and write outside their copy"}")
       else
         Decision.new(mode: :unconfined, reason: "not confined (#{found.failure}): #{exposure}")
       end

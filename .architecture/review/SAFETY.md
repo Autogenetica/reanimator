@@ -29,7 +29,7 @@ problem.
 | Deny rules (`.claude/settings.json`) | Claude Code's permissions | Claude editing the settings, the hook or the launcher | changes made through a reviewed pull request |
 | Daemon caps | OrbStack's settings; `--pids-limit`, `--memory`, `--cpus` per container, which `bin/ci` and `script/review/linux` always set; Apple container's `--memory`/`--cpus` | a runaway inside Docker or a VM exhausting the host | an owner who raises them |
 | The lab account (`script/safety/lab`) | macOS: per-user process limits and file permissions | hostile fixtures reaching the owner's process table or home | a fixture using up CPU, memory or disk, which the account does not cap; a privilege escalation |
-| `--allow-unconfined` (**not built yet**: PR #34 will amend ADR-010, decision 1) | Reanimator, once merged | `balanced` silently running a repository's code unconfined. Until then it still does on a Mac, where the process limit is all that contains it | an owner who passes it; the hook already refuses it from agents |
+| No unconfined run without `--allow-unconfined` (ADR-010, decision 1) | Reanimator | `balanced` running a repository's code unconfined because confinement could not be proven, as on every Mac today | an owner who passes it; the hook refuses it from agents |
 
 Why the guard checks the process limit: the hook runs as Claude's child, so
 the hard limit it sees is Claude's. A session started without `claude-safe`

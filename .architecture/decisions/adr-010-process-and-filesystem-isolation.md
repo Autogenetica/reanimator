@@ -87,8 +87,30 @@ read the submit step's token.
 
 1. **Postures.** Confinement is **required** under `strict` and `local`: where
    it cannot be proven, execution is refused, as for egress. Under
-   `balanced` it is **best effort**: applied wherever the host can prove it,
-   and where it cannot, checks run unconfined and the `Mode:` line says so.
+   `balanced` it was **best effort**: applied wherever the host can prove it,
+   and where it cannot, checks ran unconfined and the `Mode:` line said so.
+   **Amended (owner, 2026-12-21, built 2026-12-23):** `balanced` and `custom`
+   refuse too, unless the user passes `--allow-unconfined` for that run.
+   - **Why.** A line in the report is read after the code has run. On
+     2026-12-18 a reviewer's fork bomb ran on the owner's Mac that way
+     (`.architecture/review/SAFETY.md`). It also made whatever breaks the
+     proof an escape, and the review of #36 found a repository able to break
+     it in four rounds; now that stops the run instead.
+   - **Only the user gives it, for one run.** Not the contract, which is the
+     repository's, nor an environment variable, which its `.envrc` may set.
+     It overrides neither `strict`, `local` nor declared secrets, and the
+     refusal says so. The library has `configuration.allow_unconfined`.
+   - **One rule for every command that runs a check,** `commission` included,
+     though its fixture is Reanimator's own: a connected agent's patch runs in
+     it.
+   - **Cost.** Until macOS confinement is built, executing anything on a Mac
+     needs the flag.
+   - **Prior art.** basecamp/hotcell raises `CellNotConfigured` rather than
+     fall back to running in the application.
+   - **Rejected: asking on a terminal.** CI has none, and a prompt seen on
+     every run is answered without being read.
+   Where the text below says that `balanced` runs unconfined, it does so only
+   with that permission.
 2. **macOS: Apple `container`, built together with Linux.** On Apple silicon
    with macOS 26 or later, each check runs in Apple's `container` (one
    lightweight Linux VM per container, Apache-2.0). Only the disposable copy
@@ -520,10 +542,10 @@ failure.
       it is a second line, and `SECURITY.md` says so. Where the search knows
       it cannot tell, the check is stopped. Rejected: masking every install
       directory outside home, since `bundle exec` needs what is in it. The
-      same goes for the proof, whose failure lets `balanced` run unconfined:
-      each input a repository could reach was taken from it as it was found,
-      and only refusing to run unconfined, planned with macOS confinement,
-      closes that by construction.
+      same went for the proof, whose failure let `balanced` run unconfined:
+      each input a repository could reach was taken from it as it was found.
+      Refusing to run unconfined (decision 1, as amended) closes that by
+      construction.
     - **What is not covered.** Only these places are filtered. A file
       nothing in Reanimator's environment or the repository names is not
       found, such as another checkout's `.bundle/config` outside
@@ -684,8 +706,8 @@ failure.
 ### Not built in this slice
 
 macOS through Apple `container` (decision 2) - `Confinement::BACKENDS` is the
-seam for it; until then a Mac refuses under `strict` and `local` and runs
-`balanced` unconfined. The confined gem-install prepare step (decision 7).
+seam for it; until then a Mac refuses, and runs `balanced` unconfined only with
+`--allow-unconfined`. The confined gem-install prepare step (decision 7).
 The submit rung (decision 5, PR #14) stays paused until this confinement is
 merged and has passed review. Cgroup limits on a check's total memory and
 disk.
@@ -698,7 +720,7 @@ disk.
   `container` is the exception on macOS because there is no namespace
   alternative there: it is first-party, gives each check its own VM, shares
   no host path by default, and is optional - where it is absent, Reanimator
-  refuses or, under `balanced`, says it ran unconfined.
+  refuses, or under `balanced` with `--allow-unconfined` says it ran unconfined.
 - **`sandbox-exec` on macOS.** Deprecated, and tested to fail the property
   the submit rung depends on: a background process outlived the check.
 - **bubblewrap (`bwrap`).** Does exactly this, well, but is another binary to

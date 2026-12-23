@@ -28,7 +28,8 @@ module Reanimator
     # @param limits [ResourceLimits]
     def self.for(posture, secrets: Secrets.none, limits: ResourceLimits.default, checkout: nil)
       egress = EgressControl.for(posture)
-      confinement = Confinement.for(posture, secrets: secrets, net: egress.denied?)
+      confinement = Confinement.for(posture, secrets: secrets, net: egress.denied?,
+        allow_unconfined: Reanimator.configuration.allow_unconfined)
       new(egress: egress, confinement: confinement, secrets: secrets, limits: limits, checkout: checkout)
     end
 

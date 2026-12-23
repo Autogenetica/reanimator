@@ -33,6 +33,8 @@ module Reanimator
         begin
           contract = contract_for(fixture_path)
           pre = BaselineRunner.new(contract, execute: true).run
+          return incompatible("The fixture's checks did not run: #{pre.boundary&.refusal || "execution is disabled"}.", pre: pre) unless pre.executed?
+
           objective = pre.results.find { |r| r.required? && r.failed? }&.criterion
           return incompatible("The fixture did not present a failing required objective.", pre: pre) unless objective
 

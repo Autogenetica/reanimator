@@ -68,7 +68,7 @@ jobs:
           ruby-version: "3.4"
           bundler-cache: true
       # As in the test job: without it confinement cannot be proven here, and
-      # under balanced the checks would run unconfined (and say so).
+      # the checks would not run, which fails this job.
       - name: Allow unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Prove this repository with Reanimator

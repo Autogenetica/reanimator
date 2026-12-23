@@ -21,6 +21,13 @@ module Reanimator
 
     def self.exit_on_failure? = true
 
+    # Offered by every command that runs checks.
+    def self.unconfined_option
+      option :allow_unconfined, type: :boolean, default: false,
+        desc: "Run checks even where they cannot be confined: they run as you, able to read your files"
+    end
+    private_class_method :unconfined_option
+
     # Thor asks `stty` and `tput`, found through PATH, how wide the terminal
     # is before it prints help, and a relative entry there leads into the
     # repository. It is told instead.
@@ -86,6 +93,7 @@ module Reanimator
       each such criterion is annotated and the check is added to the job summary.
     DESC
     option :execute, type: :boolean, default: false, desc: "Actually run discovered checks (bounded, read-only)"
+    unconfined_option
     option :intent, desc: "Override the inferred lifecycle intent"
     option :format, default: "text", enum: %w[text check json], desc: "Output format"
     def baseline(path = Dir.pwd)
@@ -99,6 +107,7 @@ module Reanimator
 
     desc "portfolio [PATH...]", "Baseline several repositories into one report (Appendix A)"
     option :execute, type: :boolean, default: false, desc: "Actually run discovered checks (bounded, read-only)"
+    unconfined_option
     option :name, default: "portfolio", desc: "Portfolio name shown in the report header"
     def portfolio(*paths)
       guard do
@@ -130,6 +139,7 @@ module Reanimator
       providers report themselves unavailable until connected.
     DESC
     option :provider, default: "local", desc: "Provider to commission (local, codex, claude, amp)"
+    unconfined_option
     def commission
       guard do
         report = Reanimator.commission(provider: options[:provider].to_sym)
@@ -149,6 +159,7 @@ module Reanimator
     DESC
     option :provider, default: "local", desc: "Provider to use (local, codex, claude, amp)"
     option :task_class, default: "patch_dependency", desc: "Task class governing autonomy"
+    unconfined_option
     def repair(path = Dir.pwd)
       guard do
         run = Reanimator.repair(path, provider: options[:provider].to_sym, task_class: options[:task_class].to_sym)
@@ -220,6 +231,7 @@ module Reanimator
     DESC
     option :family, desc: "Limit to one family id"
     option :execute, type: :boolean, default: false, desc: "Actually run downstream checks (bounded, read-only)"
+    unconfined_option
     def gates(*paths)
       guard do
         paths = [Dir.pwd] if paths.empty?
@@ -333,6 +345,7 @@ module Reanimator
     # Turns library errors into a clean, single-line CLI failure instead of a
     # backtrace - the tool is for maintainers, not for reading stack traces.
     def guard
+      Reanimator.configuration.allow_unconfined = true if options[:allow_unconfined]
       yield
     rescue Reanimator::Error => e
       alert("reanimator: #{e.message}")

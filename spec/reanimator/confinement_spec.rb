@@ -34,9 +34,34 @@ RSpec.describe Reanimator::Confinement do
       end
     end
 
-    it "runs balanced and custom unconfined when it cannot be proven, and says what that means" do
+    it "refuses under balanced and custom too, saying what the flag would do" do
       %i[balanced custom].each do |name|
         decision = described_class.for(posture(name), proof: unproven("no Linux namespaces on arm64-darwin"))
+
+        expect(decision).to be_refused
+        expect(decision.reason).to eq("this runner cannot prove that checks are confined to their workspace (no Linux namespaces on " \
+          "arm64-darwin); --allow-unconfined runs them anyway, as you, able to read your home directory and write outside their copy")
+      end
+      allow(Process).to receive(:uid).and_return(0)
+      expect(described_class.for(posture(:balanced), proof: unproven).reason).to end_with("as root, able to read and change anything on this host")
+    end
+
+    it "lets no permission override a posture or a contract that requires confinement" do
+      secrets = Reanimator::Secrets.new(paths: ["~/.aws"])
+      decisions = %i[strict local].map { |name| described_class.for(posture(name), allow_unconfined: true, proof: unproven) } +
+        [described_class.for(posture(:balanced), secrets: secrets, allow_unconfined: true, proof: unproven)]
+
+      expect(decisions).to all(be_refused)
+      expect(decisions.map(&:reason)).to all(end_with("; --allow-unconfined does not change that"))
+    end
+
+    it "confines where it can whatever is permitted" do
+      expect(described_class.for(posture(:balanced), allow_unconfined: true, proof: proven)).to be_confined
+    end
+
+    it "runs balanced and custom unconfined when that is permitted, and says what that means" do
+      %i[balanced custom].each do |name|
+        decision = described_class.for(posture(name), allow_unconfined: true, proof: unproven("no Linux namespaces on arm64-darwin"))
 
         expect(decision).not_to be_refused
         expect(decision).not_to be_confined
@@ -48,7 +73,7 @@ RSpec.describe Reanimator::Confinement do
 
     it "says plainly when unconfined checks ran as root" do
       allow(Process).to receive(:uid).and_return(0)
-      decision = described_class.for(posture(:balanced), proof: unproven)
+      decision = described_class.for(posture(:balanced), allow_unconfined: true, proof: unproven)
 
       expect(decision.reason).to include("checks ran as root with full capabilities, able to read and change anything " \
         "on this host")

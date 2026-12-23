@@ -27,8 +27,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   kernel holds root to no process limit. `strict` and
   `local` now *require* confinement and refuse to execute where it cannot be
   proven (macOS, or Linux without unprivileged user namespaces), as they
-  already did for denied egress; `balanced` and `custom` confine where they
-  can and otherwise say on the `Mode:` line that checks ran unconfined.
+  already did for denied egress. **`balanced` and `custom` refuse there too,
+  unless you pass `--allow-unconfined`** to `baseline`, `portfolio`, `gates`,
+  `repair` or `commission` (or set `configuration.allow_unconfined`); the
+  `Mode:` line then says that checks ran unconfined. On a Mac, executing
+  checks needs that flag until macOS confinement is built.
   `portfolio --execute`, `gates --execute` and `repair` print that line too.
 - **A repository cannot supply the tools that confine it.** `unshare`,
   `mount`, `prlimit` and `sh` are found in root-owned system directories, not

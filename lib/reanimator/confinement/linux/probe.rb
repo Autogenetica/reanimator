@@ -51,7 +51,8 @@ module Reanimator
       # - a background process does not outlive the check.
       #
       # The proof is of the host, so nothing a repository can choose may
-      # change it: `balanced` runs unconfined where it fails. It is planned
+      # change it: no check runs where it fails, or it runs unconfined where
+      # the user allowed that. It is planned
       # from where the account's home is and what it plants itself, never from
       # the files in that home, which may be links into a repository of
       # dotfiles (a run masks those), nor from the
