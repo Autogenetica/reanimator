@@ -275,17 +275,15 @@ module Reanimator
       # Whether a toolchain path is one the repository could have pointed
       # elsewhere: it passes through the checkout, whose links are the
       # repository's, or through a link in another repository of this run
-      # (around it, or beside it in a portfolio), wherever that ends, or
-      # through one and out again. The checkout's own directories are in the
-      # copy, so nothing is lost.
+      # (around it, or beside it in a portfolio), wherever that ends. A link
+      # to the repository, which is not in it, is the user's. The checkout's
+      # own directories are in the copy, so nothing is lost.
       def chosen_by_repository?(path, origin)
         steps = steps(File.expand_path(path))
         return true if steps.any? { |step| Git.held?(step, [origin]) }
 
-        Git.repositories(origin).any? do |tree|
-          held = steps.select { |step| Git.held?(step, [tree]) }
-          held.any? { |step| File.symlink?(step) } || (held.any? && !Git.held?(steps.last, [tree]))
-        end
+        links = steps.select { |step| File.symlink?(step) }
+        Git.repositories(origin).any? { |tree| links.any? { |link| link != tree && Git.held?(link, [tree]) } }
       rescue SystemCallError, ArgumentError
         true
       end

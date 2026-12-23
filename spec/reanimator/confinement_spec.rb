@@ -425,6 +425,9 @@ RSpec.describe Reanimator::Confinement do
         File.symlink("..", "#{real_home}/super/up-one")
         expect(kept.call("down", "up/all")).to eq([])
         expect(kept.call("super/sub", "super/up-one")).to eq([])
+        File.symlink("up", "#{real_home}/mine") # the user's own link to it
+        Reanimator::Git.distrust("#{real_home}/mine")
+        expect(kept.call("down", "mine/gems")).to eq(["#{real_home}/up/gems"])
       end
 
       it "searches a relative BUNDLE_PATH from every directory above that may hold the Gemfile" do

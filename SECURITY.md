@@ -162,7 +162,7 @@ disclosure timeline.
     behind a `shims` PATH entry. One that passes through the checkout is not:
     the copy holds what is really in it, and a link committed there could
     otherwise name any directory of yours. Nor is one that passes through
-    a link in another repository of the run, or through one and out again. Other PATH directories, such as
+    a link in another repository of the run, wherever it leads. Other PATH directories, such as
     `~/bin`, stay hidden.
   - The check gets a `/dev` of its own with only `null`, `zero`, `full`,
     `random`, `urandom`, `tty`, its own terminals and `/dev/shm`, so no
