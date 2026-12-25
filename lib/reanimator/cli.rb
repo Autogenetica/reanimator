@@ -307,7 +307,7 @@ module Reanimator
     # reads workflow commands from stderr too, and messages can quote
     # repository content (a parse error from a committed snapshot, say).
     def alert(text)
-      ActionsSurface.print_report(text, out: $stderr)
+      ActionsSurface.print_report(Printable.line(text), out: $stderr)
     end
 
     # Publishes the subjects' findings to CI, then exits: EXIT_ERROR when some
@@ -409,7 +409,7 @@ module Reanimator
     def guard
       yield
     rescue Reanimator::Error => e
-      alert("reanimator: #{Printable.line(e.message)}")
+      alert("reanimator: #{e.message}")
       exit EXIT_ERROR
     end
   end

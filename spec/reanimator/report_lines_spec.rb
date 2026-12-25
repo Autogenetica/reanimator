@@ -40,12 +40,21 @@ RSpec.describe Reanimator::Reports::Lines do
 
     [["baseline", one], ["baseline", one, "--execute"], ["baseline", one, "--execute", "--format", "check"], ["--allow-unconfined", "baseline", one, "--execute"], ["portfolio", one, two, odd], ["--allow-unconfined", "portfolio", one, two, "--execute"],
       ["contract", one], ["discover", one], ["inventory", one, two, odd], ["permissions", one], ["families", one, two], ["gates", one, two], ["--allow-unconfined", "gates", one, two, "--execute"], ["--allow-unconfined", "repair", one],
-      ["drift", one], ["drift", one, two], ["drift", one, "--record"], ["contract", File.join(odd, "missing\n#{forged}")]].each do |command|
+      ["drift", one], ["drift", one, two], ["drift", one, "--record"], ["contract", File.join(odd, "missing\n#{forged}")],
+      ["gates", one, "missing\n#{forged}"], ["portfolio", one, "missing\n#{forged}"]].product([nil, "true"]).each do |command, actions|
+      # In GitHub Actions too, where annotations quote the same values.
+      stub_const("ENV", ENV.to_h.merge("GITHUB_ACTIONS" => actions, "GITHUB_STEP_SUMMARY" => (summary = File.join(make_repo, "summary"))))
       output = cli(*command)
       expect(output).not_to eq(""), command.join(" ")
       expect(output).not_to include("\e", "\r", "\u2028")
+      output += File.read(summary) if File.exist?(summary)
       expect(output.lines.grep(/\A\s*Mode:.*confined to its workspace, proven/)).to eq([]), command.join(" ")
     end
+  end
+
+  it "holds for a warning as well" do
+    line = Reanimator.logger.formatter.call("WARN", nil, nil, "left out a\n#{forged}\e[2J")
+    expect(line).to eq("reanimator WARN: left out a #{forged}[2J\n")
   end
 
   it "holds for every report there is, and those to come" do
