@@ -6,6 +6,33 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-24
+
+Reanimator now confines the checks it executes, on Linux and on Apple-silicon
+Macs, and refuses to run what it cannot confine. The minor version moves
+because runs that passed with 0.3.0 can now be refused or fail.
+
+### Upgrading from 0.3.0
+
+Read-only runs (no `--execute`) work as before. If you execute checks:
+
+- **In GitHub Actions on Ubuntu, allow user namespaces first,** or no check
+  runs and `baseline --execute` exits 2:
+  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
+- **On a Mac, install Apple's `container`, or allow an unconfined run:**
+  `reanimator --allow-unconfined baseline --execute`, the flag before the
+  command. A check that runs through Bundler, such as `bundle exec rspec`,
+  needs that flag on a Mac either way. It runs the repository's code as you,
+  so give it only for code you would run yourself.
+- **Do not run Reanimator as root;** confinement cannot be proven there.
+- **`gates` can now fail a job:** it exits 2 for a broken edge, or one that
+  `--execute` left unproven, and 1 for a path or family it cannot find.
+- **Checks no longer inherit your environment.** One that needs a token or
+  another variable finds it unset; only an allowlist passes.
+- **A misspelt or misplaced option is an error,** where it was read as a path,
+  and some contracts that loaded quietly are refused, each with the line to
+  change (see Changed).
+
 ### Added
 
 - **Executed checks are confined to their workspace on Linux** (ADR-010).
@@ -26,8 +53,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it runs into rather than reads. As root, confinement is never proven: the
   kernel holds root to no process limit. `strict` and
   `local` now *require* confinement and refuse to execute where it cannot be
-  proven (macOS, or Linux without unprivileged user namespaces), as they
-  already did for denied egress. **`balanced` and `custom` refuse there too,
+  proven (Linux without unprivileged user namespaces, or a Mac without
+  Apple's `container`), as they already did for denied egress. **`balanced` and `custom` refuse there too,
   unless you allow it before the command**, as in `reanimator
   --allow-unconfined baseline --execute` (or set
   `configuration.allow_unconfined`). It applies to `baseline`, `portfolio`,
@@ -35,20 +62,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Mode:` line then says that checks ran unconfined. On a Mac without
   proven confinement, and for checks that need the bundle, executing needs
   that flag.
-- **`gates` exits 2** when an edge broke, or was not proven under `--execute`,
-  and says "All family edges hold" only when each was proven. It exited 0.
-  A path that is no repository, or an unknown `--family`, exits 1.
-- **The command line is read more strictly.** An option that the command does
-  not have is refused, where it was read as a path. An option that is on or
-  off takes no separate value (`--execute true`), only `=true` or `=false`.
-  One that takes a value needs one (`--name ''` and a bare `--format` are
-  refused), and none may be a name in the current directory.
 - **No text of a repository's can hide how checks were held.** Escape sequences
   in a claim or a directory name reached the terminal, where they could
   rewrite the `Mode:` line above them, and a line break could forge one.
-- `--format check` and the job summary say how checks were held, or why none
-  ran.
-  `portfolio --execute`, `gates --execute` and `repair` print that line too.
 - **A repository cannot supply the tools that confine it.** `unshare`,
   `mount`, `prlimit` and `sh` are found in root-owned system directories, not
   through `PATH`, where a relative entry such as `bin` leads into the
@@ -75,6 +91,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   runs through the repository's bundle is not confined yet (installing gems
   is a later step): it is not run, an error, unless `--allow-unconfined` was
   given under `balanced` or `custom`, and then the `Mode:` line names it.
+  The VM is not your Mac: a check that fails in it says so, and with that
+  flag it runs once more on the Mac, in a copy of its own, and that result
+  stands. One that met a limit or its time does not run again.
 - **No check gets your terminal, descriptors or keyring.** Every executed
   check starts in a session of its own with `/dev/null` as input and no
   other descriptor, and on Linux in a new session keyring. So it cannot open
@@ -133,10 +152,50 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **`gates` exits 2** when an edge broke, or was not proven under `--execute`,
+  and says "All family edges hold" only when each was proven. It exited 0.
+  A path that is no repository, or an unknown `--family`, exits 1.
+- **The command line is read more strictly.** An option that the command does
+  not have is refused, where it was read as a path. An option that is on or
+  off takes no separate value (`--execute true`), only `=true` or `=false`.
+  One that takes a value needs one (`--name ''` and a bare `--format` are
+  refused), and none may be a name in the current directory.
+- `--format check` and the job summary say how checks were held, or why none
+  ran.
+  `portfolio --execute`, `gates --execute` and `repair` print that line too.
 - `bin/ci` runs its containers with `--security-opt systempaths=unconfined`
   as well, so a check's PID namespace can have its own `/proc`, and the
   stewardship job lifts the runner's user-namespace restriction as the test
   job does, so this repository proves itself confined.
+
+- **Contract inputs that loaded quietly before are now refused**, because
+  each one meant something other than what the owner wrote:
+  - A blank `run: ""` (or only spaces) ran nothing, exited 0, and read as a
+    verified check, so `baseline --execute` reported `ALIVE`.
+  - A waiver `expires:` that is not a real date, such as `march` or
+    `2030-02-30`, was read by `Time.parse` as a guess that could fall in the
+    future. Only a YAML date or time, or a strict ISO 8601 string, is read,
+    so a quoted Ruby `Time#to_s` string such as `"2030-01-01 10:00:00 +0200"`,
+    which loaded before, is refused too; write `2030-01-01T10:00:00+02:00`.
+  - `required:` left blank was read as optional, so the check stopped
+    blocking; a `required:` that is not `true` or `false` is refused.
+  - Two declared checks with the same id: the later one silently replaced
+    the earlier, so `required: false` on a second `smoke` stopped the first
+    from blocking. Declaring a profile criterion's id once, to override it,
+    still works.
+  - Two waivers for the same criterion, which left which one applied to
+    their order and expiry.
+  - A list or mapping for a waiver's `expires:` was read as whatever date
+    first appeared in its printed form (`[2030-12-31]` and
+    `{date: 2030-12-31}` both loaded as 2030-12-31).
+  - `waivers: {}` and `acceptance: {checks: {}}` were read as empty.
+  - A blank `evaluator:` was read as `command`, a blank check `id:` became a
+    generated `declared-<number>` id, and a blank `risk_class:` was read as
+    `normal`.
+  - A blank check `target:` is refused like any other blank name.
+  - `agents:`, `upgrades:`, `notifications:` and `family:` that are not
+    mappings were ignored; they are refused, as is a family `role:` that is
+    not a name.
 
 ### Fixed
 
@@ -169,37 +228,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - a YAML anchor or alias
   - a key YAML does not read as a name, such as `on:` (read as `true`) or a
     number; the message says to quote it.
-
-### Changed
-
-- **Contract inputs that loaded quietly before are now refused**, because
-  each one meant something other than what the owner wrote:
-  - A blank `run: ""` (or only spaces) ran nothing, exited 0, and read as a
-    verified check, so `baseline --execute` reported `ALIVE`.
-  - A waiver `expires:` that is not a real date, such as `march` or
-    `2030-02-30`, was read by `Time.parse` as a guess that could fall in the
-    future. Only a YAML date or time, or a strict ISO 8601 string, is read,
-    so a quoted Ruby `Time#to_s` string such as `"2030-01-01 10:00:00 +0200"`,
-    which loaded before, is refused too; write `2030-01-01T10:00:00+02:00`.
-  - `required:` left blank was read as optional, so the check stopped
-    blocking; a `required:` that is not `true` or `false` is refused.
-  - Two declared checks with the same id: the later one silently replaced
-    the earlier, so `required: false` on a second `smoke` stopped the first
-    from blocking. Declaring a profile criterion's id once, to override it,
-    still works.
-  - Two waivers for the same criterion, which left which one applied to
-    their order and expiry.
-  - A list or mapping for a waiver's `expires:` was read as whatever date
-    first appeared in its printed form (`[2030-12-31]` and
-    `{date: 2030-12-31}` both loaded as 2030-12-31).
-  - `waivers: {}` and `acceptance: {checks: {}}` were read as empty.
-  - A blank `evaluator:` was read as `command`, a blank check `id:` became a
-    generated `declared-<number>` id, and a blank `risk_class:` was read as
-    `normal`.
-  - A blank check `target:` is refused like any other blank name.
-  - `agents:`, `upgrades:`, `notifications:` and `family:` that are not
-    mappings were ignored; they are refused, as is a family `role:` that is
-    not a name.
 
 ## [0.3.0] - 2026-12-16
 
@@ -621,6 +649,7 @@ Cut but never pushed to RubyGems; these changes first ship in 0.3.0.
   `first_failing_required_criterion`, `result_for`, and `verified_required_ids`,
   removing duplicated result-digging from the repair flow and reporters.
 
-[Unreleased]: https://github.com/Autogenetica/reanimator/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Autogenetica/reanimator/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Autogenetica/reanimator/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Autogenetica/reanimator/compare/v0.1.0...v0.3.0
 [0.1.0]: https://github.com/Autogenetica/reanimator/releases/tag/v0.1.0
