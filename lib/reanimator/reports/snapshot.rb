@@ -6,6 +6,8 @@ module Reanimator
     # what this repository is currently required to prove, and how to put that
     # on record so later drift has something to be measured against.
     class Snapshot
+      prepend Lines
+
       def initialize(snapshot, saved_to: nil, record_with: "reanimator drift --record")
         @snapshot = snapshot
         @saved_to = saved_to
@@ -13,13 +15,13 @@ module Reanimator
       end
 
       def render
-        ([header] + [policy, proves, evidence].compact + [footer]).join("\n")
+        ([header] + [policy, proves, evidence].compact + [footer]).join(BREAK)
       end
 
       private
 
       def header
-        "Contract snapshot — #{@snapshot.repository}\nTaken:    #{@snapshot.taken_at}"
+        "Contract snapshot — #{@snapshot.repository}#{BREAK}Taken:    #{@snapshot.taken_at}"
       end
 
       def policy
@@ -48,9 +50,9 @@ module Reanimator
       # wants is the command that compares against it - so the footer names
       # that, not the flag they happened to use.
       def footer
-        return "\nRecorded to #{@saved_to}. Compare later with: reanimator drift" if @saved_to
+        return "#{BREAK}Recorded to #{@saved_to}. Compare later with: reanimator drift" if @saved_to
 
-        "\nNothing was written. Record this with `#{@record_with}` so later drift " \
+        "#{BREAK}Nothing was written. Record this with `#{@record_with}` so later drift " \
           "has something to be measured against."
       end
     end

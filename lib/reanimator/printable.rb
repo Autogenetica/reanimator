@@ -26,6 +26,6 @@ module Reanimator
     # The same on one line, for a name or a statement a report puts in a line
     # of its own: a line break in one could forge the next line.
     # @return [String, nil]
-    def line(text) = text(text)&.gsub(/\s*[\n\t]\s*/, " ")
+    def line(text) = text(text)&.gsub(/\s*[\n\t\u2028\u2029]\s*/, " ")
   end
 end

@@ -97,7 +97,7 @@ module Reanimator
       return unless failure.match?(/\bunshare: /) # its own words differ by kernel and by what restricts it
 
       "; to confine them, allow unprivileged user namespaces on this host (on Ubuntu: " \
-        "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0)"
+        "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; a container has to be started so that it allows them)"
     end
 
     # The line a confinement backend prints once its setup is done and just

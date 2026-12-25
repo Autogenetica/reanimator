@@ -7,12 +7,14 @@ module Reanimator
     # leads with the small recommended set, honoring the rule never to
     # preselect everything.
     class Inventory
+      prepend Lines
+
       def initialize(portfolio)
         @portfolio = portfolio
       end
 
       def render
-        [header, cohort_sections].join("\n\n")
+        [header, cohort_sections].join(BREAK * 2)
       end
 
       private
@@ -22,15 +24,15 @@ module Reanimator
         [
           "Portfolio inventory — #{Reports.count(@portfolio.size, "repository", "repositories")}",
           "Recommended for onboarding: #{recommended.empty? ? "(none yet)" : recommended.join(", ")}"
-        ].join("\n")
+        ].join(BREAK)
       end
 
       def cohort_sections
         @portfolio.by_cohort.map do |key, entries|
           cohort = Cohort.fetch(key)
           lines = entries.map { |e| "  - #{e.name} — #{e.classification.reason}" }
-          (["#{cohort.title} → suggest #{cohort.default_intent}:"] + lines).join("\n")
-        end.join("\n\n")
+          (["#{cohort.title} → suggest #{cohort.default_intent}:"] + lines).join(BREAK)
+        end.join(BREAK * 2)
       end
     end
   end

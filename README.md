@@ -182,7 +182,7 @@ Execution is held to the security posture, and the `Mode:` line says how:
   check's processes, a tmpfs it mounts in a user namespace of its own, and
   disk in its workspace are not limited, except that confined on a Mac the
   check's whole VM, scratch space included, has 4 GiB of memory and 4 CPUs. A check that
-  runs into a limit is an *error* - unproven - naming the limit, not a
+  is seen to run into a limit is an *error* - unproven - naming the limit, not a
   failure of the code.
 
 Where a requirement cannot be met, Reanimator refuses to execute rather than
@@ -612,9 +612,9 @@ Two rules are **enforced**, not just documented:
 | 13 / 17 Bounded repair & run ledger | ✅ `RepairRun`, `Obligation`, `ProposedChange`, `Run` (no writes) |
 | 18 MVP slices 1–4 | ✅ Inventory→baseline→commissioning→bounded repair |
 | 10 Repository families & compatibility graphs | ✅ `Relationship`, `Family`, `FamilyInference`, `Family::GateRunner` |
-| 12 Security controls | ✅ `SecurityControl`, `SecurityPosture#obligations`, `Evaluators::SecurityEvidence`, `EgressControl` (denied egress enforced on Linux and in the Mac's VM, refused elsewhere, filesystem Unix sockets not covered; the balanced registry allowlist is advisory), `Confinement` (checks confined to their workspace on Linux as an ordinary user, proven by probe; required by `strict`/`local` and by declared secrets, best effort under `balanced`; checks run in a copy in the checkout's place, located Bundler/RubyGems credentials left out; no terminal for any check; per-process limits; on an Apple-silicon Mac in a VM of its own through Apple `container`; cgroup memory/disk limits on Linux not yet), `CheckEnvironment`, `ResourceLimits` |
+| 12 Security controls | ✅ `SecurityControl`, `SecurityPosture#obligations`, `Evaluators::SecurityEvidence`, `EgressControl` (denied egress enforced on Linux and in the Mac's VM, refused elsewhere, filesystem Unix sockets not covered; the balanced registry allowlist is advisory), `Confinement` (checks confined to their workspace on Linux as an ordinary user, proven by probe; required by `strict`/`local` and by declared secrets, under `balanced` where it can be proven, and otherwise only with `--allow-unconfined`; checks run in a copy in the checkout's place, located Bundler/RubyGems credentials left out; no terminal for any check; per-process limits; on an Apple-silicon Mac in a VM of its own through Apple `container`; cgroup memory/disk limits on Linux not yet), `CheckEnvironment`, `ResourceLimits` |
 | 16 Escalation delivery | ✅ Exit status 2, `Reports::Annotations`, `ActionsSurface` (annotations + job summary); `SupportMatrix` catches narrowed support |
-| Draft-PR *submission* to GitHub | ⏸ Paused until Linux confinement (ADR-010) is merged and has passed review; it will then require a proven-confined `repair --propose` |
+| Draft-PR *submission* to GitHub | ⏸ Paused, not built: it waited for confinement (ADR-010), which 0.4.0 ships, and will require a proven-confined `repair --propose` |
 | GitHub App, web UI | ⏳ Explicitly later (spec sections 03, 18) |
 
 See [`.architecture/decisions`](.architecture/decisions) for the reasoning

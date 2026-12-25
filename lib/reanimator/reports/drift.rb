@@ -6,6 +6,8 @@ module Reanimator
     # change never blur together: policy changes come first, under a heading
     # that says a human is needed, and benign changes follow as information.
     class Drift
+      prepend Lines
+
       def initialize(report, record_with: "reanimator drift --record")
         @report = report
         @record_with = record_with
@@ -14,17 +16,17 @@ module Reanimator
       def render
         return quiet unless @report.drifted?
 
-        ([header] + sections + [verdict, next_step]).compact.join("\n\n")
+        ([header] + sections + [verdict, next_step]).compact.join(BREAK * 2)
       end
 
       private
 
       def quiet
-        "#{header}\nNo drift — the contract still matches the recorded snapshot."
+        "#{header}#{BREAK}No drift — the contract still matches the recorded snapshot."
       end
 
       def header
-        "Configuration drift — #{@report.repository}\nSince: #{@report.since}"
+        "Configuration drift — #{@report.repository}#{BREAK}Since: #{@report.since}"
       end
 
       def sections
@@ -42,7 +44,7 @@ module Reanimator
           lines << "  #{marker} #{change.summary}"
           lines << "    #{change.explanation}"
         end
-        lines.join("\n")
+        lines.join(BREAK)
       end
 
       # A maintainer whose build just went red needs to know how to accept

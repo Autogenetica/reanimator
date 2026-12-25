@@ -46,7 +46,7 @@ module Reanimator
     # failure into an error - both block - and never anything into a pass.
     SIGNS = {
       cpu_seconds: /CPU time limit exceeded/i,
-      memory_mb: /failed to allocate memory|Cannot allocate memory|NoMemoryError|MemoryError|std::bad_alloc|out of memory/i,
+      memory_mb: /failed to allocate memory|Cannot allocate memory|NoMemoryError|MemoryError|std::bad_alloc|out of memory|Could not reserve enough space/i,
       processes: /fork: (retry: )?Resource temporarily unavailable|Cannot fork|can't fork|fork failed|Resource temporarily unavailable - fork/i,
       open_files: /Too many open files/i
     }.freeze

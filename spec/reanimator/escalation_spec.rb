@@ -933,7 +933,8 @@ RSpec.describe "escalation delivery" do
       lines = output.lines.map(&:chomp)
       opened = lines.index { |l| l.match?(/\A::stop-commands::\h{32}\z/) }
       closed = lines.index("::#{lines[opened].split("::").last}::")
-      expect(lines.index("::error::forged")).to be_between(opened, closed)
+      expect(lines[opened..closed].join).to include("echo ::error::forged") # on one line, where it is no command
+      expect(lines).not_to include("::error::forged")
 
       _status, output = run_cli("discover", root, env: actions)
       expect(output.lines.first).to match(/\A::stop-commands::\h{32}$/)

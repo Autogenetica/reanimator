@@ -7,6 +7,8 @@ module Reanimator
     # cost/latency/tools/network - and closes by affirming the slice's promise:
     # a profile was proven ready without any repository write.
     class Commissioning
+      prepend Lines
+
       def initialize(report)
         @report = report
       end
@@ -26,7 +28,7 @@ module Reanimator
         else
           "No repository writes were made."
         end
-        lines.join("\n")
+        lines.join(BREAK)
       end
 
       private

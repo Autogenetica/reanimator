@@ -8,6 +8,8 @@ module Reanimator
     # source changed and no agent was required - the whole point of the first
     # run.
     class PortfolioBaseline
+      prepend Lines
+
       # State display order: proven first, then attention, then dormant.
       STATE_ORDER = %i[alive at_risk needs_you unproven recovering diverged sleeping retired].freeze
 
@@ -18,7 +20,7 @@ module Reanimator
       end
 
       def render
-        ([banner] + state_groups + [footer]).join("\n\n")
+        ([banner] + state_groups + [footer]).join(BREAK * 2)
       end
 
       private
@@ -32,7 +34,7 @@ module Reanimator
           "",
           "SELECTED FOR CONTINUOUS CARE",
           Reports.count(@baselines.size, "repository", "repositories")
-        ].join("\n")
+        ].join(BREAK)
       end
 
       def state_groups
@@ -41,7 +43,7 @@ module Reanimator
           entries = grouped[state]
           next unless entries
 
-          ([state.to_s.upcase.tr("_", " ")] + entries.flat_map { |b| repository_lines(b) }).join("\n")
+          ([state.to_s.upcase.tr("_", " ")] + entries.flat_map { |b| repository_lines(b) }).join(BREAK)
         end
       end
 
@@ -62,7 +64,7 @@ module Reanimator
       end
 
       def footer
-        ["NO SOURCE CHANGES WERE MADE", "No coding agent was required."].join("\n")
+        ["NO SOURCE CHANGES WERE MADE", "No coding agent was required."].join(BREAK)
       end
     end
   end

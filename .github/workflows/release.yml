@@ -24,6 +24,11 @@ jobs:
           ruby-version: "3.3"
           bundler-cache: true
 
+      # As in main.yml: without it the confinement specs are skipped, and the
+      # build would ship with its main promise unproven.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       # This gem's entire argument is that proof comes before action, so it
       # does not ship a build it has not proven. Same command a contributor
       # runs locally and the same one CI runs on every pull request.

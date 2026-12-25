@@ -7,6 +7,8 @@ module Reanimator
     # repository's enabled autonomy, and the safety floor combine into what an
     # agent may actually do - and flags where elevated review applies.
     class Permissions
+      prepend Lines
+
       def initialize(contract)
         @contract = contract
         @model = PermissionModel.new(contract)
@@ -16,7 +18,7 @@ module Reanimator
         header = "Permissions — #{@contract.repository.full_name} " \
           "(autonomy: #{@contract.autonomy.map { |k, v| "#{k}=#{v}" }.join(" ")})"
         rows = TaskClass.keys.map { |key| row(TaskClass.fetch(key)) }
-        [header, "", *rows].join("\n")
+        [header, "", *rows].join(BREAK)
       end
 
       private
