@@ -46,7 +46,7 @@ module Reanimator
   # name, a parse error), and inside GitHub Actions a line of its own starting
   # with "::" would be read as a workflow command.
   self.logger ||= Logger.new($stderr, level: Logger::WARN,
-    formatter: ->(severity, _time, _program, message) { "reanimator #{severity}: #{message.to_s.gsub(/[\r\n]+/, " ")}\n" })
+    formatter: ->(severity, _time, _program, message) { "reanimator #{severity}: #{Printable.line(message)}\n" })
 
   # @return [Configuration] the process-wide configuration
   def self.configuration

@@ -6,13 +6,15 @@ module Reanimator
     # family failure names the *edge* that broke, so every line leads with the
     # relationship rather than with whichever repository happened to run.
     class FamilyGates
+      prepend Lines
+
       def initialize(family, results)
         @family = family
         @results = results
       end
 
       def render
-        ([header] + modes + lines + [footer]).compact.join("\n")
+        ([header] + modes + lines + [footer]).compact.join(BREAK)
       end
 
       private

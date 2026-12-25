@@ -8,12 +8,14 @@ module Reanimator
     # merely changed follow as information, and repositories with nothing
     # recorded are named rather than quietly counted as fine.
     class PortfolioDrift
+      prepend Lines
+
       def initialize(drift)
         @drift = drift
       end
 
       def render
-        ([banner] + sections + [verdict, footer]).compact.join("\n\n")
+        ([banner] + sections + [verdict, footer]).compact.join(BREAK * 2)
       end
 
       private
@@ -24,7 +26,7 @@ module Reanimator
           "Portfolio: #{@drift.name}",
           "Generated: #{@drift.generated_at.strftime("%Y-%m-%d %H:%M %Z")}",
           "Mode: read-only"
-        ].join("\n")
+        ].join(BREAK)
       end
 
       def sections
@@ -54,7 +56,7 @@ module Reanimator
           lines << "  #{entry.name}"
           lines.concat(block_given? ? yield(entry) : [])
         end
-        lines.join("\n")
+        lines.join(BREAK)
       end
 
       def change_lines(changes, marker, indent, explain: false)
@@ -72,7 +74,7 @@ module Reanimator
       def verdict
         return "No policy changes across the portfolio; nothing here needs a decision." unless @drift.requires_review?
 
-        [policy_verdict, failure_verdict].compact.join("\n\n")
+        [policy_verdict, failure_verdict].compact.join(BREAK * 2)
       end
 
       def policy_verdict
@@ -81,7 +83,7 @@ module Reanimator
 
         total = repositories.sum { |entry| entry.report.policy_changes.size }
         "REVIEW REQUIRED: #{Reports.count(total, "policy change")} across " \
-          "#{Reports.count(repositories.size, "repository", "repositories")} — less is being proven than before.\n" \
+          "#{Reports.count(repositories.size, "repository", "repositories")} — less is being proven than before.#{BREAK}" \
           "Intended? Re-record with: #{@drift.store.record_command}"
       end
 

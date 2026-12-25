@@ -409,7 +409,7 @@ module Reanimator
     def guard
       yield
     rescue Reanimator::Error => e
-      alert("reanimator: #{e.message}")
+      alert("reanimator: #{Printable.line(e.message)}")
       exit EXIT_ERROR
     end
   end

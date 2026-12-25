@@ -7,6 +7,8 @@ module Reanimator
     # - shows the draft PR that was produced but not submitted, reaffirming that
     # no source was written.
     class Run
+      prepend Lines
+
       OUTCOME_LABEL = {
         no_op: "NO-OP (nothing to repair)",
         report: "REPORT",
@@ -33,7 +35,7 @@ module Reanimator
         lines << "Reason:   #{@run.reason}" if @run.reason
         lines.concat(proposed_change_lines) if @run.proposed_change
         lines << "NO SOURCE WAS WRITTEN TO THE REPOSITORY."
-        lines.join("\n")
+        lines.join(BREAK)
       end
 
       private

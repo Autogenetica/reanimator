@@ -6,6 +6,8 @@ module Reanimator
     # which repositories must stay alive together, what role each plays, and
     # which edge each gate is there to prove.
     class Families
+      prepend Lines
+
       def initialize(families)
         @families = families
       end
@@ -13,7 +15,7 @@ module Reanimator
       def render
         return "No repository families detected." if @families.empty?
 
-        ([header] + @families.map { |family| section(family) }).join("\n\n")
+        ([header] + @families.map { |family| section(family) }).join(BREAK * 2)
       end
 
       private
@@ -34,7 +36,7 @@ module Reanimator
           lines << "        #{relationship.description}"
         end
         family.gates.each { |gate| lines << "  gate: #{gate.label}" }
-        lines.join("\n")
+        lines.join(BREAK)
       end
     end
   end

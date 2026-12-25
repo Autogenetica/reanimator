@@ -14,24 +14,46 @@ because runs that passed with 0.3.0 can now be refused or fail.
 
 ### Upgrading from 0.3.0
 
-Read-only runs (no `--execute`) work as before. If you execute checks:
+`baseline`, `portfolio` and `gates` run nothing without `--execute`, as
+before. `commission` and `repair` always run checks, so what follows about
+executed checks holds for them too.
+
+**Every run:**
+
+- **A misspelt or misplaced option is an error,** where it was read as a path.
+- **Some contracts that loaded quietly are refused,** such as a waiver that
+  expires on `"2030-01-01 10:00:00 +0200"` or two checks with one id, each
+  with what to write instead (see Changed).
+- **`gates` can fail a job:** it exits 2 for a broken edge, or one that
+  `--execute` left unproven, and 1 for a path or family it cannot find.
+
+**Runs that execute checks:**
 
 - **In GitHub Actions on Ubuntu, allow user namespaces first,** or no check
   runs and `baseline --execute` exits 2:
-  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
-- **On a Mac, install Apple's `container`, or allow an unconfined run:**
-  `reanimator --allow-unconfined baseline --execute`, the flag before the
-  command. A check that runs through Bundler, such as `bundle exec rspec`,
-  needs that flag on a Mac either way. It runs the repository's code as you,
-  so give it only for code you would run yourself.
+  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. In a
+  container (Docker's default seccomp profile), checks cannot be confined
+  unless it is started to allow them.
+- **On a Mac, either have Apple's `container` ready or allow an unconfined
+  run.** Ready means Apple silicon, macOS 26 or later, `container` 1.8.0 or
+  later with its services running, the image that Reanimator names pulled, and a Ruby
+  version the repository declares (`required_ruby_version`, or `ruby` in the
+  Gemfile). Otherwise: `reanimator --allow-unconfined baseline --execute`, the
+  flag before the command. A check that runs through Bundler, such as `bundle
+  exec rspec`, needs that flag on a Mac either way. It runs the repository's
+  code as you, so give it only for code you would run yourself.
 - **Do not run Reanimator as root;** confinement cannot be proven there.
-- **`gates` can now fail a job:** it exits 2 for a broken edge, or one that
-  `--execute` left unproven, and 1 for a path or family it cannot find.
-- **Checks no longer inherit your environment.** One that needs a token or
-  another variable finds it unset; only an allowlist passes.
-- **A misspelt or misplaced option is an error,** where it was read as a path,
-  and some contracts that loaded quietly are refused, each with the line to
-  change (see Changed).
+- **A confined check no longer sees your home directory,** but for the Ruby
+  toolchain in it: a tool in `~/.local/bin` or a cache in `~/.cache` is not
+  there. It writes only in its copy of the repository and in a private `/tmp`,
+  and on Linux each of its processes gets 4 GiB of address space and 30
+  minutes of CPU.
+  A check that needs more says so under `security.limits`.
+- **No check inherits your environment.** One that needs a token or another
+  variable finds it unset; only an allowlist passes.
+
+`baseline --format json` has two new keys, `mode` and `confinement`; none is
+gone.
 
 ### Added
 
@@ -62,9 +84,11 @@ Read-only runs (no `--execute`) work as before. If you execute checks:
   `Mode:` line then says that checks ran unconfined. On a Mac without
   proven confinement, and for checks that need the bundle, executing needs
   that flag.
-- **No text of a repository's can hide how checks were held.** Escape sequences
-  in a claim or a directory name reached the terminal, where they could
-  rewrite the `Mode:` line above them, and a line break could forge one.
+- **No text of a repository's can rewrite or forge a line of a report,** the
+  one that says how checks were held above all. An escape sequence or a line
+  break in a check's id, a waiver's reason, a workflow's name or any other
+  value reached the terminal as it was. Reports are printed without control
+  characters, and a line break in a value becomes a space.
 - **A repository cannot supply the tools that confine it.** `unshare`,
   `mount`, `prlimit` and `sh` are found in root-owned system directories, not
   through `PATH`, where a relative entry such as `bin` leads into the

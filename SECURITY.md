@@ -287,7 +287,8 @@ disclosure timeline.
   - **Not limited:** memory across a check's processes, a tmpfs a check
     mounts in a user namespace of its own (a confined check may still make
     one, and size it as it likes), and disk written into its workspace.
-  - A check that runs into a limit is an error, unproven, never a failure
+  - A check seen to have run into a limit, from what it or its virtual
+    machine says, is an error, unproven, never a failure
     or a pass.
 - **Known limitations.**
   - On a Mac, confinement is Apple `container`'s VM boundary: a check can

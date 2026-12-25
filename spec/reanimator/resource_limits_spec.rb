@@ -61,6 +61,7 @@ RSpec.describe Reanimator::ResourceLimits do
       expect(limits.met_by(outcome(signal: "XCPU", exit_code: nil))).to eq(:cpu_seconds)
       expect(limits.met_by(outcome(exit_code: 152))).to eq(:cpu_seconds)
       expect(limits.met_by(outcome(output: "-e:1:in 'String#*': failed to allocate memory (NoMemoryError)"))).to eq(:memory_mb)
+      expect(limits.met_by(outcome(output: "Error: Could not reserve enough space for 4194304KB object heap"))).to eq(:memory_mb) # Java
       expect(limits.met_by(outcome(output: "sh: 1: Cannot fork"))).to eq(:processes)
       expect(limits.met_by(outcome(output: "bash: fork: retry: Resource temporarily unavailable"))).to eq(:processes)
       expect(limits.met_by(outcome(output: "Errno::EMFILE: Too many open files"))).to eq(:open_files)

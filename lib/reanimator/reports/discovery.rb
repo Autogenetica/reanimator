@@ -7,6 +7,8 @@ module Reanimator
     # promise from section 06: the report can always answer "Why does
     # Reanimator believe this?"
     class Discovery
+      prepend Lines
+
       def initialize(discovery)
         @discovery = discovery
       end
@@ -18,7 +20,7 @@ module Reanimator
         end
         sections << failures_section if @discovery.failures.any?
         sections << "No facts discovered." if @discovery.facts.empty?
-        sections.join("\n\n")
+        sections.join(BREAK * 2)
       end
 
       private
@@ -30,14 +32,14 @@ module Reanimator
 
       def failures_section
         lines = @discovery.failures.map { |failure| "  #{failure}; its facts are missing." }
-        (["not read:"] + lines).join("\n")
+        (["not read:"] + lines).join(BREAK)
       end
 
       def category_section(category, facts)
         lines = facts.map do |fact|
           "  [#{fact.confidence}] #{fact.claim}  ← #{fact.provenance.explanation}"
         end
-        (["#{category.to_s.tr("_", " ")}:"] + lines).join("\n")
+        (["#{category.to_s.tr("_", " ")}:"] + lines).join(BREAK)
       end
     end
   end
