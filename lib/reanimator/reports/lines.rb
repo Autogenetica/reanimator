@@ -19,13 +19,14 @@ module Reanimator
     module Lines
       BREAK = "<#{SecureRandom.hex(16)}>"
 
-      # Wide enough to push a line off the screen, or to the start of the next
-      # one; no report aligns anything so far.
-      GAP = /(?<=\S)[^\S\n]{9,}/
+      # A gap wide enough to look like the end of a line; no report leaves one
+      # between words. Only the plainest way to make a terminal wrap where a
+      # value wants: visible characters do it as well (SECURITY.md says so).
+      GAP = /(?<=[^[:space:]])[[:blank:]]{9,}/
 
       def render = Lines.settle(super)
 
-      def self.settle(text) = Printable.text(text).gsub(/\s*[\n\u2028\u2029]\s*/, " ").gsub(GAP, " ").gsub(BREAK, "\n")
+      def self.settle(text) = Printable.text(text).gsub(/\s*[\n\u2028\u2029]\s*/, " ").gsub(BREAK, "\n").gsub(GAP, " ")
     end
   end
 end

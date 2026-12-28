@@ -317,6 +317,12 @@ disclosure timeline.
     Ruby program. Where a repository's `.envrc` or your shell points them into
     a repository, its code runs as you with every command, `--execute` or
     not. Approve no `.envrc` that sets them for a repository you do not trust.
+  - A report quotes the repository: ids, claims, reasons, names. Control
+    characters are removed and line breaks become spaces, so no value starts
+    a line of its own, but a long one wraps in a narrow terminal, and what
+    follows can look like a line, or be made to look different by characters
+    that change the direction of text. Exit statuses and `--format json` do
+    not depend on how a line looks.
 - **Non-bypassable safety floor.** No configuration layer may loosen verifier
   isolation, remove protected paths (`.reanimator.yml`, workflows, CODEOWNERS),
   or enable automatic merge in v1.

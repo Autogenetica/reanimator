@@ -200,6 +200,12 @@ means it did not run, not that the limit held. See `SAFETY.md`.
 - **Check output reaches the terminal or report unescaped.** Test: print
   ANSI escapes, `\r`, and invalid UTF-8 from the check, including in a
   setup failure, and read the raw report. (#33 r2)
+- **A value the repository chose forges a line of the report.** Test: put
+  line breaks (`\n`, `\r`, U+2028), escapes and long runs of blanks,
+  followed by a false `Mode:` line, in every field a report quotes, not only
+  the obvious ones: ids, targets, reasons, family names, workflow names,
+  matrix values, paths, arguments. Run every command, inside GitHub Actions
+  and out, and read each line and the job summary. (#41 r1)
 - **The check can forge Reanimator's own signals.** Test: print the line
   that means "set up", "never started" or "probe passed", and see whether
   the verdict changes; check what the nonce must keep secret, and for how

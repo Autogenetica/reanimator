@@ -23,10 +23,9 @@ module Reanimator
 
       private
 
-      # Workflow-command escaping: data loses % and LF (CR is gone before); properties also lose
-      # the separators : and ,.
-      # What is not a line break but could be shown as one, or act on a
-      # terminal that shows the log, goes first.
+      # Workflow-command escaping: data loses % and LF; properties also lose
+      # the separators : and ,. Control characters (CR among them), which could
+      # act on a terminal that shows the log, are gone before that.
       def escape_data(text) = Printable.text(text).to_s.gsub(/[\u2028\u2029]/, " ").gsub("%", "%25").gsub("\n", "%0A")
 
       def escape_property(text) = escape_data(text).gsub(":", "%3A").gsub(",", "%2C")

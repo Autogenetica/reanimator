@@ -6,7 +6,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-24
+## [0.4.0] - 2026-12-28
 
 Reanimator now confines the checks it executes, on Linux and on Apple-silicon
 Macs, and refuses to run what it cannot confine. The minor version moves
@@ -84,11 +84,12 @@ gone.
   `Mode:` line then says that checks ran unconfined. On a Mac without
   proven confinement, and for checks that need the bundle, executing needs
   that flag.
-- **No text of a repository's can rewrite or forge a line of a report,** the
-  one that says how checks were held above all. An escape sequence or a line
-  break in a check's id, a waiver's reason, a workflow's name or any other
-  value reached the terminal as it was. Reports are printed without control
-  characters, and a line break in a value becomes a space.
+- **Reports are printed without a repository's control characters and line
+  breaks.** An escape sequence or a line break in a check's id, a waiver's
+  reason, a workflow's name or any other value reached the terminal as it was,
+  and could rewrite or forge a line, such as the one that says how checks were
+  held. Control characters are removed, and a line break becomes a space. A
+  long value can still wrap in a narrow terminal (see `SECURITY.md`).
 - **A repository cannot supply the tools that confine it.** `unshare`,
   `mount`, `prlimit` and `sh` are found in root-owned system directories, not
   through `PATH`, where a relative entry such as `bin` leads into the
@@ -137,8 +138,9 @@ gone.
   space and 1024 open files, and, when confined, 512 processes and one
   shared tmpfs of 4 GiB per check; set under `security.limits` and capped
   by the safety floor. Memory across a check's processes and disk in its
-  workspace are not limited, and the `Mode:` line says so. A check that runs into one is an `error`
-  naming the limit and the key that raises it - unproven, not a failure.
+  workspace are not limited, and the `Mode:` line says so. A check that is
+  seen to run into one is an `error` naming the limit and the key that raises
+  it - unproven, not a failure.
 - **`security.secrets`** in `.reanimator.yml` adds paths to hide (`paths:`)
   and environment names to drop (`env:`); it cannot unhide a default.
   Declaring either makes confinement required under every posture, since an

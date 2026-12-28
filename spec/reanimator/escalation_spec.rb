@@ -760,7 +760,7 @@ RSpec.describe "escalation delivery" do
       ]).render
 
       expect(lines).to eq([
-        "::error title=Reanimator%3A acme/widget tests::100%25 broken,%0Areally%0D::stop",
+        "::error title=Reanimator%3A acme/widget tests::100%25 broken,%0Areally::stop",
         "::notice title=Reanimator%3A acme/widget lint%3A style%2C again::advisory"
       ])
     end

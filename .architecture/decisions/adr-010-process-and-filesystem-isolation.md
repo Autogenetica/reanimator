@@ -344,8 +344,15 @@ failure.
       wipe (review round 5).
     - A check that learns it can at most print the line again after the
       first copy. That cannot fake a setup failure, which is the absence of
-      the line, or change any result. Text from a check or a contract that reaches a report has its
-    control characters removed (`Printable`).
+      the line, or change any result. Text from a check or a contract that
+      reaches a report has its control characters removed (`Printable`).
+    - **Line breaks are the report's alone** (`Reports::Lines`, review of
+      0.4.0). A break in a value could forge a line, the `Mode:` line above
+      all. A report joins its lines with a random mark made for the process;
+      any other break came from a value and becomes a space. Cleaning field
+      by field was rejected: it had been done for claims and names, and a
+      check's id was the field it missed. A spec requires every report to
+      take part. Wrapping in a narrow terminal is not closed (`SECURITY.md`).
 13. **Unconfined checks.** After an unconfined check exits, whatever it left
     in its process group is ended, not only on timeout (review saw a macOS
     check write after Reanimator finished). A process that made a session of

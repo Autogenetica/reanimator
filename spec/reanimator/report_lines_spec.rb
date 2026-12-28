@@ -48,6 +48,7 @@ RSpec.describe Reanimator::Reports::Lines do
       expect(output).not_to eq(""), command.join(" ")
       expect(output).not_to include("\e", "\r", "\u2028")
       output += File.read(summary) if File.exist?(summary)
+      expect(output).not_to match(/<\h{32}>/), command.join(" ")
       expect(output.lines.grep(/\A\s*Mode:.*confined to its workspace, proven/)).to eq([]), command.join(" ")
     end
   end
@@ -69,10 +70,10 @@ RSpec.describe Reanimator::Reports::Lines do
   end
 
   it "keeps the breaks of the report, its alignment, and a mark no two processes share" do
-    text = "a:   b#{Reanimator::Reports::Lines::BREAK}  c#{" " * 200}d#{Reanimator::Reports::Lines::BREAK * 2}e"
-    expect(described_class.settle(text)).to eq("a:   b\n  c d\n\ne")
+    text = "a:   b#{described_class::BREAK}#{" " * 12}c#{" " * 200}d#{"\u00A0\u3000" * 100}e#{described_class::BREAK * 2}f"
+    expect(described_class.settle(text)).to eq("a:   b\n#{" " * 12}c d e\n\nf")
     other = IO.popen([RbConfig.ruby, "-I", File.expand_path("../../lib", __dir__), "-e", 'require "reanimator"; print Reanimator::Reports::Lines::BREAK'], &:read)
     expect(other).to match(/\A<\h{32}>\z/)
-    expect(other).not_to eq(Reanimator::Reports::Lines::BREAK)
+    expect(other).not_to eq(described_class::BREAK)
   end
 end
