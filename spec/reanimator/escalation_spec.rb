@@ -760,7 +760,7 @@ RSpec.describe "escalation delivery" do
       ]).render
 
       expect(lines).to eq([
-        "::error title=Reanimator%3A acme/widget tests::100%25 broken,%0Areally%0D::stop",
+        "::error title=Reanimator%3A acme/widget tests::100%25 broken, really::stop",
         "::notice title=Reanimator%3A acme/widget lint%3A style%2C again::advisory"
       ])
     end
@@ -789,12 +789,12 @@ RSpec.describe "escalation delivery" do
       2.times { |i| described_class.publish(annotations: [], summaries: [["run #{i}", "``` not a fence"]], env: env, out: StringIO.new) }
       summary = File.read(env["GITHUB_STEP_SUMMARY"])
 
-      expect(summary).to include("### run 0", "### run 1", "````\n``` not a fence\n````")
+      expect(summary).to include("### Reanimator\n\n````\nrun 0\n\n``` not a fence\n````\n", "````\nrun 1\n")
     end
 
-    it "keeps a heading on one line" do
-      described_class.publish(annotations: [], summaries: [["repo\n::error::x", "body"]], env: env, out: StringIO.new)
-      expect(File.read(env["GITHUB_STEP_SUMMARY"])).to start_with("### repo ::error::x\n")
+    it "keeps a heading on one line, inside the fence, where no HTML in it is live" do
+      described_class.publish(annotations: [], summaries: [["repo\n::error::x<br>y", "body"]], env: env, out: StringIO.new)
+      expect(File.read(env["GITHUB_STEP_SUMMARY"])).to start_with("### Reanimator\n\n```\nrepo ::error::x<br>y\n\nbody\n```\n")
     end
 
     it "reports an unwritable summary instead of raising" do
@@ -933,7 +933,8 @@ RSpec.describe "escalation delivery" do
       lines = output.lines.map(&:chomp)
       opened = lines.index { |l| l.match?(/\A::stop-commands::\h{32}\z/) }
       closed = lines.index("::#{lines[opened].split("::").last}::")
-      expect(lines.index("::error::forged")).to be_between(opened, closed)
+      expect(lines[opened..closed].join).to include("echo ::error::forged") # on one line, where it is no command
+      expect(lines).not_to include("::error::forged")
 
       _status, output = run_cli("discover", root, env: actions)
       expect(output.lines.first).to match(/\A::stop-commands::\h{32}$/)

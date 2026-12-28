@@ -6,6 +6,69 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-28
+
+Reanimator now confines the checks it executes, on Linux and on Apple-silicon
+Macs, and refuses to run what it cannot confine. The minor version moves
+because runs that passed with 0.3.0 can now be refused or fail, and a check
+that chose what to test by an environment variable can pass without testing it.
+
+### Upgrading from 0.3.0
+
+`baseline`, `portfolio` and `gates` run nothing without `--execute`, as
+before. `commission` and `repair` always run checks, so what follows about
+executed checks holds for them too.
+
+**Every run:**
+
+- **A misspelt or misplaced option is an error,** where it was read as a path.
+- **Some contracts that loaded quietly are refused,** such as a waiver that
+  expires on `"2030-01-01 10:00:00 +0200"` or two checks with one id, each
+  with what to write instead (see Changed).
+- **`gates` can fail a job:** it exits 2 for a broken edge, or one that
+  `--execute` left unproven, and 1 for a path or family it cannot find.
+
+**Runs that execute checks:**
+
+- **In GitHub Actions on Ubuntu, allow user namespaces first,** or no check
+  runs and `baseline --execute` exits 2:
+  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. In a
+  container, checks can be confined only as an ordinary user, and in Docker
+  only if it is started with `--security-opt seccomp=unconfined
+  --security-opt apparmor=unconfined --security-opt systempaths=unconfined`,
+  which loosens that container.
+- **On a Mac, either have Apple's `container` ready or allow an unconfined
+  run.** Ready means Apple silicon, macOS 26 or later, `container` 1.8.0 or
+  later with its services running, the image that Reanimator names pulled, and a
+  repository that declares its Ruby (`required_ruby_version`, or `ruby` in the
+  Gemfile) with 3.2, 3.3, 3.4 or 4.0 as the lowest version. There is no image
+  for another, so a gem that supports `>= 3.1` cannot be confined on a Mac,
+  nor run its checks there under `strict` or `local`. Otherwise: `reanimator --allow-unconfined baseline --execute`, the
+  flag before the command. A check that runs through Bundler, such as `bundle
+  exec rspec`, needs that flag on a Mac either way, and cannot run there under
+  `strict` or `local`, which the flag does not loosen. The flag runs the repository's
+  code as you, so give it only for code you would run yourself.
+- **Do not run Reanimator as root;** confinement cannot be proven there.
+- **A confined check no longer sees your home directory,** but for the Ruby
+  toolchain in it: a tool in `~/.local/bin` or a cache in `~/.cache` is not
+  there. It writes only in its copy of the repository and in a private `/tmp`,
+  and on Linux each of its processes gets 4 GiB of address space and 30
+  minutes of CPU.
+  A check that needs more says so under `security.limits`.
+- **No check inherits your environment, so a job that should fail can pass.**
+  Only an allowlist is passed. A check that needs a token finds it unset, and
+  one that reads which version to test from a variable (`BUNDLE_GEMFILE`,
+  `RAILS_VERSION`, `DB`) tests its default in every job of a CI matrix.
+  Write the value in the check, one check for each: `run:
+  BUNDLE_GEMFILE=gemfiles/x.gemfile bundle exec rspec`. Reanimator warns when
+  `BUNDLE_GEMFILE` is set; it cannot know of the others.
+
+`baseline --format json` has two new keys; none is gone. `mode` says in words
+how checks were held, and `confinement` in one: `confined` when every check
+that ran was, `partial`, `unconfined`, `refused`, or `none` when nothing ran.
+Without `--execute` it is `null`. `executed` is `false` where no check could
+be held and none ran.
+
 ### Added
 
 - **Executed checks are confined to their workspace on Linux** (ADR-010).
@@ -26,8 +89,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it runs into rather than reads. As root, confinement is never proven: the
   kernel holds root to no process limit. `strict` and
   `local` now *require* confinement and refuse to execute where it cannot be
-  proven (macOS, or Linux without unprivileged user namespaces), as they
-  already did for denied egress. **`balanced` and `custom` refuse there too,
+  proven (Linux without unprivileged user namespaces, or a Mac without
+  Apple's `container`), as they already did for denied egress. **`balanced` and `custom` refuse there too,
   unless you allow it before the command**, as in `reanimator
   --allow-unconfined baseline --execute` (or set
   `configuration.allow_unconfined`). It applies to `baseline`, `portfolio`,
@@ -35,20 +98,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Mode:` line then says that checks ran unconfined. On a Mac without
   proven confinement, and for checks that need the bundle, executing needs
   that flag.
-- **`gates` exits 2** when an edge broke, or was not proven under `--execute`,
-  and says "All family edges hold" only when each was proven. It exited 0.
-  A path that is no repository, or an unknown `--family`, exits 1.
-- **The command line is read more strictly.** An option that the command does
-  not have is refused, where it was read as a path. An option that is on or
-  off takes no separate value (`--execute true`), only `=true` or `=false`.
-  One that takes a value needs one (`--name ''` and a bare `--format` are
-  refused), and none may be a name in the current directory.
-- **No text of a repository's can hide how checks were held.** Escape sequences
-  in a claim or a directory name reached the terminal, where they could
-  rewrite the `Mode:` line above them, and a line break could forge one.
-- `--format check` and the job summary say how checks were held, or why none
-  ran.
-  `portfolio --execute`, `gates --execute` and `repair` print that line too.
+- **Reports are printed without a repository's control characters and line
+  breaks.** An escape sequence or a line break in a check's id, a waiver's
+  reason, a workflow's name or any other value reached the terminal as it was,
+  and could rewrite or forge a line, such as the one that says how checks were
+  held. Control characters are removed, and a line break becomes a space, in
+  annotations too. The job summary's heading is now plain `Reanimator`, with
+  the repository's or family's name inside the code block under it, where HTML
+  in it does nothing. In GitHub Actions, a warning, `--format json` or
+  `contract --export` could also carry a workflow command in its older form,
+  `##[error]`, from a file name or a claim. They no longer do. So that no
+  value is a line by itself, `families` prints `Family: ` before an id,
+  `portfolio` and `drift` print `- ` before a repository, and a `Mode:` that
+  differs between repositories comes before their names. A
+  long value can still wrap in a narrow terminal (see `SECURITY.md`).
 - **A repository cannot supply the tools that confine it.** `unshare`,
   `mount`, `prlimit` and `sh` are found in root-owned system directories, not
   through `PATH`, where a relative entry such as `bin` leads into the
@@ -75,6 +138,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   runs through the repository's bundle is not confined yet (installing gems
   is a later step): it is not run, an error, unless `--allow-unconfined` was
   given under `balanced` or `custom`, and then the `Mode:` line names it.
+  The VM is not your Mac: a check that fails in it says so, and with that
+  flag it runs once more on the Mac, in a copy of its own, and that result
+  stands. One that met a limit or its time does not run again.
 - **No check gets your terminal, descriptors or keyring.** Every executed
   check starts in a session of its own with `/dev/null` as input and no
   other descriptor, and on Linux in a new session keyring. So it cannot open
@@ -92,10 +158,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `SSH_AUTH_SOCK` do not. Everywhere, confined or not.
 - **Resource limits:** per process, 30 minutes of CPU, 4 GiB of address
   space and 1024 open files, and, when confined, 512 processes and one
-  shared tmpfs of 4 GiB per check; set under `security.limits` and capped
+  shared tmpfs of 4 GiB per check (on a Mac 4 GiB for the whole VM, of which
+  `/tmp` may hold half, and `/var/tmp` and home an eighth each); set under `security.limits` and capped
   by the safety floor. Memory across a check's processes and disk in its
-  workspace are not limited, and the `Mode:` line says so. A check that runs into one is an `error`
-  naming the limit and the key that raises it - unproven, not a failure.
+  workspace are not limited, and the `Mode:` line says so. A check that is
+  seen to run into one is an `error` naming the limit and the key that raises
+  it - unproven, not a failure.
 - **`security.secrets`** in `.reanimator.yml` adds paths to hide (`paths:`)
   and environment names to drop (`env:`); it cannot unhide a default.
   Declaring either makes confinement required under every posture, since an
@@ -133,44 +201,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **`gates` exits 2** when an edge broke, or was not proven under `--execute`,
+  and says "All family edges hold" only when each was proven. It exited 0.
+  A path that is no repository, or an unknown `--family`, exits 1.
+- **The command line is read more strictly.** An option that the command does
+  not have is refused, where it was read as a path. An option that is on or
+  off takes no separate value (`--execute true`), only `=true` or `=false`.
+  One that takes a value needs one (`--name ''` and a bare `--format` are
+  refused), and none may be a name in the current directory.
+- `--format check` and the job summary say how checks were held, or why none
+  ran.
+  `portfolio --execute`, `gates --execute`, `repair` and `commission` print
+  that line too, `repair` and `commission` for the checks before the patch and
+  after it where they were held differently.
 - `bin/ci` runs its containers with `--security-opt systempaths=unconfined`
   as well, so a check's PID namespace can have its own `/proc`, and the
   stewardship job lifts the runner's user-namespace restriction as the test
   job does, so this repository proves itself confined.
-
-### Fixed
-
-- **A malformed `.reanimator.yml` is a contract error, not a crash.** A
-  waiver written with `criterion:` or `check:` instead of `target:` crashed
-  every command with `undefined method 'to_sym' for nil`, and a check whose
-  `evaluator:` was a number or a list crashed the same way. Both now stop
-  with one line naming the field and what was expected (for example
-  `Waiver 2 has no target; name the acceptance criterion it waives with
-  \`target:\`. It says \`criterion: boot\`; rename that key to
-  \`target:\`.`) and exit 1, as an unknown intent does. So do the siblings
-  that crashed with a `TypeError`, `NoMethodError`, `ArgumentError` or Psych
-  error:
-  - a file that is not a mapping at the top level, such as a bare list or word
-  - an `intent:` or `profile:` that is a number or a list
-  - `security:` or `autonomy:` that is not a mapping, a security `posture:`
-    that is a number, an autonomy level that is blank or not a name, and a
-    family `id:` that is a number (which crashed `portfolio` and `gates`)
-  - a protected path that is a number
-  - waivers or checks that are not a list of mappings, and `acceptance:` that
-    is not a mapping
-  - a waiver target or check id that is a number
-  - a list for `run:` (which crashed only under `--execute`)
-  - a number or list for a check's `target:` (which crashed a
-    `security_evidence` check under `--execute`)
-  - a number for `risk_class:`
-  - a Ruby symbol such as `evaluator: :command`, which is now named with its
-    line and the plain string to write instead, and any other Ruby-specific
-    YAML tag
-  - a YAML anchor or alias
-  - a key YAML does not read as a name, such as `on:` (read as `true`) or a
-    number; the message says to quote it.
-
-### Changed
 
 - **Contract inputs that loaded quietly before are now refused**, because
   each one meant something other than what the owner wrote:
@@ -200,6 +247,38 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - `agents:`, `upgrades:`, `notifications:` and `family:` that are not
     mappings were ignored; they are refused, as is a family `role:` that is
     not a name.
+
+### Fixed
+
+- **A malformed `.reanimator.yml` is a contract error, not a crash.** A
+  waiver written with `criterion:` or `check:` instead of `target:` crashed
+  every command with `undefined method 'to_sym' for nil`, and a check whose
+  `evaluator:` was a number or a list crashed the same way. Both now stop
+  with one line naming the field and what was expected (for example
+  `Waiver 2 has no target; name the acceptance criterion it waives with
+  \`target:\`. It says \`criterion: boot\`; rename that key to
+  \`target:\`.`) and exit 1, as an unknown intent does. So do the siblings
+  that crashed with a `TypeError`, `NoMethodError`, `ArgumentError` or Psych
+  error:
+  - a file that is not a mapping at the top level, such as a bare list or word
+  - an `intent:` or `profile:` that is a number or a list
+  - `security:` or `autonomy:` that is not a mapping, a security `posture:`
+    that is a number, an autonomy level that is blank or not a name, and a
+    family `id:` that is a number (which crashed `portfolio` and `gates`)
+  - a protected path that is a number
+  - waivers or checks that are not a list of mappings, and `acceptance:` that
+    is not a mapping
+  - a waiver target or check id that is a number
+  - a list for `run:`, or `true` or a number, which loaded (the list crashed only under `--execute`)
+  - a number or list for a check's `target:` (which crashed a
+    `security_evidence` check under `--execute`)
+  - a number for `risk_class:`
+  - a Ruby symbol such as `evaluator: :command`, which is now named with its
+    line and the plain string to write instead, and any other Ruby-specific
+    YAML tag
+  - a YAML anchor or alias
+  - a key YAML does not read as a name, such as `on:` (read as `true`) or a
+    number; the message says to quote it.
 
 ## [0.3.0] - 2026-12-16
 
@@ -621,6 +700,7 @@ Cut but never pushed to RubyGems; these changes first ship in 0.3.0.
   `first_failing_required_criterion`, `result_for`, and `verified_required_ids`,
   removing duplicated result-digging from the repair flow and reporters.
 
-[Unreleased]: https://github.com/Autogenetica/reanimator/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Autogenetica/reanimator/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Autogenetica/reanimator/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Autogenetica/reanimator/compare/v0.1.0...v0.3.0
 [0.1.0]: https://github.com/Autogenetica/reanimator/releases/tag/v0.1.0

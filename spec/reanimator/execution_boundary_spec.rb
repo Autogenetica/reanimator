@@ -35,6 +35,33 @@ RSpec.describe Reanimator::ExecutionBoundary do
     allow(Reanimator::EgressControl).to receive(:namespace_prefix).and_return(prefix)
   end
 
+  it "says where a tool that a confined check lacks may be, and nothing of an unconfined one" do
+    confine_with
+    lacking = -> { baseline(:balanced, run: "exit 127").result_for(:suite).detail }
+    expect(lacking.call).to end_with("does not see tools in your home directory")
+    expect(baseline(:balanced, run: "exit 1").result_for(:suite).detail).to eq("Nonzero exit: exit 1")
+    unconfinable
+    Reanimator.configuration.allow_unconfined = true
+    expect(lacking.call).to eq("Nonzero exit: exit 127")
+  end
+
+  # Review of 0.4.0, round 3: every job of a CI matrix over gemfiles tested the
+  # default one, and passed.
+  it "warns, once, that a Gemfile chosen by BUNDLE_GEMFILE is not the one checks use" do
+    confine_with
+    allow(Reanimator.logger).to receive(:warn)
+    warned = ->(named, root = make_repo(files: {"Gemfile" => "", "gemfiles/x.gemfile" => ""})) {
+      allow(Reanimator::CheckEnvironment).to receive(:base).and_return(ENV.to_h.merge("BUNDLE_GEMFILE" => named && File.join(root, named)))
+      boundary = described_class.for(Reanimator::SecurityPosture[:balanced])
+      2.times { boundary.run("true", workspace: make_repo, origin: root, timeout: 10) }
+    }
+    warned[nil]
+    warned["Gemfile"]
+    expect(Reanimator.logger).not_to have_received(:warn)
+    warned["gemfiles/x.gemfile"]
+    expect(Reanimator.logger).to have_received(:warn).with(a_string_including("BUNDLE_GEMFILE", "gemfiles/x.gemfile", "is not passed")).once
+  end
+
   # Review of #36, round 5: the checks of a run share one copy, and one moved
   # a masked secret's directory for the next to read.
   it "asks which links a check can follow with the secrets it declares" do
@@ -417,6 +444,53 @@ RSpec.describe Reanimator::ExecutionBoundary do
       network_namespace(nil)
       holding
       expect(mode(baseline(:strict, run: "bundle exec true"))).to eq("Mode:    not executed — no check could be held: bundle exec true could not be confined here and was not run")
+    end
+
+    # Review of 0.4.0, round 4: it was what the host could do.
+    it "tells a program how the checks that ran were held, not what the host could do" do
+      holding
+      said = lambda do |*commands, posture: :balanced, allow: true|
+        Reanimator.configuration.allow_unconfined = allow
+        checks = commands.each_with_index.map { |run, i| {"id" => "c#{i}", "claim" => "c", "run" => run, "required" => true} }
+        root = make_repo(files: {".reanimator.yml" => YAML.dump("version" => 1, "intent" => "maintain", "profile" => "generic",
+          "security" => {"posture" => posture.to_s}, "acceptance" => {"checks" => checks})})
+        Reanimator.baseline(root, execute: true).to_h.values_at(:executed, :confinement)
+      end
+      bundled = "bundle --version >/dev/null 2>&1; true"
+
+      expect(said["true"]).to eq([true, :confined])
+      expect(said["true", bundled]).to eq([true, :partial])
+      expect(said[bundled]).to eq([true, :unconfined])
+      expect(said["true", bundled, allow: false]).to eq([true, :confined])
+      expect(said[bundled, allow: false]).to eq([false, :none])
+      expect(said[]).to eq([true, :none])
+      unconfinable
+      expect(said["true"]).to eq([true, :unconfined])
+      expect(said["true", allow: false]).to eq([false, :refused])
+      expect(Reanimator.baseline(make_repo).to_h.values_at(:executed, :confinement)).to eq([false, nil])
+    end
+
+    # Review of 0.4.0, round 5: only the run after the patch was stated.
+    it "says how the checks before a patch were held, where those after it were held otherwise" do
+      holding
+      root = make_repo(files: {"lib/calc.rb" => "module Calc\n  module_function\n  def add(a, b)\n    a - b\n  end\nend\n",
+                               "check.rb" => %(require "calc"\nraise "broken" unless Calc.add(2, 2) == 4\n),
+                               ".reanimator.yml" => YAML.dump("version" => 1, "intent" => "maintain", "profile" => "generic", "autonomy" => {"repair" => "allowed"},
+                                 "acceptance" => {"checks" => [{"id" => "sum", "claim" => "c", "run" => "ruby -Ilib check.rb", "required" => true}]})})
+      contract = Reanimator::EffectivePolicyResolver.new(Reanimator::Repository.at(root)).resolve
+      run = Reanimator::RepairRun.new(contract).run
+      expect([run.pre_state, run.post_state]).to eq(%i[at_risk alive])
+      commissioned = Reanimator::Commissioning::Test.new(Reanimator::Agents.for(Reanimator::AgentConnection.local)).run
+      expect(commissioned).to be_ready
+
+      expect([run.mode, commissioned.mode]).to all(match(/\Abefore the patch, .*outside all confinement: .*; after it, executed .*confined to its workspace by a stand-in/))
+      Reanimator.configuration.allow_unconfined = false
+      expect(Reanimator::RepairRun.new(contract).run.mode).to start_with("executed (").and not_include("before the patch")
+    end
+
+    it "does not say that a contract with no command had checks held" do
+      holding
+      expect(mode(Reanimator.baseline(make_repo(files: {"README.md" => "x"}), execute: true))).to eq("Mode:    executed — no check has a command, so none was run")
     end
 
     it "claims no confinement where every check ran without it" do

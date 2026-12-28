@@ -7,6 +7,8 @@ module Reanimator
     # healthy baseline that changed nothing says so explicitly: healthy silence
     # made visible.
     class GitHubCheck
+      prepend Lines
+
       def initialize(baseline)
         @baseline = baseline
       end
@@ -23,7 +25,7 @@ module Reanimator
           lines << "#{Reports.glyph(result.status)} #{result.criterion.claim}"
         end
         lines << checks_summary
-        lines.compact.join("\n")
+        lines.compact.join(BREAK)
       end
 
       private

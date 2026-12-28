@@ -7,12 +7,14 @@ module Reanimator
     # with a reason until connected, so the surface is honest about what can
     # actually run.
     class Agents
+      prepend Lines
+
       def initialize(adapters)
         @adapters = adapters
       end
 
       def render
-        (["Coding agents:"] + @adapters.map { |adapter| line(adapter) }).join("\n")
+        (["Coding agents:"] + @adapters.map { |adapter| line(adapter) }).join(BREAK)
       end
 
       private

@@ -200,6 +200,23 @@ means it did not run, not that the limit held. See `SAFETY.md`.
 - **Check output reaches the terminal or report unescaped.** Test: print
   ANSI escapes, `\r`, and invalid UTF-8 from the check, including in a
   setup failure, and read the raw report. (#33 r2)
+- **A value the repository chose forges a line of the report.** Test: put
+  line breaks (`\n`, `\r`, U+2028), escapes and long runs of blanks,
+  followed by a false `Mode:` line, in every field a report quotes, not only
+  the obvious ones: ids, targets, reasons, family names, workflow names,
+  matrix values, paths, arguments. Run every command, inside GitHub Actions
+  and out, and read each line and the job summary. (#41 r1) Include what the
+  next reader decodes: HTML and Markdown outside the summary's code fence,
+  and `%0A` in an annotation. (#41 r2) Let the value be the forged line and
+  nothing else, for a report that puts it first on a line. (#41 r3)
+- **Repository text reaches the CI runner outside the guarded report.** Test:
+  put `::error::x` on a line of its own, and `##[error]x` and
+  `##[stop-commands]x` anywhere in one, in every value, and read what is
+  printed outside the markers as the runner would: warnings, JSON and YAML,
+  and the option parser's own errors. (#41 r3)
+- **A variable a check is not given changes what is proven, silently.** Test:
+  for each variable the allowlist drops, ask whether a check without it still
+  passes, having tested something else. (#41 r3)
 - **The check can forge Reanimator's own signals.** Test: print the line
   that means "set up", "never started" or "probe passed", and see whether
   the verdict changes; check what the nonce must keep secret, and for how
@@ -211,6 +228,10 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   enforced.** Test: for each claim the change makes, find the code that
   enforces it and a test that fails without it; read the unconfined
   wording as a user who skipped the docs. (#33 r1, r2)
+- **A field for programs says what the host can do, not what happened.** Test:
+  make a run where some checks were held, some were not and some did not run,
+  and compare each JSON field with the `Mode:` line. (#41 r4) Then a command
+  that runs checks twice, held one way and then the other. (#41 r5)
 - **Unconfined mode understates its exposure.** Test: run unconfined (and
   as root) and compare the statement printed with what the check could
   actually reach. (#33 r2)

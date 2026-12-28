@@ -90,14 +90,18 @@ module Reanimator
       end
     end
 
+    # What lets Docker's containers make the namespaces and mount their /proc.
+    CONTAINER_OPTIONS = "--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined"
+
     # What would let this host confine, where the failure says: better than
     # running unconfined, so it is named first.
     def remedy(failure)
       return "; to confine them, run Reanimator as an ordinary user" if Process.uid.zero? && RUBY_PLATFORM.include?("linux") && !failure.include?("ordinary user")
+      return "; to confine them in a container, start it with #{CONTAINER_OPTIONS}" if failure.include?("could not mount /proc")
       return unless failure.match?(/\bunshare: /) # its own words differ by kernel and by what restricts it
 
       "; to confine them, allow unprivileged user namespaces on this host (on Ubuntu: " \
-        "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0)"
+        "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; a container has to be started with #{CONTAINER_OPTIONS})"
     end
 
     # The line a confinement backend prints once its setup is done and just

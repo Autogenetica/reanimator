@@ -97,9 +97,27 @@ module Reanimator
     # What a run held by this did, as a report's Mode line states it.
     def mode
       return "not executed — #{refusal}" if refused?
-      return "not executed — no check could be held: #{not_run_note.join}" if @ran.zero? && @not_run.any?
+      return "not executed — no check could be held: #{not_run_note.join}" if all_left_out?
+      return "executed — no check has a command, so none was run" if @ran.zero?
 
       "executed (bounded, read-only; #{summary})"
+    end
+
+    # Whether there were checks to run, and none could be held.
+    def all_left_out? = @ran.zero? && @not_run.any?
+
+    # How the checks that ran were held, in a word, for a program to read.
+    # Not {#confinement}'s mode, which is what this host can do, decided
+    # before any check ran: one of them may still have run outside it.
+    # @return [Symbol] :confined (every check that ran), :partial, :unconfined,
+    #   :refused, or :none where nothing ran
+    def held
+      return :refused if refused?
+      return :none if @ran.zero?
+      return :unconfined unless confined?
+      return :confined if unconfined.empty?
+
+      @held.zero? ? :unconfined : :partial
     end
 
     # Whether checks run confined, in the copy but at the checkout's path.
@@ -138,10 +156,28 @@ module Reanimator
     # which then must not be removed under it.
     def unsettled? = @unsettled
 
+    # A CI matrix that picks a Gemfile by this variable would test the
+    # default one in every job, and pass: a check is not given it, since it
+    # names a file of the checkout and not of the check's copy.
+    def warn_of_other_gemfile(origin)
+      named = CheckEnvironment.base["BUNDLE_GEMFILE"].to_s
+      return if @told_of_gemfile || named.empty? || %w[Gemfile gems.rb].any? { |file| File.identical?(named, File.join(origin, file)) }
+
+      @told_of_gemfile = true
+      Reanimator.logger.warn("BUNDLE_GEMFILE (#{named}) is not passed to checks, which use the repository's own Gemfile; " \
+        "to test another, name it in the check, as in run: BUNDLE_GEMFILE=gemfiles/other.gemfile bundle exec rspec")
+    end
+
     # Where a check that failed ran, if that was another system than this
-    # one, for its report.
+    # one, for its report; or that a tool it lacked may be one of the user's
+    # own, which confinement hides.
     # @return [String, nil]
-    def elsewhere(outcome) = (confinement.backend.elsewhere if outcome.started && hook?(:elsewhere))
+    def elsewhere(outcome)
+      return unless outcome.started
+      return confinement.backend.elsewhere if hook?(:elsewhere)
+
+      "a command was not found; a confined check does not see tools in your home directory" if outcome.exit_code == 127
+    end
 
     # Runs one command inside the boundary.
     # @param workspace [String] the disposable copy the command runs in
@@ -155,6 +191,7 @@ module Reanimator
 
       origin = File.expand_path(checkout || origin)
       env = CheckEnvironment.for(drop: secrets.env)
+      warn_of_other_gemfile(origin)
       return not_run(command, UNSETTLED) if unsettled?
 
       why = unsupported(command, workspace, origin)

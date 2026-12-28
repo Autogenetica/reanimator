@@ -23,9 +23,11 @@ module Reanimator
 
       private
 
-      # Workflow-command escaping: data loses %, CR and LF; properties also lose
-      # the separators : and ,.
-      def escape_data(text) = text.to_s.gsub("%", "%25").gsub("\r", "%0D").gsub("\n", "%0A")
+      # Workflow-command escaping: data loses %; properties also lose the
+      # separators : and ,. A line break has an escape too, but the runner
+      # turns it back into one, and it is the repository's: it goes first,
+      # with the control characters.
+      def escape_data(text) = Printable.line(text).to_s.gsub("%", "%25")
 
       def escape_property(text) = escape_data(text).gsub(":", "%3A").gsub(",", "%2C")
     end

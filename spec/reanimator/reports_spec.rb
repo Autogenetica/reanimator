@@ -67,7 +67,7 @@ RSpec.describe "reports" do
       open, held = paths.map { |path| Reanimator.baseline(path, execute: true) }
 
       expect(described_class.new([open]).render).to match(/^Mode: executed .*not confined \(no namespaces here\)/)
-      expect(described_class.new([open, held]).render).to match(/^Mode:\n  open: executed .*not confined.*\n  held: not executed — the strict posture requires/)
+      expect(described_class.new([open, held]).render).to match(/^Mode:\n  executed .*not confined.* — open\n  not executed — the strict posture requires.* — held$/)
     end
   end
 

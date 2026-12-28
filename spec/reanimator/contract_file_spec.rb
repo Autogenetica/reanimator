@@ -230,6 +230,17 @@ RSpec.describe Reanimator::ContractFile do
       expect { described_class.load(root) }.to raise_error(Reanimator::ContractError, message)
     end
 
+    # Review of 0.4.0, round 4: an editor's UTF-16 stopped a whole portfolio.
+    it "must be text it can read, or it alone is refused" do
+      utf16 = "\uFEFFversion: 1\n".encode("UTF-16LE")
+      good, bad = make_portfolio({"good" => {"README.md" => "x"}, "bad" => {"README.md" => "x"}})
+      File.binwrite(File.join(bad, ".reanimator.yml"), utf16)
+
+      expect { described_class.load(bad) }.to raise_error(Reanimator::ContractError, /could not be read .*save it as UTF-8/)
+      drift = Reanimator.portfolio_drift([good, bad])
+      expect(drift.failed.map(&:name)).to eq(["bad"])
+    end
+
     it "must be a mapping" do
       rejects("- a\n", /\.reanimator\.yml must be a mapping of settings such as `intent: maintain`, got a list/)
       rejects("hello\n", /\.reanimator\.yml must be a mapping .*got "hello"/)

@@ -7,6 +7,8 @@ module Reanimator
     # plainly (read-only/planned vs executed), and ends with the promise that
     # nothing was changed.
     class Baseline
+      prepend Lines
+
       def initialize(baseline)
         @baseline = baseline
       end
@@ -19,7 +21,7 @@ module Reanimator
           accepted_risk_section,
           notes_section,
           "NO SOURCE CHANGES WERE MADE"
-        ].compact.join("\n\n")
+        ].compact.join(BREAK * 2)
       end
 
       private
@@ -29,7 +31,7 @@ module Reanimator
         return if risks.empty?
 
         lines = risks.map { |r| "  #{Reports.glyph(:accepted_risk)} #{r.criterion.id}: #{r.detail}" }
-        (["Accepted risk (waived) — counted as risk, not verified vitality:"] + lines).join("\n")
+        (["Accepted risk (waived) — counted as risk, not verified vitality:"] + lines).join(BREAK)
       end
 
       def header
@@ -50,7 +52,7 @@ module Reanimator
           "Profile: #{contract.profile.id} (#{contract.profile_source})",
           "Contract: #{@baseline.policy_version}",
           vvr
-        ].join("\n")
+        ].join(BREAK)
       end
 
       # A rate over no required checks is not 100%: there was nothing to
@@ -74,7 +76,7 @@ module Reanimator
           detail = result.detail ? " — #{result.detail}" : ""
           "  #{Reports.glyph(result.status)}#{mark} #{result.criterion.id}: #{result.criterion.claim}#{detail}#{timing}"
         end
-        (["Criteria (* = required):"] + lines).join("\n")
+        (["Criteria (* = required):"] + lines).join(BREAK)
       end
 
       # Unproven alone would leave the reader guessing what is missing, so
@@ -86,7 +88,7 @@ module Reanimator
         return gap unless @baseline.no_code_check?
 
         profile = @baseline.contract.profile.id
-        <<~TEXT.chomp
+        <<~TEXT.chomp.gsub("\n", BREAK)
           #{gap}
           The #{profile} profile requires no check that runs the code here. Reanimator
           infers them for Ruby gems, Ruby CLIs and Rails apps; for anything else, declare
@@ -102,7 +104,7 @@ module Reanimator
       def notes_section
         return if @baseline.contract.notes.empty?
 
-        (["Notes:"] + @baseline.contract.notes.map { |n| "  - #{n}" }).join("\n")
+        (["Notes:"] + @baseline.contract.notes.map { |n| "  - #{n}" }).join(BREAK)
       end
     end
   end

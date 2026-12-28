@@ -156,7 +156,8 @@ Execution is held to the security posture, and the `Mode:` line says how:
   [`container`](https://github.com/apple/container) 1.8.0 or later running,
   each check instead runs in a Linux arm64 VM of its own, from the official
   `ruby` image for the contract's Ruby floor, pinned by digest in
-  Reanimator. Only its disposable copy is shared, the root is read-only, it
+  Reanimator. The floor has to be 3.2, 3.3, 3.4 or 4.0: for any other, such as
+  `>= 3.1`, there is no image, and nothing is confined. Only its disposable copy is shared, the root is read-only, it
   runs as your uid with no capabilities and no terminal, and its VM is gone
   when it ends. Its result says it ran on Linux, not on macOS. Reanimator
   never installs `container`, starts it or pulls the image: it tells you the
@@ -178,11 +179,12 @@ Execution is held to the security posture, and the `Mode:` line says how:
   toolchain) and no tokens.
 - **Limits, per process.** 30 minutes of CPU, 4 GiB of address space and 1024
   open files per process (memory on Linux only). When confined, a check also
-  gets 512 processes and one shared 4 GiB of scratch space. Memory across a
+  gets 512 processes and one shared 4 GiB of scratch space (on a Mac half of its memory for
+  `/tmp`, an eighth each for `/var/tmp` and home). Memory across a
   check's processes, a tmpfs it mounts in a user namespace of its own, and
   disk in its workspace are not limited, except that confined on a Mac the
   check's whole VM, scratch space included, has 4 GiB of memory and 4 CPUs. A check that
-  runs into a limit is an *error* - unproven - naming the limit, not a
+  is seen to run into a limit is an *error* - unproven - naming the limit, not a
   failure of the code.
 
 Where a requirement cannot be met, Reanimator refuses to execute rather than
@@ -213,7 +215,9 @@ $ reanimator --allow-unconfined baseline --execute
 Mode:    executed (bounded, read-only; network not restricted; the balanced posture's package-registry allowlist is advisory; not confined (Apple's `container` is not installed (not found in a root-owned system directory: …)): checks ran as you, able to read your home directory and Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their session or outlived a Reanimator killed outright; limits per process 1800s CPU, 1024 open files; no memory (address space) or process count limit here; not limited: memory across processes, disk in the workspace)
 ```
 
-Other formats: `--format check` (the GitHub Check surface) and `--format json`.
+Other formats: `--format check` (the GitHub Check surface) and `--format json`,
+whose `confinement` is `confined` only when every check that ran was (else
+`partial`, `unconfined`, `refused`, or `none` when nothing ran).
 
 #### In CI — exit status and annotations
 
@@ -231,7 +235,8 @@ log: each blocking finding becomes an `::error` annotation, each advisory
 criterion with a real problem a `::notice`, and the check surface is appended to
 the job summary. One annotation per finding, per run. Reports quote text the
 repository controls, so they are printed between `::stop-commands::` markers and
-cannot forge or silence an annotation; `--format json` stays pure JSON.
+cannot forge or silence an annotation. `--format json` stays pure JSON, and
+`contract --export` YAML, written so that the runner finds no command in it.
 
 ```yaml
 # Ubuntu runners restrict the user namespaces that confine a check, and
@@ -268,6 +273,8 @@ Coding agents:
 $ reanimator commission
 Commissioning — local
 Readiness: READY
+Capabilities: plan, patch, repository_edit, sandbox_exec
+Mode: executed (bounded, read-only; …; confined to its workspace by Linux namespaces, proven on this host; …)
 Objective: arithmetic (at risk → alive)
 Cost: $0.00  Latency: 0.001s  Tools: repository_edit, patch  Network: none
 A connected profile is proven ready. NO REPOSITORY WRITES WERE REQUIRED.
@@ -315,7 +322,7 @@ inferred from portfolio structure (a project and its `-examples` suite,
 $ reanimator families ~/src/*
 Repository families — 2 families (4 repositories that must stay alive together)
 
-agentic:
+Family: agentic
   - agentic (library)
   - agentic-examples (compatibility suite)
   edge: agentic -> agentic-examples (compatibility suite)
@@ -401,22 +408,22 @@ Portfolio: portfolio
 Mode: read-only
 
 REVIEW REQUIRED — 1 repository
-  codenamev/widget
+  - codenamev/widget
     1 policy change
       ! security control removed: dependabot
         A security gate was removed; it is no longer part of the proof.
 
 CHANGED, BENIGN — 1 repository
-  codenamev/doodad
+  - codenamev/doodad
     · criterion tests command: bundle exec rake spec → bundle exec rspec
 
 UNCHANGED — 3 repositories
-  codenamev/gadget
-  codenamev/gizmo
-  codenamev/thing
+  - codenamev/gadget
+  - codenamev/gizmo
+  - codenamev/thing
 
 NOT RECORDED — 1 repository
-  codenamev/fresh
+  - codenamev/fresh
     nothing to compare against yet
 
 REVIEW REQUIRED: 1 policy change across 1 repository — less is being proven than before.
@@ -547,9 +554,9 @@ Portfolio: codenamev
 Mode: read-only (planned)
 
 ALIVE
-  agentic
+  - agentic
 UNPROVEN
-  ups
+  - ups
     - Boot smoke against /up needs a running service; not established in a read-only baseline.
 
 NO SOURCE CHANGES WERE MADE
@@ -612,9 +619,9 @@ Two rules are **enforced**, not just documented:
 | 13 / 17 Bounded repair & run ledger | ✅ `RepairRun`, `Obligation`, `ProposedChange`, `Run` (no writes) |
 | 18 MVP slices 1–4 | ✅ Inventory→baseline→commissioning→bounded repair |
 | 10 Repository families & compatibility graphs | ✅ `Relationship`, `Family`, `FamilyInference`, `Family::GateRunner` |
-| 12 Security controls | ✅ `SecurityControl`, `SecurityPosture#obligations`, `Evaluators::SecurityEvidence`, `EgressControl` (denied egress enforced on Linux and in the Mac's VM, refused elsewhere, filesystem Unix sockets not covered; the balanced registry allowlist is advisory), `Confinement` (checks confined to their workspace on Linux as an ordinary user, proven by probe; required by `strict`/`local` and by declared secrets, best effort under `balanced`; checks run in a copy in the checkout's place, located Bundler/RubyGems credentials left out; no terminal for any check; per-process limits; on an Apple-silicon Mac in a VM of its own through Apple `container`; cgroup memory/disk limits on Linux not yet), `CheckEnvironment`, `ResourceLimits` |
+| 12 Security controls | ✅ `SecurityControl`, `SecurityPosture#obligations`, `Evaluators::SecurityEvidence`, `EgressControl` (denied egress enforced on Linux and in the Mac's VM, refused elsewhere, filesystem Unix sockets not covered; the balanced registry allowlist is advisory), `Confinement` (checks confined to their workspace on Linux as an ordinary user, proven by probe; required by `strict`/`local` and by declared secrets, under `balanced` where it can be proven, and otherwise only with `--allow-unconfined`; checks run in a copy in the checkout's place, located Bundler/RubyGems credentials left out; no terminal for any check; per-process limits; on an Apple-silicon Mac in a VM of its own through Apple `container`; cgroup memory/disk limits on Linux not yet), `CheckEnvironment`, `ResourceLimits` |
 | 16 Escalation delivery | ✅ Exit status 2, `Reports::Annotations`, `ActionsSurface` (annotations + job summary); `SupportMatrix` catches narrowed support |
-| Draft-PR *submission* to GitHub | ⏸ Paused until Linux confinement (ADR-010) is merged and has passed review; it will then require a proven-confined `repair --propose` |
+| Draft-PR *submission* to GitHub | ⏸ Paused, not built: it waited for confinement (ADR-010), which 0.4.0 ships, and will require a proven-confined `repair --propose` |
 | GitHub App, web UI | ⏳ Explicitly later (spec sections 03, 18) |
 
 See [`.architecture/decisions`](.architecture/decisions) for the reasoning

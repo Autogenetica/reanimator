@@ -7,13 +7,15 @@ module Reanimator
     # the resolved value, its source, and any elevated-review surfaces to be
     # visible - this is the "minimal view" of the policy explorer.
     class Contract
+      prepend Lines
+
       def initialize(contract)
         @contract = contract
       end
 
       def render
         [header, incomplete_section, autonomy_section, security_section, criteria_section,
-          protected_section, notes_section].compact.join("\n\n")
+          protected_section, notes_section].compact.join(BREAK * 2)
       end
 
       private
@@ -24,7 +26,7 @@ module Reanimator
           "Intent:   #{@contract.intent} (#{@contract.intent_confirmed? ? "confirmed" : "provisional"})",
           "Profile:  #{@contract.profile.id} (#{@contract.profile_source}) — #{@contract.profile.summary}",
           "Policy version: #{@contract.policy_version}"
-        ].join("\n")
+        ].join(BREAK)
       end
 
       # A contract built without some detector's facts may be missing
@@ -51,7 +53,7 @@ module Reanimator
           "  #{posture.description}",
           "  Required: #{SecurityControl.labels(posture.required_controls)}",
           "  Advisory: #{SecurityControl.labels(posture.advisory_controls)}"
-        ].join("\n")
+        ].join(BREAK)
       end
 
       def criteria_section
@@ -61,18 +63,18 @@ module Reanimator
           how = c.run || c.evaluator
           "  #{mark} #{c.id}: #{c.claim} — #{how}#{elevated}"
         end
-        (["Criteria (* = required):"] + lines).join("\n")
+        (["Criteria (* = required):"] + lines).join(BREAK)
       end
 
       def protected_section
         (["Protected paths (elevated review to change):"] +
-          @contract.protected_paths.map { |p| "  - #{p}" }).join("\n")
+          @contract.protected_paths.map { |p| "  - #{p}" }).join(BREAK)
       end
 
       def notes_section
         return if @contract.notes.empty?
 
-        (["Notes:"] + @contract.notes.map { |n| "  - #{n}" }).join("\n")
+        (["Notes:"] + @contract.notes.map { |n| "  - #{n}" }).join(BREAK)
       end
     end
   end

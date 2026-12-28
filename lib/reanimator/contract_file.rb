@@ -47,6 +47,10 @@ module Reanimator
       raise ContractError, "#{filename} is not valid YAML: #{e.message}"
     rescue Psych::DisallowedClass => e
       raise ContractError, disallowed_class_message(full, filename, e)
+    rescue ArgumentError, EncodingError => e
+      raise ContractError, "#{filename} could not be read (#{e.message}); save it as UTF-8 text."
+    rescue SystemCallError => e
+      raise ContractError, "#{filename} could not be read: #{e.message}"
     rescue Psych::BadAlias
       raise ContractError, "#{filename} uses a YAML alias; write each value out in full, since anchors and aliases are not read."
     end

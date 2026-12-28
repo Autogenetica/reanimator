@@ -210,7 +210,8 @@ disclosure timeline.
   starts it or pulls an image; it names the `container image pull` command.
   - Each check runs in a Linux arm64 VM of its own (`container run --rm`),
     not on macOS, and the report says so. The image is the official `ruby`
-    image for the contract's Ruby floor, pinned by digest in Reanimator's
+    image for the contract's Ruby floor (3.2, 3.3, 3.4 or 4.0; with any other
+    floor nothing is confined on a Mac), pinned by digest in Reanimator's
     source; a repository cannot choose it.
   - Only the disposable copy is shared, at the checkout's own path. Links
     that lead out of it are left out. Nothing else of the host is: no
@@ -282,12 +283,15 @@ disclosure timeline.
   - Address space is limited on Linux only (macOS rejects the limit).
   - The process count applies only inside confinement (outside it the
     kernel counts every process the user owns).
-  - A confined check's scratch space (`/tmp`, `/var/tmp`, `/dev/shm`,
-    `$HOME`) is one tmpfs of `memory_mb` in total.
+  - A confined check's scratch space on Linux (`/tmp`, `/var/tmp`,
+    `/dev/shm`, `$HOME`) is one tmpfs of `memory_mb` in total. On a Mac each
+    directory is a tmpfs of its own, `/tmp` of half of `memory_mb`, and
+    `/var/tmp` and `$HOME` of an eighth each.
   - **Not limited:** memory across a check's processes, a tmpfs a check
     mounts in a user namespace of its own (a confined check may still make
     one, and size it as it likes), and disk written into its workspace.
-  - A check that runs into a limit is an error, unproven, never a failure
+  - A check seen to have run into a limit, from what it or its virtual
+    machine says, is an error, unproven, never a failure
     or a pass.
 - **Known limitations.**
   - On a Mac, confinement is Apple `container`'s VM boundary: a check can
@@ -316,6 +320,12 @@ disclosure timeline.
     Ruby program. Where a repository's `.envrc` or your shell points them into
     a repository, its code runs as you with every command, `--execute` or
     not. Approve no `.envrc` that sets them for a repository you do not trust.
+  - A report quotes the repository: ids, claims, reasons, names. Control
+    characters are removed, line breaks become spaces, and every line starts
+    with a word or mark of the report's own, but a long value wraps in a narrow terminal, and what
+    follows can look like a line, or be made to look different by characters
+    that change the direction of text. Exit statuses and `--format json` do
+    not depend on how a line looks.
 - **Non-bypassable safety floor.** No configuration layer may loosen verifier
   isolation, remove protected paths (`.reanimator.yml`, workflows, CODEOWNERS),
   or enable automatic merge in v1.
