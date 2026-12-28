@@ -83,9 +83,10 @@ Ruby >= 3.3.0. CI exercises 3.3 and 3.4.
 
 ## State
 
-0.3.0 is published to RubyGems via trusted publishing (no stored API key); see
-`RELEASING.md` for the cut checklist. 0.2.0 was cut but never published; its
-changes first shipped in 0.3.0. The README's specification-coverage table
+0.4.0 is published to RubyGems via trusted publishing (no stored API key); see
+`RELEASING.md` for the cut checklist. It is the first release that confines
+executed checks. 0.2.0 was cut but never published; its changes first shipped
+in 0.3.0. The README's specification-coverage table
 is the authoritative map of what is implemented. Two files still say
 "Frankenstein" on purpose: `ADR-006`, which records the rename, and the
 changelog note explaining it.
@@ -111,16 +112,16 @@ The drift step is skipped in forks, whose origin is a different repository.
 
 Each of these was stopped on purpose, not forgotten.
 
-1. **The `submit` rung (§11) — paused until §12 isolation exists.** A design
+1. **The `submit` rung (§11) — paused.** A design
    was built and reviewed adversarially twice (PR #14, kept open as a draft):
    token from `REANIMATOR_GITHUB_TOKEN`, opt-in by contract and run, split into
    `repair --propose` and `submit`. Both reviews showed that while executed
    checks run as the invoking user, repository code can outlive its command,
    read a later process's token, or rewrite the proposal `submit` trusts.
    Separate processes are not a boundary without user and filesystem
-   isolation. Linux confinement is being built (ADR-010, PR #33); `submit`
-   stays paused until that is merged and has passed review, and will then
-   require a `repair --propose` run that was *proven* confined (decision 5).
+   isolation. Confinement has since shipped, in 0.4.0 (ADR-010), but `submit`
+   has not been taken up again; when it is, it will require a
+   `repair --propose` run that was *proven* confined (decision 5).
 2. **The rest of §12 isolation.** Denied egress is enforced or refused
    (`EgressControl`, ADR-007), and on Linux executed checks are confined to
    their workspace, given an environment allowlist and held to resource
