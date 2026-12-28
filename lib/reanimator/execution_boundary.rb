@@ -98,6 +98,7 @@ module Reanimator
     def mode
       return "not executed — #{refusal}" if refused?
       return "not executed — no check could be held: #{not_run_note.join}" if all_left_out?
+      return "executed — no check has a command, so none was run" if @ran.zero?
 
       "executed (bounded, read-only; #{summary})"
     end

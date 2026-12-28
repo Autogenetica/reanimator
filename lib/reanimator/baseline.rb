@@ -51,6 +51,17 @@ module Reanimator
       executed? ? "executed; how its checks were held was not recorded" : "read-only (planned)"
     end
 
+    # How the checks of a repair were held, which has a baseline before the
+    # patch and one after. They can differ on one host: a check that fails in
+    # a virtual machine may run again outside it, and one that passes does not.
+    # @return [String, nil]
+    def self.modes(before, after)
+      said = [before, after].compact.map(&:mode).uniq
+      return said.first if said.size < 2
+
+      "before the patch, #{said.first}; after it, #{said.last}"
+    end
+
     def egress = boundary&.egress
 
     def confinement = boundary&.confinement

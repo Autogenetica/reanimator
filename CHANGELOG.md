@@ -33,8 +33,10 @@ executed checks holds for them too.
 - **In GitHub Actions on Ubuntu, allow user namespaces first,** or no check
   runs and `baseline --execute` exits 2:
   `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. In a
-  container (Docker's default seccomp profile), checks cannot be confined
-  unless it is started to allow them.
+  container, checks can be confined only as an ordinary user, and in Docker
+  only if it is started with `--security-opt seccomp=unconfined
+  --security-opt apparmor=unconfined --security-opt systempaths=unconfined`,
+  which loosens that container.
 - **On a Mac, either have Apple's `container` ready or allow an unconfined
   run.** Ready means Apple silicon, macOS 26 or later, `container` 1.8.0 or
   later with its services running, the image that Reanimator names pulled, and a
@@ -209,7 +211,9 @@ be held and none ran.
   refused), and none may be a name in the current directory.
 - `--format check` and the job summary say how checks were held, or why none
   ran.
-  `portfolio --execute`, `gates --execute` and `repair` print that line too.
+  `portfolio --execute`, `gates --execute`, `repair` and `commission` print
+  that line too, `repair` and `commission` for the checks before the patch and
+  after it where they were held differently.
 - `bin/ci` runs its containers with `--security-opt systempaths=unconfined`
   as well, so a check's PID namespace can have its own `/proc`, and the
   stewardship job lifts the runner's user-namespace restriction as the test

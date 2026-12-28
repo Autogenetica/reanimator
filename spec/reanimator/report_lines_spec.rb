@@ -109,6 +109,11 @@ RSpec.describe Reanimator::Reports::Lines do
     expect(commands_in(surface.json(data) + "\n" + yaml)).to eq([])
   end
 
+  it "holds for a refused command line, which a glob fills with file names" do
+    directory = make_repo(files: {"--x\n#{forged}/a" => ""})
+    Dir.chdir(directory) { expect(cli("portfolio", *Dir.children(".")).lines.grep(/\A\s*Mode:/)).to eq([]) }
+  end
+
   it "holds for a warning as well" do
     line = Reanimator.logger.formatter.call("WARN", nil, nil, "left out a\n#{forged}\e[2J ##[error]x")
     expect(line).to eq("reanimator WARN: left out a #{forged}[2J # #[error]x\n")

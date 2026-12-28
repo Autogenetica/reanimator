@@ -230,7 +230,8 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   wording as a user who skipped the docs. (#33 r1, r2)
 - **A field for programs says what the host can do, not what happened.** Test:
   make a run where some checks were held, some were not and some did not run,
-  and compare each JSON field with the `Mode:` line. (#41 r4)
+  and compare each JSON field with the `Mode:` line. (#41 r4) Then a command
+  that runs checks twice, held one way and then the other. (#41 r5)
 - **Unconfined mode understates its exposure.** Test: run unconfined (and
   as root) and compare the statement printed with what the check could
   actually reach. (#33 r2)

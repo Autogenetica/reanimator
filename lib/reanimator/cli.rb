@@ -44,7 +44,7 @@ module Reanimator
       permitted, given = CommandLine.permission(given)
       permitting_unconfined(permitted) { super(options_settled(given), {shell: guarded_shell}.merge(config)) }
     rescue CommandLine::Unclear => e
-      ActionsSurface.print_report("reanimator: #{e.message}", out: $stderr)
+      ActionsSurface.print_report(Printable.line("reanimator: #{e.message}"), out: $stderr)
       exit EXIT_ERROR
     end
 

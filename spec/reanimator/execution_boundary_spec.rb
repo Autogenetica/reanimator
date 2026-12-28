@@ -470,6 +470,29 @@ RSpec.describe Reanimator::ExecutionBoundary do
       expect(Reanimator.baseline(make_repo).to_h.values_at(:executed, :confinement)).to eq([false, nil])
     end
 
+    # Review of 0.4.0, round 5: only the run after the patch was stated.
+    it "says how the checks before a patch were held, where those after it were held otherwise" do
+      holding
+      root = make_repo(files: {"lib/calc.rb" => "module Calc\n  module_function\n  def add(a, b)\n    a - b\n  end\nend\n",
+                               "check.rb" => %(require "calc"\nraise "broken" unless Calc.add(2, 2) == 4\n),
+                               ".reanimator.yml" => YAML.dump("version" => 1, "intent" => "maintain", "profile" => "generic", "autonomy" => {"repair" => "allowed"},
+                                 "acceptance" => {"checks" => [{"id" => "sum", "claim" => "c", "run" => "ruby -Ilib check.rb", "required" => true}]})})
+      contract = Reanimator::EffectivePolicyResolver.new(Reanimator::Repository.at(root)).resolve
+      run = Reanimator::RepairRun.new(contract).run
+      expect([run.pre_state, run.post_state]).to eq(%i[at_risk alive])
+      commissioned = Reanimator::Commissioning::Test.new(Reanimator::Agents.for(Reanimator::AgentConnection.local)).run
+      expect(commissioned).to be_ready
+
+      expect([run.mode, commissioned.mode]).to all(match(/\Abefore the patch, .*outside all confinement: .*; after it, executed .*confined to its workspace by a stand-in/))
+      Reanimator.configuration.allow_unconfined = false
+      expect(Reanimator::RepairRun.new(contract).run.mode).to start_with("executed (").and not_include("before the patch")
+    end
+
+    it "does not say that a contract with no command had checks held" do
+      holding
+      expect(mode(Reanimator.baseline(make_repo(files: {"README.md" => "x"}), execute: true))).to eq("Mode:    executed — no check has a command, so none was run")
+    end
+
     it "claims no confinement where every check ran without it" do
       holding
       said = mode(baseline(:balanced, run: "bundle --version >/dev/null 2>&1; true"))

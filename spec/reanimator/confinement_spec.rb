@@ -73,6 +73,14 @@ RSpec.describe Reanimator::Confinement do
       expect(decisions.map(&:reason)).to all(end_with("; --allow-unconfined does not change that"))
     end
 
+    it "names what a container lacks, where that is what failed" do
+      allow(Process).to receive(:uid).and_return(1000)
+      ["unshare: unshare failed: Operation not permitted", "could not mount /proc for the check"].each do |failure|
+        expect(described_class.remedy(failure)).to include("--security-opt seccomp=unconfined", "--security-opt systempaths=unconfined"), failure
+      end
+      expect(described_class.remedy("something else")).to be_nil
+    end
+
     it "confines where it can whatever is permitted" do
       expect(described_class.for(posture(:balanced), allow_unconfined: true, proof: proven)).to be_confined
     end

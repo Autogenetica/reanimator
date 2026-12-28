@@ -140,7 +140,7 @@ module Reanimator
           latency_s: result&.latency_s || 0.0,
           tool_use: result&.tool_use || [],
           network: result&.network || [],
-          mode: (post || pre)&.mode
+          mode: Baseline.modes(pre, post)
         )
       end
     end
