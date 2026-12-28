@@ -210,7 +210,8 @@ disclosure timeline.
   starts it or pulls an image; it names the `container image pull` command.
   - Each check runs in a Linux arm64 VM of its own (`container run --rm`),
     not on macOS, and the report says so. The image is the official `ruby`
-    image for the contract's Ruby floor, pinned by digest in Reanimator's
+    image for the contract's Ruby floor (3.2, 3.3, 3.4 or 4.0; with any other
+    floor nothing is confined on a Mac), pinned by digest in Reanimator's
     source; a repository cannot choose it.
   - Only the disposable copy is shared, at the checkout's own path. Links
     that lead out of it are left out. Nothing else of the host is: no
@@ -282,8 +283,10 @@ disclosure timeline.
   - Address space is limited on Linux only (macOS rejects the limit).
   - The process count applies only inside confinement (outside it the
     kernel counts every process the user owns).
-  - A confined check's scratch space (`/tmp`, `/var/tmp`, `/dev/shm`,
-    `$HOME`) is one tmpfs of `memory_mb` in total.
+  - A confined check's scratch space on Linux (`/tmp`, `/var/tmp`,
+    `/dev/shm`, `$HOME`) is one tmpfs of `memory_mb` in total. On a Mac each
+    directory is a tmpfs of its own, `/tmp` of half of `memory_mb`, and
+    `/var/tmp` and `$HOME` of an eighth each.
   - **Not limited:** memory across a check's processes, a tmpfs a check
     mounts in a user namespace of its own (a confined check may still make
     one, and size it as it likes), and disk written into its workspace.

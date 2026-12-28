@@ -264,7 +264,7 @@ module Reanimator
       # Nor does one that filled its scratch space, which is a limit of the VM's.
       def lost(outcome)
         if outcome.output.match?(/No space left on device|ENOSPC/)
-          return "The check ran out of space, which in its virtual machine is a part of security.limits.memory_mb, so whether the code works is unknown."
+          return "The check seems to have run out of space, which in its virtual machine is a part of security.limits.memory_mb, so whether the code works is unknown."
         end
         return unless outcome.signal || outcome.exit_code.to_i >= 128
         return if outcome.output.include?(ENDED)

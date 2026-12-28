@@ -238,7 +238,7 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
     expect(ended.call(137, "working\n#{described_class::ENDED} 137\n")).to be_nil
     expect(ended.call(137, "x#{Reanimator::BoundedCommand::TRUNCATED}")).to include("too much to tell")
     expect(ended.call(1, "1 failure")).to be_nil
-    expect(ended.call(1, "write error: No space left on device")).to include("ran out of space")
+    expect(ended.call(1, "write error: No space left on device")).to include("seems to have run out of space")
   end
 
   it "says the check ran on Linux arm64 in a VM of its own, not on macOS" do
@@ -466,7 +466,7 @@ RSpec.describe Reanimator::Confinement::AppleContainer do
 
       expect(result).not_to be_timed_out
       expect(result.output).to include("filled")
-      expect(bounded.unproven(result)).to include("ran out of space")
+      expect(bounded.unproven(result)).to include("seems to have run out of space")
     end
 
     it "holds a memory hog to the VM's memory, and calls that an error naming the limit per check" do

@@ -156,7 +156,8 @@ Execution is held to the security posture, and the `Mode:` line says how:
   [`container`](https://github.com/apple/container) 1.8.0 or later running,
   each check instead runs in a Linux arm64 VM of its own, from the official
   `ruby` image for the contract's Ruby floor, pinned by digest in
-  Reanimator. Only its disposable copy is shared, the root is read-only, it
+  Reanimator. The floor has to be 3.2, 3.3, 3.4 or 4.0: for any other, such as
+  `>= 3.1`, there is no image, and nothing is confined. Only its disposable copy is shared, the root is read-only, it
   runs as your uid with no capabilities and no terminal, and its VM is gone
   when it ends. Its result says it ran on Linux, not on macOS. Reanimator
   never installs `container`, starts it or pulls the image: it tells you the
@@ -178,7 +179,8 @@ Execution is held to the security posture, and the `Mode:` line says how:
   toolchain) and no tokens.
 - **Limits, per process.** 30 minutes of CPU, 4 GiB of address space and 1024
   open files per process (memory on Linux only). When confined, a check also
-  gets 512 processes and one shared 4 GiB of scratch space. Memory across a
+  gets 512 processes and one shared 4 GiB of scratch space (on a Mac half of its memory for
+  `/tmp`, an eighth each for `/var/tmp` and home). Memory across a
   check's processes, a tmpfs it mounts in a user namespace of its own, and
   disk in its workspace are not limited, except that confined on a Mac the
   check's whole VM, scratch space included, has 4 GiB of memory and 4 CPUs. A check that
@@ -268,6 +270,8 @@ Coding agents:
 $ reanimator commission
 Commissioning — local
 Readiness: READY
+Capabilities: plan, patch, repository_edit, sandbox_exec
+Mode: executed (bounded, read-only; …; confined to its workspace by Linux namespaces, proven on this host; …)
 Objective: arithmetic (at risk → alive)
 Cost: $0.00  Latency: 0.001s  Tools: repository_edit, patch  Network: none
 A connected profile is proven ready. NO REPOSITORY WRITES WERE REQUIRED.

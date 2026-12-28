@@ -40,9 +40,13 @@ module Reanimator
       write_summary(summaries.map { |heading, body| section(heading, body) }.join("\n\n"), env, err)
     end
 
+    # The heading quotes the repository too, by name or family id, and outside
+    # the fence its Markdown and HTML would be live: a `<br>` there began a
+    # line of its own. So it is the first line inside.
     def section(heading, body)
-      fence = "`" * [3, body.scan(/`+/).map(&:size).max.to_i + 1].max
-      "### #{heading.gsub(/[\r\n]+/, " ")}\n\n#{fence}\n#{body}\n#{fence}"
+      text = "#{Printable.line(heading)}\n\n#{body}"
+      fence = "`" * [3, text.scan(/`+/).map(&:size).max.to_i + 1].max
+      "### Reanimator\n\n#{fence}\n#{text}\n#{fence}"
     end
 
     # A summary that cannot be written is reported, not raised: the findings

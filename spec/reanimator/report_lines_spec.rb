@@ -47,7 +47,12 @@ RSpec.describe Reanimator::Reports::Lines do
       output = cli(*command)
       expect(output).not_to eq(""), command.join(" ")
       expect(output).not_to include("\e", "\r", "\u2028")
-      output += File.read(summary) if File.exist?(summary)
+      expect(output).not_to match(/%0A/i), command.join(" ") # which the runner shows as a line break
+      if File.exist?(summary)
+        output += File.read(summary)
+        # Outside its fence a summary is Markdown, and says nothing of the repository's.
+        expect(File.read(summary).gsub(/^(`{3,})$.*?^\1$/m, "").strip).to match(/\A(### Reanimator\s*)+\z/), command.join(" ")
+      end
       expect(output).not_to match(/<\h{32}>/), command.join(" ")
       expect(output.lines.grep(/\A\s*Mode:.*confined to its workspace, proven/)).to eq([]), command.join(" ")
     end

@@ -205,7 +205,9 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   followed by a false `Mode:` line, in every field a report quotes, not only
   the obvious ones: ids, targets, reasons, family names, workflow names,
   matrix values, paths, arguments. Run every command, inside GitHub Actions
-  and out, and read each line and the job summary. (#41 r1)
+  and out, and read each line and the job summary. (#41 r1) Include what the
+  next reader decodes: HTML and Markdown outside the summary's code fence,
+  and `%0A` in an annotation. (#41 r2)
 - **The check can forge Reanimator's own signals.** Test: print the line
   that means "set up", "never started" or "probe passed", and see whether
   the verdict changes; check what the nonce must keep secret, and for how

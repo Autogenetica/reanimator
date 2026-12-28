@@ -36,9 +36,11 @@ executed checks holds for them too.
   unless it is started to allow them.
 - **On a Mac, either have Apple's `container` ready or allow an unconfined
   run.** Ready means Apple silicon, macOS 26 or later, `container` 1.8.0 or
-  later with its services running, the image that Reanimator names pulled, and a Ruby
-  version the repository declares (`required_ruby_version`, or `ruby` in the
-  Gemfile). Otherwise: `reanimator --allow-unconfined baseline --execute`, the
+  later with its services running, the image that Reanimator names pulled, and a
+  repository that declares its Ruby (`required_ruby_version`, or `ruby` in the
+  Gemfile) with 3.2, 3.3, 3.4 or 4.0 as the lowest version. There is no image
+  for another, so a gem that supports `>= 3.1` cannot be confined on a Mac,
+  nor run its checks there under `strict` or `local`. Otherwise: `reanimator --allow-unconfined baseline --execute`, the
   flag before the command. A check that runs through Bundler, such as `bundle
   exec rspec`, needs that flag on a Mac either way. It runs the repository's
   code as you, so give it only for code you would run yourself.
@@ -88,7 +90,10 @@ gone.
   breaks.** An escape sequence or a line break in a check's id, a waiver's
   reason, a workflow's name or any other value reached the terminal as it was,
   and could rewrite or forge a line, such as the one that says how checks were
-  held. Control characters are removed, and a line break becomes a space. A
+  held. Control characters are removed, and a line break becomes a space, in
+  annotations too. The job summary's heading is now plain `Reanimator`, with
+  the repository's or family's name inside the code block under it, where HTML
+  in it does nothing. A
   long value can still wrap in a narrow terminal (see `SECURITY.md`).
 - **A repository cannot supply the tools that confine it.** `unshare`,
   `mount`, `prlimit` and `sh` are found in root-owned system directories, not
@@ -136,7 +141,8 @@ gone.
   `SSH_AUTH_SOCK` do not. Everywhere, confined or not.
 - **Resource limits:** per process, 30 minutes of CPU, 4 GiB of address
   space and 1024 open files, and, when confined, 512 processes and one
-  shared tmpfs of 4 GiB per check; set under `security.limits` and capped
+  shared tmpfs of 4 GiB per check (on a Mac 4 GiB for the whole VM, of which
+  `/tmp` may hold half, and `/var/tmp` and home an eighth each); set under `security.limits` and capped
   by the safety floor. Memory across a check's processes and disk in its
   workspace are not limited, and the `Mode:` line says so. A check that is
   seen to run into one is an `error` naming the limit and the key that raises
@@ -244,7 +250,7 @@ gone.
   - waivers or checks that are not a list of mappings, and `acceptance:` that
     is not a mapping
   - a waiver target or check id that is a number
-  - a list for `run:` (which crashed only under `--execute`)
+  - a list for `run:`, or `true` or a number, which loaded (the list crashed only under `--execute`)
   - a number or list for a check's `target:` (which crashed a
     `security_evidence` check under `--execute`)
   - a number for `risk_class:`
