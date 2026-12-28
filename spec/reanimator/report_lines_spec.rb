@@ -58,9 +58,59 @@ RSpec.describe Reanimator::Reports::Lines do
     end
   end
 
+  # What the Actions runner takes for a command: "::" at the start of a line,
+  # or "##[" anywhere in one, except between stop-commands markers.
+  def commands_in(output)
+    token = nil
+    output.lines(chomp: true).reject do |line|
+      stop = line[/\A::stop-commands::(\h{32})\z/, 1]
+      next token = stop if stop && !token
+      next (token = nil) || true if token && line == "::#{token}::"
+
+      token || !line.match?(/\A\s*::|##\[/)
+    end
+  end
+
+  it "starts no line with a value, and hands the Actions runner no command, where a value is a line by itself" do
+    unconfinable("no namespaces in this spec")
+    shapes = {"line" => forged, "old" => "##[error]#{forged}", "stop" => "##[stop-commands]quiet", "block" => "true\n::error::#{forged}\n"}
+    shapes.each do |shape, value|
+      name = value.delete("\n/")
+      contract = ->(posture) {
+        YAML.dump("version" => 1, "intent" => "maintain", "profile" => "generic", "security" => {"posture" => posture}, "family" => {"id" => value, "role" => "library"},
+          "acceptance" => {"protected_paths" => [value], "checks" => [{"id" => value, "claim" => value, "run" => value, "required" => true}, {"id" => "waived", "claim" => value, "run" => "false", "required" => true}]},
+          "waivers" => [{"target" => "waived", "reason" => value, "owner" => value}])
+      }
+      one, two = make_portfolio({name => {".reanimator.yml" => contract["balanced"], "README.md" => "x"}, "zz" => {".reanimator.yml" => contract["strict"], "README.md" => "x"}})
+      File.symlink("/etc/hosts", File.join(one, name))
+      broken = make_portfolio({name => {".reanimator.yml" => "intent: [", "README.md" => "x"}}).first
+
+      [["baseline", one], ["--allow-unconfined", "baseline", one, "--execute"], ["baseline", one, "--format", "json"], ["baseline", one, "--format", "check"],
+        ["portfolio", one, two], ["--allow-unconfined", "portfolio", one, two, "--execute"], ["contract", one], ["contract", one, "--export"], ["discover", one], ["permissions", one],
+        ["inventory", one, two], ["families", one, two], ["gates", one, two], ["--allow-unconfined", "gates", one, two, "--execute"], ["--allow-unconfined", "repair", one],
+        ["drift", one], ["drift", one, "--format", "json"], ["drift", one, two, broken], ["drift", one, two, "--record"], ["drift", one, two, broken], ["drift", one, two, "--format", "json"],
+        ["drift", value], ["commission", value, value], [value], ["help", value]].product([nil, "true"]).each do |command, actions|
+        stub_const("ENV", ENV.to_h.merge("GITHUB_ACTIONS" => actions, "GITHUB_STEP_SUMMARY" => File.join(make_repo, "summary")))
+        output = cli(*command)
+        expect(output.lines.grep(/\A\s*Mode:.*confined to its workspace, proven/)).to eq([]), "#{shape}: #{command.first(3).join(" ")}\n#{output}"
+        real = commands_in(output).grep_v(/\A::(error|notice) title=Reanimator%3A /) if actions
+        expect(real.to_a).to eq([]), "#{shape}: #{command.first(3).join(" ")}\n#{output}"
+      end
+    end
+  end
+
+  it "prints machine output that reads back as the same data" do
+    data = {"a ##[error]b" => ["##[x] ###[y]", "one\n::error::two\n", "plain # [text]", 3, nil, "#{"long " * 40}\nend"]}
+    surface = Reanimator::ActionsSurface
+    expect(JSON.parse(surface.json(data))).to eq(data)
+    yaml = surface.yaml(Reanimator::ContractFile.dump(data), env: {"GITHUB_ACTIONS" => "true"})
+    expect(YAML.safe_load(yaml)).to eq(data)
+    expect(commands_in(surface.json(data) + "\n" + yaml)).to eq([])
+  end
+
   it "holds for a warning as well" do
-    line = Reanimator.logger.formatter.call("WARN", nil, nil, "left out a\n#{forged}\e[2J")
-    expect(line).to eq("reanimator WARN: left out a #{forged}[2J\n")
+    line = Reanimator.logger.formatter.call("WARN", nil, nil, "left out a\n#{forged}\e[2J ##[error]x")
+    expect(line).to eq("reanimator WARN: left out a #{forged}[2J # #[error]x\n")
   end
 
   it "holds for every report there is, and those to come" do

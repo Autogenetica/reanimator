@@ -207,7 +207,16 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   matrix values, paths, arguments. Run every command, inside GitHub Actions
   and out, and read each line and the job summary. (#41 r1) Include what the
   next reader decodes: HTML and Markdown outside the summary's code fence,
-  and `%0A` in an annotation. (#41 r2)
+  and `%0A` in an annotation. (#41 r2) Let the value be the forged line and
+  nothing else, for a report that puts it first on a line. (#41 r3)
+- **Repository text reaches the CI runner outside the guarded report.** Test:
+  put `::error::x` on a line of its own, and `##[error]x` and
+  `##[stop-commands]x` anywhere in one, in every value, and read what is
+  printed outside the markers as the runner would: warnings, JSON and YAML,
+  and the option parser's own errors. (#41 r3)
+- **A variable a check is not given changes what is proven, silently.** Test:
+  for each variable the allowlist drops, ask whether a check without it still
+  passes, having tested something else. (#41 r3)
 - **The check can forge Reanimator's own signals.** Test: print the line
   that means "set up", "never started" or "probe passed", and see whether
   the verdict changes; check what the nonce must keep secret, and for how

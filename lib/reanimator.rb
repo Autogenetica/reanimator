@@ -44,9 +44,9 @@ module Reanimator
   # --format json must stay parseable even when a detector complains. Each
   # entry stays on one line: messages can quote repository content (a file
   # name, a parse error), and inside GitHub Actions a line of its own starting
-  # with "::" would be read as a workflow command.
+  # with "::" would be read as a workflow command (see ActionsSurface).
   self.logger ||= Logger.new($stderr, level: Logger::WARN,
-    formatter: ->(severity, _time, _program, message) { "reanimator #{severity}: #{Printable.line(message)}\n" })
+    formatter: ->(severity, _time, _program, message) { ActionsSurface.warning(severity, message) })
 
   # @return [Configuration] the process-wide configuration
   def self.configuration

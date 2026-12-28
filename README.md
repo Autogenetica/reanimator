@@ -233,7 +233,8 @@ log: each blocking finding becomes an `::error` annotation, each advisory
 criterion with a real problem a `::notice`, and the check surface is appended to
 the job summary. One annotation per finding, per run. Reports quote text the
 repository controls, so they are printed between `::stop-commands::` markers and
-cannot forge or silence an annotation; `--format json` stays pure JSON.
+cannot forge or silence an annotation. `--format json` stays pure JSON, and
+`contract --export` YAML, written so that the runner finds no command in it.
 
 ```yaml
 # Ubuntu runners restrict the user namespaces that confine a check, and
@@ -319,7 +320,7 @@ inferred from portfolio structure (a project and its `-examples` suite,
 $ reanimator families ~/src/*
 Repository families — 2 families (4 repositories that must stay alive together)
 
-agentic:
+Family: agentic
   - agentic (library)
   - agentic-examples (compatibility suite)
   edge: agentic -> agentic-examples (compatibility suite)
@@ -405,22 +406,22 @@ Portfolio: portfolio
 Mode: read-only
 
 REVIEW REQUIRED — 1 repository
-  codenamev/widget
+  - codenamev/widget
     1 policy change
       ! security control removed: dependabot
         A security gate was removed; it is no longer part of the proof.
 
 CHANGED, BENIGN — 1 repository
-  codenamev/doodad
+  - codenamev/doodad
     · criterion tests command: bundle exec rake spec → bundle exec rspec
 
 UNCHANGED — 3 repositories
-  codenamev/gadget
-  codenamev/gizmo
-  codenamev/thing
+  - codenamev/gadget
+  - codenamev/gizmo
+  - codenamev/thing
 
 NOT RECORDED — 1 repository
-  codenamev/fresh
+  - codenamev/fresh
     nothing to compare against yet
 
 REVIEW REQUIRED: 1 policy change across 1 repository — less is being proven than before.
@@ -551,9 +552,9 @@ Portfolio: codenamev
 Mode: read-only (planned)
 
 ALIVE
-  agentic
+  - agentic
 UNPROVEN
-  ups
+  - ups
     - Boot smoke against /up needs a running service; not established in a read-only baseline.
 
 NO SOURCE CHANGES WERE MADE

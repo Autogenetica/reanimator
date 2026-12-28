@@ -35,7 +35,7 @@ module Reanimator
           listing("CHANGED, BENIGN", @drift.benign) { |entry| change_lines(entry.report.benign_changes, "·", 4) },
           listing("UNCHANGED", @drift.unchanged),
           listing("NOT RECORDED", @drift.unrecorded) { ["    nothing to compare against yet"] },
-          listing("COULD NOT READ", @drift.failed) { |entry| ["    #{entry.error}"] }
+          listing("COULD NOT READ", @drift.failed) { |entry| ["    because: #{entry.error}"] }
         ].compact
       end
 
@@ -53,7 +53,7 @@ module Reanimator
 
         lines = ["#{title} — #{Reports.count(entries.size, "repository", "repositories")}"]
         entries.each do |entry|
-          lines << "  #{entry.name}"
+          lines << "  - #{entry.name}"
           lines.concat(block_given? ? yield(entry) : [])
         end
         lines.join(BREAK)

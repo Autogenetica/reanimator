@@ -42,7 +42,8 @@ executed checks holds for them too.
   for another, so a gem that supports `>= 3.1` cannot be confined on a Mac,
   nor run its checks there under `strict` or `local`. Otherwise: `reanimator --allow-unconfined baseline --execute`, the
   flag before the command. A check that runs through Bundler, such as `bundle
-  exec rspec`, needs that flag on a Mac either way. It runs the repository's
+  exec rspec`, needs that flag on a Mac either way, and cannot run there under
+  `strict` or `local`, which the flag does not loosen. The flag runs the repository's
   code as you, so give it only for code you would run yourself.
 - **Do not run Reanimator as root;** confinement cannot be proven there.
 - **A confined check no longer sees your home directory,** but for the Ruby
@@ -52,7 +53,11 @@ executed checks holds for them too.
   minutes of CPU.
   A check that needs more says so under `security.limits`.
 - **No check inherits your environment.** One that needs a token or another
-  variable finds it unset; only an allowlist passes.
+  variable finds it unset; only an allowlist passes. **`BUNDLE_GEMFILE` is
+  not passed either,** so a CI matrix that picks a Gemfile with it would test
+  the default Gemfile in every job, and pass. Reanimator warns when it is set;
+  set it in the check instead: `run: BUNDLE_GEMFILE=gemfiles/x.gemfile bundle
+  exec rspec`.
 
 `baseline --format json` has two new keys, `mode` and `confinement`; none is
 gone.
@@ -93,7 +98,12 @@ gone.
   held. Control characters are removed, and a line break becomes a space, in
   annotations too. The job summary's heading is now plain `Reanimator`, with
   the repository's or family's name inside the code block under it, where HTML
-  in it does nothing. A
+  in it does nothing. In GitHub Actions, a warning, `--format json` or
+  `contract --export` could also carry a workflow command in its older form,
+  `##[error]`, from a file name or a claim. They no longer do. So that no
+  value is a line by itself, `families` prints `Family: ` before an id,
+  `portfolio` and `drift` print `- ` before a repository, and a `Mode:` that
+  differs between repositories comes before their names. A
   long value can still wrap in a narrow terminal (see `SECURITY.md`).
 - **A repository cannot supply the tools that confine it.** `unshare`,
   `mount`, `prlimit` and `sh` are found in root-owned system directories, not

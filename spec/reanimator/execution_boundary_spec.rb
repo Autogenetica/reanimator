@@ -35,6 +35,23 @@ RSpec.describe Reanimator::ExecutionBoundary do
     allow(Reanimator::EgressControl).to receive(:namespace_prefix).and_return(prefix)
   end
 
+  # Review of 0.4.0, round 3: every job of a CI matrix over gemfiles tested the
+  # default one, and passed.
+  it "warns, once, that a Gemfile chosen by BUNDLE_GEMFILE is not the one checks use" do
+    confine_with
+    allow(Reanimator.logger).to receive(:warn)
+    warned = ->(named, root = make_repo(files: {"Gemfile" => "", "gemfiles/x.gemfile" => ""})) {
+      allow(Reanimator::CheckEnvironment).to receive(:base).and_return(ENV.to_h.merge("BUNDLE_GEMFILE" => named && File.join(root, named)))
+      boundary = described_class.for(Reanimator::SecurityPosture[:balanced])
+      2.times { boundary.run("true", workspace: make_repo, origin: root, timeout: 10) }
+    }
+    warned[nil]
+    warned["Gemfile"]
+    expect(Reanimator.logger).not_to have_received(:warn)
+    warned["gemfiles/x.gemfile"]
+    expect(Reanimator.logger).to have_received(:warn).with(a_string_including("BUNDLE_GEMFILE", "gemfiles/x.gemfile", "is not passed")).once
+  end
+
   # Review of #36, round 5: the checks of a run share one copy, and one moved
   # a masked secret's directory for the next to read.
   it "asks which links a check can follow with the secrets it declares" do

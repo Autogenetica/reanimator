@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "json"
+require "psych"
 require "securerandom"
 
 module Reanimator
@@ -11,10 +13,13 @@ module Reanimator
   #
   # Reports quote repository-controlled text (criterion claims, details, run
   # reasons), and inside Actions any line starting with "::" is a workflow
-  # command. So reports are printed between ::stop-commands:: markers with a
+  # command, and so is "##[" anywhere in one, an older form that the runner
+  # still reads. So reports are printed between ::stop-commands:: markers with a
   # fresh token, and the summary's code fence is longer than any run of
   # backticks in it, so repository text can neither forge an annotation nor
-  # switch the real ones off.
+  # switch the real ones off. What cannot stand between markers, a warning
+  # and machine output, is written so that it holds neither form
+  # ({warning}, {json}, {yaml}).
   module ActionsSurface
     module_function
 
@@ -29,6 +34,32 @@ module Reanimator
 
       token = SecureRandom.hex(16)
       out.puts("::stop-commands::#{token}", text, "::#{token}::")
+    end
+
+    # A warning, which any library user's process may print at any time, so
+    # that no marker can go around it.
+    def warning(severity, message) = "reanimator #{severity}: #{Printable.line(message).to_s.gsub("##[", "# #[")}\n"
+
+    # JSON escapes line breaks, so only the older form is left. "##[" can
+    # stand only in a string, where the escape reads back as the same text.
+    def json(data) = JSON.pretty_generate(data).gsub("##[", "#\\u0023[")
+
+    # The same for YAML, where text of several lines would be written as such:
+    # any that holds a break or the older form is quoted, on one line. Only
+    # inside Actions, since it reads worse and means the same.
+    # @param text [String] a YAML document
+    def yaml(text, env: ENV)
+      return text unless active?(env)
+
+      document = Psych.parse_stream(text)
+      document.each do |node|
+        next unless node.is_a?(Psych::Nodes::Scalar) && node.value.match?(/[\r\n]|##\[/)
+
+        node.plain = false
+        node.quoted = true
+        node.style = Psych::Nodes::Scalar::DOUBLE_QUOTED
+      end
+      document.to_yaml(nil, line_width: -1).gsub("##[", "#\\x23[")
     end
 
     # @param annotations [Array<String>] workflow-command lines

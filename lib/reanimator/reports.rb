@@ -36,7 +36,7 @@ module Reanimator
       by_mode = ran.group_by(&:last).transform_values { |pairs| pairs.map(&:first).uniq }
       return ["Mode: #{by_mode.keys.first || "read-only (planned)"}"] if by_mode.size < 2
 
-      ["Mode:"] + by_mode.map { |mode, names| "  #{names.join(", ")}: #{mode}" }
+      ["Mode:"] + by_mode.map { |mode, names| "  #{mode} — #{names.join(", ")}" }
     end
 
     # "1 repository" / "3 repositories". Every reporter needs to put a number

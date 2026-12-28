@@ -27,7 +27,7 @@ module Reanimator
       end
 
       def section(family)
-        lines = ["#{family.id}:"]
+        lines = ["Family: #{family.id}"]
         family.members.each do |member|
           lines << "  - #{member.full_name} (#{member.role.to_s.tr("_", " ")})"
         end

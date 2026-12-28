@@ -42,10 +42,17 @@ module Reanimator
     def self.start(given = ARGV, config = {})
       ENV["THOR_COLUMNS"] ||= terminal_columns.to_s
       permitted, given = CommandLine.permission(given)
-      permitting_unconfined(permitted) { super(options_settled(given), config) }
+      permitting_unconfined(permitted) { super(options_settled(given), {shell: guarded_shell}.merge(config)) }
     rescue CommandLine::Unclear => e
       ActionsSurface.print_report("reanimator: #{e.message}", out: $stderr)
       exit EXIT_ERROR
+    end
+
+    # Thor's own errors quote the command line, where a glob puts file names.
+    def self.guarded_shell
+      Thor::Base.shell.new.tap do |shell|
+        shell.define_singleton_method(:error) { |message| ActionsSurface.print_report(message, out: $stderr) }
+      end
     end
 
     # A command that is none is Thor's to name, with what was meant.
@@ -69,7 +76,7 @@ module Reanimator
         configuration.allow_unconfined = before
       end
     end
-    private_class_method :options_settled, :permitting_unconfined
+    private_class_method :guarded_shell, :options_settled, :permitting_unconfined
 
     # The options of a command, by its name or a beginning of it that Thor
     # takes for it: those that are on or off, and those that take a value.
@@ -122,7 +129,7 @@ module Reanimator
       guard do
         contract = Reanimator.contract(path, intent: options[:intent]&.to_sym)
         if options[:export]
-          emit(ContractFile.dump(contract.to_minimal_hash), machine: true)
+          emit(ActionsSurface.yaml(ContractFile.dump(contract.to_minimal_hash)), machine: true)
         else
           emit(Reports::Contract.new(contract).render)
         end
@@ -295,9 +302,9 @@ module Reanimator
 
     private
 
-    # Prints command output. Machine output (JSON, YAML) goes out untouched:
-    # wrapping it would break it, and JSON escapes newlines so repository text
-    # cannot start a workflow command in it. Reports - which quote repository
+    # Prints command output. Machine output (ActionsSurface.json and .yaml)
+    # is printed as it is: markers would break it, and it holds nothing that
+    # the Actions runner takes for a command. Reports - which quote repository
     # text - go through the Actions guard.
     def emit(text, machine: false)
       machine ? puts(text) : ActionsSurface.print_report(text)
@@ -354,7 +361,7 @@ module Reanimator
         paths, snapshots: options[:snapshots], record: options[:record], intent: options[:intent]&.to_sym
       )
       json = options[:format] == "json"
-      emit(json ? JSON.pretty_generate(drift.to_h) : Reports::PortfolioDrift.new(drift).render, machine: json)
+      emit(json ? ActionsSurface.json(drift.to_h) : Reports::PortfolioDrift.new(drift).render, machine: json)
       exit EXIT_ERROR if drift.requires_review?
     end
 
@@ -383,7 +390,7 @@ module Reanimator
     end
 
     def render_drift(report, snapshot, recorded_to, store)
-      return JSON.pretty_generate(report ? report.to_h : snapshot.to_h) if options[:format] == "json"
+      return ActionsSurface.json(report ? report.to_h : snapshot.to_h) if options[:format] == "json"
       return Reports::Drift.new(report, record_with: store.record_command(options[:since])).render if report
 
       Reports::Snapshot.new(snapshot, saved_to: recorded_to, record_with: store.record_command).render
@@ -399,7 +406,7 @@ module Reanimator
     def render_baseline(baseline, format)
       case format
       when "check" then Reports::GitHubCheck.new(baseline).render
-      when "json" then JSON.pretty_generate(baseline.to_h)
+      when "json" then ActionsSurface.json(baseline.to_h)
       else Reports::Baseline.new(baseline).render
       end
     end

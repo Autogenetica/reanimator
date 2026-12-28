@@ -48,7 +48,7 @@ module Reanimator
       end
 
       def repository_lines(baseline)
-        lines = ["  #{baseline.repository.name}"]
+        lines = ["  - #{baseline.repository.name}"]
         gaps(baseline).each { |gap| lines << "    - #{gap}" }
         lines
       end

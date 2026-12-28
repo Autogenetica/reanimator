@@ -295,7 +295,9 @@ failure.
    `bundle exec` changed. When Bundler re-execs itself to the lockfile's
    version, `GEM_HOME` comes back as the bundle's directory rather than the
    user's. That directory is harmless, and `$GEM_HOME/credentials` is masked
-   either way.
+   either way. `BUNDLE_GEMFILE` is not passed, since it names a file of the
+   checkout, and a set one is warned about: without it a check can pass
+   having tested another Gemfile (review of 0.4.0).
 9. **Drift records what checks are kept from.** The snapshot records
    declared secret paths, secret environment names and changed limits. A
    secret no longer hidden, or a raised limit, is policy drift; a new secret
@@ -352,7 +354,10 @@ failure.
       any other break came from a value and becomes a space. Cleaning field
       by field was rejected: it had been done for claims and names, and a
       check's id was the field it missed. A spec requires every report to
-      take part. Wrapping in a narrow terminal is not closed (`SECURITY.md`).
+      take part, and no line starts with a value, which could be a line by
+      itself. Warnings and machine output cannot stand between the Actions
+      markers, so they are written without a command (`ActionsSurface`).
+      Wrapping in a narrow terminal is not closed (`SECURITY.md`).
 13. **Unconfined checks.** After an unconfined check exits, whatever it left
     in its process group is ended, not only on timeout (review saw a macOS
     check write after Reanimator finished). A process that made a session of

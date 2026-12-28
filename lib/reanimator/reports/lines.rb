@@ -14,8 +14,9 @@ module Reanimator
     # anew for each process, and any other line break is a value's, and
     # becomes a space.
     #
-    # Every report that quotes a repository prepends this, and writes no
-    # line break of its own but BREAK.
+    # Every report that quotes a repository prepends this, writes no line
+    # break of its own but BREAK, and starts no line with a value: a word or a
+    # mark of its own comes first, or a name could be a line by itself.
     module Lines
       BREAK = "<#{SecureRandom.hex(16)}>"
 

@@ -138,6 +138,18 @@ module Reanimator
     # which then must not be removed under it.
     def unsettled? = @unsettled
 
+    # A CI matrix that picks a Gemfile by this variable would test the
+    # default one in every job, and pass: a check is not given it, since it
+    # names a file of the checkout and not of the check's copy.
+    def warn_of_other_gemfile(origin)
+      named = CheckEnvironment.base["BUNDLE_GEMFILE"].to_s
+      return if @told_of_gemfile || named.empty? || %w[Gemfile gems.rb].any? { |file| File.identical?(named, File.join(origin, file)) }
+
+      @told_of_gemfile = true
+      Reanimator.logger.warn("BUNDLE_GEMFILE (#{named}) is not passed to checks, which use the repository's own Gemfile; " \
+        "to test another, name it in the check, as in run: BUNDLE_GEMFILE=gemfiles/other.gemfile bundle exec rspec")
+    end
+
     # Where a check that failed ran, if that was another system than this
     # one, for its report.
     # @return [String, nil]
@@ -155,6 +167,7 @@ module Reanimator
 
       origin = File.expand_path(checkout || origin)
       env = CheckEnvironment.for(drop: secrets.env)
+      warn_of_other_gemfile(origin)
       return not_run(command, UNSETTLED) if unsettled?
 
       why = unsupported(command, workspace, origin)

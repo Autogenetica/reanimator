@@ -321,8 +321,8 @@ disclosure timeline.
     a repository, its code runs as you with every command, `--execute` or
     not. Approve no `.envrc` that sets them for a repository you do not trust.
   - A report quotes the repository: ids, claims, reasons, names. Control
-    characters are removed and line breaks become spaces, so no value starts
-    a line of its own, but a long one wraps in a narrow terminal, and what
+    characters are removed, line breaks become spaces, and every line starts
+    with a word or mark of the report's own, but a long value wraps in a narrow terminal, and what
     follows can look like a line, or be made to look different by characters
     that change the direction of text. Exit statuses and `--format json` do
     not depend on how a line looks.
