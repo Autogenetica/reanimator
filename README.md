@@ -215,7 +215,9 @@ $ reanimator --allow-unconfined baseline --execute
 Mode:    executed (bounded, read-only; network not restricted; the balanced posture's package-registry allowlist is advisory; not confined (Apple's `container` is not installed (not found in a root-owned system directory: …)): checks ran as you, able to read your home directory and Reanimator's own environment, write outside their copy, signal your processes, and leave running a process that left their session or outlived a Reanimator killed outright; limits per process 1800s CPU, 1024 open files; no memory (address space) or process count limit here; not limited: memory across processes, disk in the workspace)
 ```
 
-Other formats: `--format check` (the GitHub Check surface) and `--format json`.
+Other formats: `--format check` (the GitHub Check surface) and `--format json`,
+whose `confinement` is `confined` only when every check that ran was (else
+`partial`, `unconfined`, `refused`, or `none` when nothing ran).
 
 #### In CI — exit status and annotations
 

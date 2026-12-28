@@ -228,6 +228,9 @@ means it did not run, not that the limit held. See `SAFETY.md`.
   enforced.** Test: for each claim the change makes, find the code that
   enforces it and a test that fails without it; read the unconfined
   wording as a user who skipped the docs. (#33 r1, r2)
+- **A field for programs says what the host can do, not what happened.** Test:
+  make a run where some checks were held, some were not and some did not run,
+  and compare each JSON field with the `Mode:` line. (#41 r4)
 - **Unconfined mode understates its exposure.** Test: run unconfined (and
   as root) and compare the statement printed with what the check could
   actually reach. (#33 r2)

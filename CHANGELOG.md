@@ -10,7 +10,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Reanimator now confines the checks it executes, on Linux and on Apple-silicon
 Macs, and refuses to run what it cannot confine. The minor version moves
-because runs that passed with 0.3.0 can now be refused or fail.
+because runs that passed with 0.3.0 can now be refused or fail, and a check
+that chose what to test by an environment variable can pass without testing it.
 
 ### Upgrading from 0.3.0
 
@@ -52,15 +53,19 @@ executed checks holds for them too.
   and on Linux each of its processes gets 4 GiB of address space and 30
   minutes of CPU.
   A check that needs more says so under `security.limits`.
-- **No check inherits your environment.** One that needs a token or another
-  variable finds it unset; only an allowlist passes. **`BUNDLE_GEMFILE` is
-  not passed either,** so a CI matrix that picks a Gemfile with it would test
-  the default Gemfile in every job, and pass. Reanimator warns when it is set;
-  set it in the check instead: `run: BUNDLE_GEMFILE=gemfiles/x.gemfile bundle
-  exec rspec`.
+- **No check inherits your environment, so a job that should fail can pass.**
+  Only an allowlist is passed. A check that needs a token finds it unset, and
+  one that reads which version to test from a variable (`BUNDLE_GEMFILE`,
+  `RAILS_VERSION`, `DB`) tests its default in every job of a CI matrix.
+  Write the value in the check, one check for each: `run:
+  BUNDLE_GEMFILE=gemfiles/x.gemfile bundle exec rspec`. Reanimator warns when
+  `BUNDLE_GEMFILE` is set; it cannot know of the others.
 
-`baseline --format json` has two new keys, `mode` and `confinement`; none is
-gone.
+`baseline --format json` has two new keys; none is gone. `mode` says in words
+how checks were held, and `confinement` in one: `confined` when every check
+that ran was, `partial`, `unconfined`, `refused`, or `none` when nothing ran.
+Without `--execute` it is `null`. `executed` is `false` where no check could
+be held and none ran.
 
 ### Added
 

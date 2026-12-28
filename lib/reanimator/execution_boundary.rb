@@ -97,9 +97,26 @@ module Reanimator
     # What a run held by this did, as a report's Mode line states it.
     def mode
       return "not executed — #{refusal}" if refused?
-      return "not executed — no check could be held: #{not_run_note.join}" if @ran.zero? && @not_run.any?
+      return "not executed — no check could be held: #{not_run_note.join}" if all_left_out?
 
       "executed (bounded, read-only; #{summary})"
+    end
+
+    # Whether there were checks to run, and none could be held.
+    def all_left_out? = @ran.zero? && @not_run.any?
+
+    # How the checks that ran were held, in a word, for a program to read.
+    # Not {#confinement}'s mode, which is what this host can do, decided
+    # before any check ran: one of them may still have run outside it.
+    # @return [Symbol] :confined (every check that ran), :partial, :unconfined,
+    #   :refused, or :none where nothing ran
+    def held
+      return :refused if refused?
+      return :none if @ran.zero?
+      return :unconfined unless confined?
+      return :confined if unconfined.empty?
+
+      @held.zero? ? :unconfined : :partial
     end
 
     # Whether checks run confined, in the copy but at the checkout's path.
@@ -151,9 +168,15 @@ module Reanimator
     end
 
     # Where a check that failed ran, if that was another system than this
-    # one, for its report.
+    # one, for its report; or that a tool it lacked may be one of the user's
+    # own, which confinement hides.
     # @return [String, nil]
-    def elsewhere(outcome) = (confinement.backend.elsewhere if outcome.started && hook?(:elsewhere))
+    def elsewhere(outcome)
+      return unless outcome.started
+      return confinement.backend.elsewhere if hook?(:elsewhere)
+
+      "a command was not found; a confined check does not see tools in your home directory" if outcome.exit_code == 127
+    end
 
     # Runs one command inside the boundary.
     # @param workspace [String] the disposable copy the command runs in

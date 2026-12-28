@@ -35,6 +35,16 @@ RSpec.describe Reanimator::ExecutionBoundary do
     allow(Reanimator::EgressControl).to receive(:namespace_prefix).and_return(prefix)
   end
 
+  it "says where a tool that a confined check lacks may be, and nothing of an unconfined one" do
+    confine_with
+    lacking = -> { baseline(:balanced, run: "exit 127").result_for(:suite).detail }
+    expect(lacking.call).to end_with("does not see tools in your home directory")
+    expect(baseline(:balanced, run: "exit 1").result_for(:suite).detail).to eq("Nonzero exit: exit 1")
+    unconfinable
+    Reanimator.configuration.allow_unconfined = true
+    expect(lacking.call).to eq("Nonzero exit: exit 127")
+  end
+
   # Review of 0.4.0, round 3: every job of a CI matrix over gemfiles tested the
   # default one, and passed.
   it "warns, once, that a Gemfile chosen by BUNDLE_GEMFILE is not the one checks use" do
@@ -434,6 +444,30 @@ RSpec.describe Reanimator::ExecutionBoundary do
       network_namespace(nil)
       holding
       expect(mode(baseline(:strict, run: "bundle exec true"))).to eq("Mode:    not executed — no check could be held: bundle exec true could not be confined here and was not run")
+    end
+
+    # Review of 0.4.0, round 4: it was what the host could do.
+    it "tells a program how the checks that ran were held, not what the host could do" do
+      holding
+      said = lambda do |*commands, posture: :balanced, allow: true|
+        Reanimator.configuration.allow_unconfined = allow
+        checks = commands.each_with_index.map { |run, i| {"id" => "c#{i}", "claim" => "c", "run" => run, "required" => true} }
+        root = make_repo(files: {".reanimator.yml" => YAML.dump("version" => 1, "intent" => "maintain", "profile" => "generic",
+          "security" => {"posture" => posture.to_s}, "acceptance" => {"checks" => checks})})
+        Reanimator.baseline(root, execute: true).to_h.values_at(:executed, :confinement)
+      end
+      bundled = "bundle --version >/dev/null 2>&1; true"
+
+      expect(said["true"]).to eq([true, :confined])
+      expect(said["true", bundled]).to eq([true, :partial])
+      expect(said[bundled]).to eq([true, :unconfined])
+      expect(said["true", bundled, allow: false]).to eq([true, :confined])
+      expect(said[bundled, allow: false]).to eq([false, :none])
+      expect(said[]).to eq([true, :none])
+      unconfinable
+      expect(said["true"]).to eq([true, :unconfined])
+      expect(said["true", allow: false]).to eq([false, :refused])
+      expect(Reanimator.baseline(make_repo).to_h.values_at(:executed, :confinement)).to eq([false, nil])
     end
 
     it "claims no confinement where every check ran without it" do

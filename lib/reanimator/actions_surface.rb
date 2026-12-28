@@ -42,7 +42,11 @@ module Reanimator
 
     # JSON escapes line breaks, so only the older form is left. "##[" can
     # stand only in a string, where the escape reads back as the same text.
-    def json(data) = JSON.pretty_generate(data).gsub("##[", "#\\u0023[")
+    # So can the control characters above ASCII, which JSON leaves as they
+    # are and some terminals act on.
+    def json(data)
+      JSON.pretty_generate(data).gsub("##[", "#\\u0023[").gsub(/[\u007F-\u009F]/) { |char| format("\\u%04x", char.ord) }
+    end
 
     # The same for YAML, where text of several lines would be written as such:
     # any that holds a break or the older form is quoted, on one line. Only

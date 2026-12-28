@@ -193,10 +193,10 @@ module Reanimator
       {
         repository: repository.full_name,
         state: state.to_sym,
-        executed: executed?,
+        executed: executed? && !boundary&.all_left_out?,
         mode: mode,
         egress: egress&.mode,
-        confinement: confinement&.mode,
+        confinement: boundary&.held,
         generated_at: generated_at.iso8601,
         policy_version: policy_version,
         verified_vitality_rate: verified_vitality_rate&.round(3),

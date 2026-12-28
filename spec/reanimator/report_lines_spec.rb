@@ -100,9 +100,10 @@ RSpec.describe Reanimator::Reports::Lines do
   end
 
   it "prints machine output that reads back as the same data" do
-    data = {"a ##[error]b" => ["##[x] ###[y]", "one\n::error::two\n", "plain # [text]", 3, nil, "#{"long " * 40}\nend"]}
+    data = {"a ##[error]b" => ["##[x] ###[y]", "one\n::error::two\n", "plain # [text]", 3, nil, "#{"long " * 40}\nend", "a\u009B2Jb\u007F"]}
     surface = Reanimator::ActionsSurface
     expect(JSON.parse(surface.json(data))).to eq(data)
+    expect(surface.json(data)).not_to match(/[\u007F-\u009F]/)
     yaml = surface.yaml(Reanimator::ContractFile.dump(data), env: {"GITHUB_ACTIONS" => "true"})
     expect(YAML.safe_load(yaml)).to eq(data)
     expect(commands_in(surface.json(data) + "\n" + yaml)).to eq([])
