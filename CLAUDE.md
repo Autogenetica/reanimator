@@ -120,7 +120,8 @@ Each of these was stopped on purpose, not forgotten.
    read a later process's token, or rewrite the proposal `submit` trusts.
    Separate processes are not a boundary without user and filesystem
    isolation. Confinement has since shipped, in 0.4.0 (ADR-010), but `submit`
-   has not been taken up again; when it is, it will require a `repair --propose` run that was *proven* confined (decision 5).
+   has not been taken up again; when it is, it will require a
+   `repair --propose` run that was *proven* confined (decision 5).
 2. **The rest of §12 isolation.** Denied egress is enforced or refused
    (`EgressControl`, ADR-007), and on Linux executed checks are confined to
    their workspace, given an environment allowlist and held to resource
