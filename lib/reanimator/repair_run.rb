@@ -98,12 +98,13 @@ module Reanimator
     # Apply the patch to a fresh, clean copy and grade it there - never in the
     # agent's workspace (verifier isolation, section 09). The contract is read
     # from that copy before the patch as well: a copy has no git history and no
-    # declared secrets, so what is inferred there can differ from the checkout
-    # with no help from the patch.
-    # @return [Array(EffectiveContract, Baseline)]
+    # declared secrets, so what is inferred or found there can differ from the
+    # checkout with no help from the patch.
+    # @return [Array(Baseline, Baseline)] the copy without the patch, where
+    #   nothing was run, and with it
     def evaluate_isolated(patch)
       Isolation.copy(@contract.repository.path, secrets: @contract.secrets) do |eval_dir|
-        before = contract_in(eval_dir)
+        before = BaselineRunner.new(contract_in(eval_dir)).run
         patch.apply(eval_dir)
         [before, BaselineRunner.new(contract_in(eval_dir), execute: true, checkout: @contract.repository.path).run]
       end
@@ -140,23 +141,24 @@ module Reanimator
     # Why the patch is not proposed, or nil. A check can be turned green by
     # weakening it, so the contract after the patch must prove no less than
     # the one before (ADR-014), and what was verified must still be.
-    # @param before [EffectiveContract] the copy's, without the patch
+    # @param before [Baseline] the copy's without the patch, read-only
     def refusal_of(target, pre, before, post)
       return "The repair did not independently verify" unless post.result_for(target.id)&.verified?
-      return "The repaired copy's contract could not be read in full" unless [before, post.contract].all? { |contract| contract.discovery.complete? }
+      return "The repaired copy's contract could not be read in full" unless [before, post].all? { |baseline| baseline.contract.discovery.complete? }
 
-      weaker = DriftDetector.between(ContractSnapshot.of(before), ContractSnapshot.of(post.contract)).policy_changes
+      weaker = DriftDetector.between(ContractSnapshot.of(before.contract), ContractSnapshot.of(post.contract)).policy_changes
       return "The repair may leave less proven: #{weaker.map(&:summary).join("; ")}" if weaker.any?
 
-      broken = (pre.verified_required_ids & provable_in_copy(before)) - post.verified_required_ids
+      broken = (pre.verified_required_ids & provable_in_copy(before)) - ids_with(post, :verified)
       "The repair fixed #{target.id} but #{broken.join(", ")} no longer passes" if broken.any?
     end
 
-    # The required criteria that a copy can answer for: those of its contract,
-    # but for the ones about git history, which it lacks and no patch changes.
-    def provable_in_copy(contract)
-      contract.criteria.select { |criterion| criterion.required? && criterion.evaluator != :repository_integrity }.map(&:id)
-    end
+    # The criteria that a copy can answer for: what an inspection already found
+    # there without the patch, and the commands. A copy has no git history, no
+    # declared secret and no link that leads out, and no patch changes that.
+    def provable_in_copy(before) = ids_with(before, :verified, :planned)
+
+    def ids_with(baseline, *statuses) = baseline.results.select { |result| statuses.include?(result.status) }.map { |result| result.criterion.id }
 
     # Readiness is *proven*, not assumed: the provider is commissioned against a
     # disposable fixture and its verdict (ready/degraded/incompatible/unavailable)

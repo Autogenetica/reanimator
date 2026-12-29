@@ -155,16 +155,19 @@ RSpec.describe Reanimator::RepairRun do
       expect(repaired({"claim: c" => "claim: d"}).outcome).to eq(:draft_pr)
     end
 
-    it "is refused when the contract it leaves can only be read in part" do
+    it "is refused when the copy's contract, with the patch or without, can only be read in part" do
+      unreadable = nil
+      allow(Reanimator.logger).to receive(:warn)
       allow_any_instance_of(Reanimator::Detectors::Relationships).to receive(:detect).and_wrap_original do |detect|
         root = detect.receiver.send(:repository).path
-        raise "boom" if File.read(File.join(root, "lib/calc.rb")).include?("a + b")
+        raise "boom" if root.include?("reanimator-iso") && File.read(File.join(root, "lib/calc.rb")).include?(unreadable)
 
         detect.call
       end
-      run = repaired
-      expect(run.outcome).to eq(:report)
-      expect(run.reason).to eq("The repaired copy's contract could not be read in full; not proposing a change.")
+      ["a + b", "a - b"].each do |code|
+        unreadable = code
+        expect(repaired.reason).to eq("The repaired copy's contract could not be read in full; not proposing a change.")
+      end
     end
 
     it "is refused, saying what would be lost, otherwise" do
@@ -200,9 +203,14 @@ RSpec.describe Reanimator::RepairRun do
      "undeclared intent and profile" => ->(text) { text.sub("intent: maintain\n", "").sub("profile: generic\n", "") },
      "undeclared profile" => ->(text) { text.sub("profile: generic\n", "") },
      "a required check of the history" => ->(text) { text + "    - {id: history, claim: h, evaluator: repository_integrity, required: true}\n" },
+     "a secret that is left out" => ->(text) { text + "    - {id: key, claim: k, evaluator: documentation_check, target: master.key, required: true}\nsecurity:\n  secrets:\n    paths: [ROOT/master.key]\n" },
+     "a link that is left out" => ->(text) { text + "    - {id: guide, claim: g, evaluator: documentation_check, target: GUIDE, required: true}\n" },
      "a check without an id" => ->(text) { text + "    - {claim: other, run: 'test -f check.rb'}\n" }}.each do |what, edit|
       path = broken_repo(repair: :allowed)
-      contract.call(path, &edit)
+      confine_with if what == "a secret that is left out"
+      File.write(File.join(path, "master.key"), "K")
+      File.symlink("/etc/hosts", File.join(path, "GUIDE.md"))
+      contract.call(path) { |text| edit.call(text).sub("ROOT", path) }
       git.call(path, "init", "-q", "--template=")
       git.call(path, "remote", "add", "origin", "https://github.com/me/calc.git")
       git.call(path, "remote", "add", "upstream", "https://github.com/a/calc.git") unless what == "undeclared intent"
@@ -211,16 +219,6 @@ RSpec.describe Reanimator::RepairRun do
       run = run_for(path)
       expect([run.outcome, run.reason]).to eq([:draft_pr, nil]), "#{what}: #{run.reason}"
     end
-  end
-
-  # As where the checkout's history reads as an app kept as it is, and the
-  # copy's lack of one as an app maintained.
-  it "holds no check against the patch that only the checkout's contract has" do
-    contract = Reanimator.contract(broken_repo(repair: :allowed))
-    verified = instance_double(Reanimator::CriterionResult, verified?: true)
-    before = instance_double(Reanimator::Baseline, verified_required_ids: %i[only_in_checkout])
-    after = instance_double(Reanimator::Baseline, verified_required_ids: %i[arithmetic], result_for: verified, contract: contract)
-    expect(described_class.new(contract).send(:refusal_of, contract.criteria.last, before, contract, after)).to be_nil
   end
 
   it "safely stops rather than repair against a contract read in part" do

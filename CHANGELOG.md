@@ -17,8 +17,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A check without an `id:` is named by its place in the list, `declared-2`,
   not by a number that changed from one reading to the next. If a snapshot
   recorded one, record it again.
-- A snapshot that does not say whether a check was required is refused. It
-  read as optional.
+- A snapshot that does not say whether a check was required is refused, with
+  how to replace it. It read as optional.
 
 ### Fixed
 

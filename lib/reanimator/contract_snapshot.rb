@@ -89,7 +89,7 @@ module Reanimator
     end
 
     def self.record_criterion(criterion)
-      {id: criterion.id, evaluator: criterion.evaluator, run: criterion.run, target: criterion.target, required: criterion.required?}
+      {id: criterion.id, evaluator: criterion.evaluator, run: criterion.run, target: criterion.inspected, required: criterion.required?}
     end
     private_class_method :record_criterion
 
@@ -172,7 +172,7 @@ module Reanimator
     # that does not say is damaged, not optional.
     def self.restore_criterion(criterion)
       unless [true, false].include?(criterion[:required])
-        raise ContractError, "The snapshot does not say whether #{criterion[:id] || "a criterion"} was required; it is damaged, so record it again."
+        raise ContractError, "The snapshot does not say whether #{criterion[:id] || "a criterion"} was required; it is damaged. Delete it, then run `reanimator drift --record`."
       end
 
       {

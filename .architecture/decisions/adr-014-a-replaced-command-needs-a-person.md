@@ -31,7 +31,9 @@ for.
    less.** The contracts before and after are compared by the same
    `DriftDetector`, and one policy change refuses the repair and is named in
    the run's reason. Every required check verified before must also be
-   verified after, not merely "not unresolved". Both contracts are read from
+   verified after, not merely "not unresolved", if the copy can answer for
+   it: an inspection that already fails there without the patch, of git
+   history or of a file left out as a secret, is not held against it. Both contracts are read from
    the disposable copy, with and without the patch: it has no git history and
    no declared secrets, so what is inferred there can differ from the
    checkout, and the first version blamed the patch for that.
