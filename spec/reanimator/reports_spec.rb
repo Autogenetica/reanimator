@@ -188,12 +188,13 @@ RSpec.describe Reanimator::Reports::PortfolioDrift do
   end
 
   it "leads with the repositories that need a human and says why each change matters" do
-    widened, renamed, steady = make_portfolio("widened" => PF_FILES, "renamed" => PF_FILES, "steady" => PF_FILES)
-    paths = [widened, renamed, steady]
+    widened, tightened, steady = make_portfolio("widened" => PF_FILES, "tightened" => PF_FILES, "steady" => PF_FILES)
+    paths = [widened, tightened, steady]
     Reanimator.portfolio_drift(paths, record: true)
     File.write(File.join(widened, ".reanimator.yml"),
       "version: 1\nintent: maintain\nprofile: ruby-gem\nautonomy:\n  repair: automatic\n")
-    File.write(File.join(renamed, ".rspec"), "--color\n")
+    FileUtils.mkdir_p(File.join(tightened, ".github"))
+    File.write(File.join(tightened, ".github/dependabot.yml"), "version: 2\nupdates: []\n")
 
     out = rendered(paths)
 

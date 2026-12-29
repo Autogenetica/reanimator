@@ -62,7 +62,7 @@ agent; at most one Docker- or VM-heavy agent at a time. See
 
 ```bash
 bin/setup                                       # bundle install
-bundle exec rake                                # specs + StandardRB (expect 1390 examples, 45 pending on a Mac with Apple container and alpine:latest, 76 without; 1381, 33 pending on Linux as an ordinary user, 31 of them Apple container's)
+bundle exec rake                                # specs + StandardRB (expect 1395 examples, 45 pending on a Mac with Apple container and alpine:latest, 76 without; 1386, 33 pending on Linux as an ordinary user, 31 of them Apple container's)
 bundle exec exe/reanimator baseline . --execute  # prove this repo on itself (on a Mac its bundle checks need --allow-unconfined)
 bundle exec exe/reanimator contract .            # resolved contract, incl. security posture
 bundle exec exe/reanimator drift .               # compare with the committed snapshot (CI does)
@@ -97,12 +97,12 @@ This repository stewards itself: the `stewardship` CI job runs
 snapshot is re-recorded in the same pull request: a changed intent, profile or
 posture, widened autonomy, an unprotected path, a narrowed Ruby matrix, a
 removed security control, a dropped or relaxed required criterion, a moved
-evaluator, a criterion whose command disappeared, a waiver added, extended,
+evaluator, a required criterion that runs another command, a criterion whose command disappeared, a waiver added, extended,
 or given an expiry that cannot be read, a secret path or environment name no
 longer hidden from executed checks, or a raised resource limit. A lost command counts even on an optional
 check, while dropping that check is benign: a criterion that stays but proves
 nothing is a silent hole, where a removed one is a visible decision. Benign
-changes — a renamed command, narrowed autonomy, a dropped optional check, a
+changes — another command for an optional check, narrowed autonomy, a dropped optional check, a
 wider matrix, a newly hidden secret, a lowered limit — only show in the drift report, so re-record after those too, or
 the snapshot goes stale. Drift recognises one repository across transports only
 on github.com, gitlab.com and bitbucket.org; other remotes must match exactly.

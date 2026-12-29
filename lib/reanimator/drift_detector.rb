@@ -10,9 +10,8 @@ module Reanimator
   # being proven than before?* A removed security gate, a narrowed runtime
   # matrix, a dropped required obligation, a widened autonomy grant and a fresh
   # waiver all answer yes, so they are policy changes and a human is asked to
-  # look. A renamed test command, an added check, a withdrawn waiver and a
-  # tightened matrix answer no - they are reported, but they do not interrupt
-  # anyone.
+  # look. An added check, a withdrawn waiver and a tightened matrix answer no -
+  # they are reported, but they do not interrupt anyone.
   class DriftDetector
     # A severity plus the sentence that justifies it. Every change carries the
     # reasoning for its own classification, so nothing downstream has to guess
@@ -39,9 +38,10 @@ module Reanimator
     RELAXED_OBLIGATION = Verdict.new(:policy, "An obligation stopped blocking; failing it no longer holds anything back.")
     TIGHTENED_OBLIGATION = Verdict.new(:benign, "An obligation became blocking; more is required than before.")
     MOVED_EVALUATOR = Verdict.new(:policy, "The way this obligation is proven changed, so old and new evidence are not comparable.")
-    # The specification's own example of drift that is *not* alarming: the
-    # obligation is identical, only the command spelling moved.
-    RENAMED_COMMAND = Verdict.new(:benign, "The same obligation is proven by a differently spelled command.")
+    # `bin/rspec` for `bundle exec rspec` is harmless and `true` is not, and
+    # reading the two cannot tell which happened (ADR-014).
+    REPLACED_COMMAND = Verdict.new(:policy, "A required obligation is proven by another command, which may prove less; only a person can say.")
+    CHANGED_OPTIONAL_COMMAND = Verdict.new(:benign, "An optional check runs another command.")
     LOST_COMMAND = Verdict.new(:policy, "The command that proved this obligation is gone; nothing runs to prove it now.")
     GAINED_COMMAND = Verdict.new(:benign, "A command now proves an obligation that had none.")
     ADDED_WAIVER = Verdict.new(:policy, "An obligation is now accepted as risk instead of proven.")
@@ -78,24 +78,25 @@ module Reanimator
 
     # One comparable field of a criterion that both snapshots record. Whether
     # the difference matters can depend on its direction, so each rule judges
-    # its own before/after rather than exposing a severity outright.
+    # its own before/after, given with whether the criterion was required,
+    # rather than exposing a severity outright.
     CriterionRule = Struct.new(:field, :subject, :judge) do
-      def verdict(before, after) = judge.call(before, after)
+      def verdict(before, after, required) = judge.call(before, after, required)
     end
 
     CRITERION_RULES = [
-      CriterionRule.new(:required, "required", ->(before, _after) { before ? RELAXED_OBLIGATION : TIGHTENED_OBLIGATION }),
-      CriterionRule.new(:evaluator, "evaluator", ->(_before, _after) { MOVED_EVALUATOR }),
-      CriterionRule.new(:run, "command", ->(before, after) { command_change(before, after) })
+      CriterionRule.new(:required, "required", ->(before, _after, _required) { before ? RELAXED_OBLIGATION : TIGHTENED_OBLIGATION }),
+      CriterionRule.new(:evaluator, "evaluator", ->(_before, _after, _required) { MOVED_EVALUATOR }),
+      CriterionRule.new(:run, "command", ->(before, after, required) { command_change(before, after, required) })
     ].freeze
 
     # A command that vanished leaves an obligation nothing proves; one that
-    # appeared proves more; one that changed spelling proves the same thing.
-    def self.command_change(before, after)
+    # appeared proves more; one that was replaced may prove anything.
+    def self.command_change(before, after, required)
       return LOST_COMMAND if after.to_s.empty?
       return GAINED_COMMAND if before.to_s.empty?
 
-      RENAMED_COMMAND
+      required ? REPLACED_COMMAND : CHANGED_OPTIONAL_COMMAND
     end
     private_class_method :command_change
 
@@ -222,7 +223,7 @@ module Reanimator
         now = after[rule.field]
         next if was == now
 
-        change("criterion #{id} #{rule.subject}", :changed, rule.verdict(was, now), from: was, to: now)
+        change("criterion #{id} #{rule.subject}", :changed, rule.verdict(was, now, before[:required]), from: was, to: now)
       end
     end
 

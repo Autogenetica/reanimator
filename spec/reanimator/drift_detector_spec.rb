@@ -55,6 +55,19 @@ RSpec.describe Reanimator::DriftDetector do
       expect(report.policy_changes.first.explanation).to match(/widened/)
     end
 
+    # ADR-014: it was benign, a "differently spelled command".
+    it "flags a required check whose command was replaced, by whatever" do
+      ["true", "bin/rspec", "bundle exec rspec spec/one_spec.rb"].each do |run|
+        report = drift(criteria: [BASE_SNAPSHOT[:criteria].first.merge(run: run), BASE_SNAPSHOT[:criteria].last])
+        expect(report.policy_changes.map(&:summary)).to eq(["criterion tests command: bundle exec rspec → #{run}"])
+      end
+    end
+
+    it "flags it where the check was made optional in the same change" do
+      report = drift(criteria: [BASE_SNAPSHOT[:criteria].first.merge(run: "true", required: false), BASE_SNAPSHOT[:criteria].last])
+      expect(subjects(report.policy_changes)).to eq(["criterion tests required", "criterion tests command"])
+    end
+
     it "flags a protected path that lost its elevated review" do
       report = drift(protected_paths: [".reanimator.yml"])
       expect(report.policy_changes.first.summary).to eq("protected path removed: .github/workflows/**")
@@ -149,14 +162,13 @@ RSpec.describe Reanimator::DriftDetector do
   end
 
   describe "benign changes - reported, but nobody is interrupted" do
-    # The specification's example of drift that is not alarming.
-    it "treats a renamed test command as benign" do
-      renamed = [BASE_SNAPSHOT[:criteria].first.merge(run: "bin/rspec"), BASE_SNAPSHOT[:criteria].last]
-      report = drift(criteria: renamed)
+    it "treats another command of an optional check as benign" do
+      lint = ->(run, required) { [{id: :lint, evaluator: :command, run: run, required: required}] }
+      report = described_class.between(snapshot(criteria: lint["standardrb", false]), snapshot(criteria: lint["bin/lint", false]))
 
       expect(report).to be_drifted
       expect(report.requires_review?).to be(false)
-      expect(report.benign_changes.first.summary).to eq("criterion tests command: bundle exec rspec → bin/rspec")
+      expect(report.benign_changes.first.summary).to eq("criterion lint command: standardrb → bin/lint")
     end
 
     it "treats added checks, added protection, and a widened matrix as benign" do
@@ -192,7 +204,7 @@ RSpec.describe Reanimator::DriftDetector do
     report = drift(
       support_matrix: %w[3.3],
       protected_paths: BASE_SNAPSHOT[:protected_paths] + ["config/**", "db/**"],
-      criteria: [BASE_SNAPSHOT[:criteria].first.merge(run: "bin/rspec"), BASE_SNAPSHOT[:criteria].last]
+      criteria: [BASE_SNAPSHOT[:criteria].first]
     )
 
     expect(report.requires_review?).to be(true)

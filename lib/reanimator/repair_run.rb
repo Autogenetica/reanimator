@@ -81,7 +81,8 @@ module Reanimator
 
     def verify(pre, target, adapter, result)
       post = evaluate_isolated(result.patch)
-      if resolved?(target, pre, post)
+      refusal = refusal_of(target, pre, post)
+      if refusal.nil?
         change = ProposedChange.new(
           obligation: obligation(target), patch: result.patch, plan: result.plan,
           pre_state: pre.state.to_sym, post_state: post.state.to_sym
@@ -90,7 +91,7 @@ module Reanimator
           proposed_change: change, cost: result.cost_usd, tools: result.tool_use)
       else
         record(:report, pre: pre, post: post, objective: target, provider: adapter.provider,
-          cost: result.cost_usd, reason: "The repair did not independently verify; not proposing a change.")
+          cost: result.cost_usd, reason: "#{refusal}; not proposing a change.")
       end
     end
 
@@ -130,12 +131,24 @@ module Reanimator
       "Repair needs the whole contract, and discovery did not finish: #{@contract.discovery.failure_summary}."
     end
 
-    def resolved?(target, pre, post)
-      return false unless post.result_for(target.id)&.verified?
+    # Why the patch is not proposed, or nil. A check can be turned green by
+    # weakening it, so the contract after the patch must prove no less than
+    # the one before (ADR-014), and what was verified must still be: a check
+    # that is gone does not fail.
+    def refusal_of(target, pre, post)
+      return "The repair did not independently verify" unless post.result_for(target.id)&.verified?
 
-      # No criterion that was verified-required before may be unresolved after.
-      regressed = pre.verified_required_ids & post.unresolved_required.map { |r| r.criterion.id }
-      regressed.empty?
+      lost = pre.verified_required_ids - post.verified_required_ids
+      return "The repair fixed #{target.id} but #{lost.join(", ")} no longer passes" if lost.any?
+      return "The repaired copy's contract could not be read in full" unless post.contract.discovery.complete?
+
+      weaker = weaknesses(post)
+      "The repair would leave less proven: #{weaker.map(&:summary).join("; ")}" if weaker.any?
+    end
+
+    def weaknesses(post)
+      DriftDetector.between(ContractSnapshot.of(@contract),
+        ContractSnapshot.of(post.contract, repository: @contract.repository)).policy_changes
     end
 
     # Readiness is *proven*, not assumed: the provider is commissioned against a

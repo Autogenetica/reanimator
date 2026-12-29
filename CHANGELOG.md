@@ -6,6 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **`drift` asks for a person when a required check runs another command**
+  (ADR-014). It called every such change a rename, so `bundle exec rspec`
+  becoming `true` was benign and CI passed it. If you meant the change,
+  re-record with `reanimator drift --record`. For an optional check it stays
+  benign.
+
+### Fixed
+
+- **`repair` proposes no patch that leaves less proven.** A required check
+  that was gone after the patch, or ran something else, did not count against
+  it. The contracts before and after are now compared as `drift` does, and
+  the run says what would be lost.
+
 ## [0.4.0] - 2026-12-28
 
 Reanimator now confines the checks it executes, on Linux and on Apple-silicon

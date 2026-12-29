@@ -62,16 +62,18 @@ module Reanimator
     private :immutable
 
     # @param contract [EffectiveContract]
+    # @param repository [Repository] whose contract this is, where the
+    #   contract was read from a copy of it
     # @return [ContractSnapshot]
-    def self.of(contract, taken_at: Time.now)
+    def self.of(contract, taken_at: Time.now, repository: contract.repository)
       discovery = contract.discovery
       # A contract read in part would record a crash as a policy change, or
       # compare as one - neither is a decision anyone made.
       discovery.ensure_complete!("recorded or compared")
 
       new(
-        repository: contract.repository.full_name,
-        origin: Git.origin_url(contract.repository.path),
+        repository: repository.full_name,
+        origin: Git.origin_url(repository.path),
         intent: contract.intent.to_sym,
         profile: contract.profile.id,
         security_posture: contract.security_posture.to_sym,

@@ -39,13 +39,12 @@ RSpec.describe "configuration drift over a real repository" do
     expect(report.policy_changes.map(&:summary)).to eq(["criterion tests required: true → false"])
   end
 
-  it "stays quiet when only the command spelling moved" do
+  it "asks for a person when a required command was replaced, as it cannot tell a rename from a weaker check" do
     recorded = snapshot_of(path)
     declare(path, contract_yaml.sub("bundle exec rspec", "bin/rspec"))
 
     report = Reanimator::DriftDetector.between(recorded, snapshot_of(path))
-    expect(report).to be_drifted
-    expect(report.requires_review?).to be(false)
+    expect(report.requires_review?).to be(true)
     expect(Reanimator::Reports::Drift.new(report).render).to include("bundle exec rspec → bin/rspec")
   end
 

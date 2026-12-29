@@ -129,6 +129,57 @@ RSpec.describe Reanimator::RepairRun do
     expect(run.reason).to include("did not independently verify")
   end
 
+  # ADR-014. An agent that turns a check green by weakening the proof. The
+  # protected paths keep a patch from the contract; here they do not, so that
+  # the verdict stands without them.
+  describe "a patch that also changes what is proven" do
+    def repaired(weaken = {})
+      path = broken_repo(repair: :allowed)
+      contract = File.join(path, ".reanimator.yml")
+      File.write(contract, File.read(contract) + "    - {id: other, claim: c, run: 'test -f check.rb', required: true}\n")
+      after = weaken.reduce(File.read(contract)) { |text, (from, to)| text.sub(from, to).tap { |changed| raise "no #{from}" if changed == text } }
+      edits = {"lib/calc.rb" => BROKEN_LIB.sub("a - b", "a + b"), ".reanimator.yml" => after}
+        .map { |name, contents| Reanimator::Agents::Patch::Edit.new(path: name, contents: contents, delete: false) }
+      allow(Reanimator::Agents).to receive(:for)
+        .and_return(ScriptedAdapter.new(result: Reanimator::Agents::Result.new(plan: "p", patch: Reanimator::Agents::Patch.new(edits))))
+      allow(Reanimator::Commissioning::Test).to receive(:new).and_return(
+        instance_double(Reanimator::Commissioning::Test, run: instance_double(Reanimator::Commissioning::Report, readiness: :ready))
+      )
+      stub_const("Reanimator::RepairRun::EDITABLE", [])
+      allow(Reanimator::SafetyFloor).to receive(:protects?).and_return(false)
+      run_for(path)
+    end
+
+    it "is proposed when as much is proven as before" do
+      expect(repaired.outcome).to eq(:draft_pr)
+      expect(repaired("claim: c" => "claim: d").outcome).to eq(:draft_pr)
+    end
+
+    it "is refused when the contract it leaves can only be read in part" do
+      allow_any_instance_of(Reanimator::Detectors::Relationships).to receive(:detect).and_wrap_original do |detect|
+        root = detect.receiver.send(:repository).path
+        raise "boom" if File.read(File.join(root, "lib/calc.rb")).include?("a + b")
+
+        detect.call
+      end
+      run = repaired
+      expect(run.outcome).to eq(:report)
+      expect(run.reason).to eq("The repaired copy's contract could not be read in full; not proposing a change.")
+    end
+
+    it "is refused, saying what would be lost, otherwise" do
+      {{%("ruby -Ilib check.rb") => %("true")} => "would leave less proven: criterion arithmetic command: ruby -Ilib check.rb → true",
+       {"test -f check.rb" => "true"} => "would leave less proven: criterion other command: test -f check.rb → true",
+       {"[check.rb]" => "[]"} => "would leave less proven: protected path removed: check.rb",
+       /^ +- \{id: other.*\n/ => "fixed arithmetic but other no longer passes",
+       {"test -f check.rb" => "false"} => "fixed arithmetic but other no longer passes"}.each do |weaken, said|
+        run = repaired(weaken.is_a?(Regexp) ? {weaken => ""} : weaken)
+        expect(run.outcome).to eq(:report), said
+        expect(run.reason).to include(said).and end_with("; not proposing a change.")
+      end
+    end
+  end
+
   it "safely stops rather than repair against a contract read in part" do
     crash(Reanimator::Detectors::Relationships)
     run = run_for(broken_repo(repair: :allowed))

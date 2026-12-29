@@ -17,17 +17,18 @@ RSpec.describe Reanimator::PortfolioDrift do
   end
 
   it "sorts a portfolio into what needs a human, what changed harmlessly, and what did not change" do
-    widened, renamed, steady = make_portfolio("widened" => GEM_FILES, "renamed" => GEM_FILES, "steady" => GEM_FILES)
-    paths = [widened, renamed, steady]
+    widened, tightened, steady = make_portfolio("widened" => GEM_FILES, "tightened" => GEM_FILES, "steady" => GEM_FILES)
+    paths = [widened, tightened, steady]
     Reanimator.portfolio_drift(paths, record: true)
 
     widen_autonomy(widened)
-    File.write(File.join(renamed, ".rspec"), "--color\n")
+    FileUtils.mkdir_p(File.join(tightened, ".github"))
+    File.write(File.join(tightened, ".github/dependabot.yml"), "version: 2\nupdates: []\n")
 
     drift = Reanimator.portfolio_drift(paths)
 
     expect(drift.policy_changed.map(&:name)).to eq(["widened"])
-    expect(drift.benign.map(&:name)).to eq(["renamed"])
+    expect(drift.benign.map(&:name)).to eq(["tightened"])
     expect(drift.unchanged.map(&:name)).to eq(["steady"])
     expect(drift.requires_review?).to be(true)
   end
