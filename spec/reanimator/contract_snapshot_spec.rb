@@ -147,4 +147,17 @@ RSpec.describe Reanimator::ContractSnapshot do
         .to raise_error(Reanimator::ContractError, /not a valid contract snapshot/)
     end
   end
+
+  it "keeps what an inspection inspects, and refuses a record that does not say whether a check was required" do
+    root = make_repo(files: {".reanimator.yml" => "version: 1\nintent: maintain\nprofile: generic\nacceptance:\n  checks:\n    - {id: doc, claim: c, evaluator: documentation_check, target: DESIGN}\n    - {claim: d, run: x}\n"})
+    recorded = JSON.parse(Reanimator.snapshot(root).to_json)
+    expect(described_class.from_h(recorded).criterion(:doc)[:target]).to eq("DESIGN")
+    expect(recorded["criteria"].map { |c| c["id"] }).to include("declared-2")
+    expect(Reanimator.snapshot(root).criterion_ids).to eq(described_class.from_h(recorded).criterion_ids)
+
+    [nil, "yes"].each do |required|
+      damaged = recorded.merge("criteria" => [recorded["criteria"].first.merge("required" => required)])
+      expect { described_class.from_h(damaged) }.to raise_error(Reanimator::ContractError, /does not say whether .* was required/)
+    end
+  end
 end

@@ -58,6 +58,10 @@ shape that pull request found and fixed before its first review.
   order decides the outcome; overriding a profile criterion by declaring
   its id once must still work. (#32 r1)
 
+- **A change blamed on the wrong cause.** Test: compare two readings of one
+  contract that nobody changed: twice in a process, in a copy without `.git`,
+  with an undeclared intent or profile, with an unnamed check. (#43 r1)
+
 ## Dates and expiry
 
 - **A date that parses into something else.** Test: `expires: march`,

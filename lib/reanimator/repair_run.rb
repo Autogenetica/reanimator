@@ -80,8 +80,8 @@ module Reanimator
     end
 
     def verify(pre, target, adapter, result)
-      post = evaluate_isolated(result.patch)
-      refusal = refusal_of(target, pre, post)
+      before, post = evaluate_isolated(result.patch)
+      refusal = refusal_of(target, pre, before, post)
       if refusal.nil?
         change = ProposedChange.new(
           obligation: obligation(target), patch: result.patch, plan: result.plan,
@@ -96,14 +96,20 @@ module Reanimator
     end
 
     # Apply the patch to a fresh, clean copy and grade it there - never in the
-    # agent's workspace (verifier isolation, section 09).
+    # agent's workspace (verifier isolation, section 09). The contract is read
+    # from that copy before the patch as well: a copy has no git history and no
+    # declared secrets, so what is inferred there can differ from the checkout
+    # with no help from the patch.
+    # @return [Array(EffectiveContract, Baseline)]
     def evaluate_isolated(patch)
       Isolation.copy(@contract.repository.path, secrets: @contract.secrets) do |eval_dir|
+        before = contract_in(eval_dir)
         patch.apply(eval_dir)
-        BaselineRunner.new(EffectivePolicyResolver.new(Repository.at(eval_dir)).resolve, execute: true,
-          checkout: @contract.repository.path).run
+        [before, BaselineRunner.new(contract_in(eval_dir), execute: true, checkout: @contract.repository.path).run]
       end
     end
+
+    def contract_in(dir) = EffectivePolicyResolver.new(Repository.at(dir)).resolve
 
     # Honest about what a no-op means: everything required passes, or what
     # does not is beyond Reanimator for now and no repair could change it.
@@ -133,22 +139,23 @@ module Reanimator
 
     # Why the patch is not proposed, or nil. A check can be turned green by
     # weakening it, so the contract after the patch must prove no less than
-    # the one before (ADR-014), and what was verified must still be: a check
-    # that is gone does not fail.
-    def refusal_of(target, pre, post)
+    # the one before (ADR-014), and what was verified must still be.
+    # @param before [EffectiveContract] the copy's, without the patch
+    def refusal_of(target, pre, before, post)
       return "The repair did not independently verify" unless post.result_for(target.id)&.verified?
+      return "The repaired copy's contract could not be read in full" unless [before, post.contract].all? { |contract| contract.discovery.complete? }
 
-      lost = pre.verified_required_ids - post.verified_required_ids
-      return "The repair fixed #{target.id} but #{lost.join(", ")} no longer passes" if lost.any?
-      return "The repaired copy's contract could not be read in full" unless post.contract.discovery.complete?
+      weaker = DriftDetector.between(ContractSnapshot.of(before), ContractSnapshot.of(post.contract)).policy_changes
+      return "The repair may leave less proven: #{weaker.map(&:summary).join("; ")}" if weaker.any?
 
-      weaker = weaknesses(post)
-      "The repair would leave less proven: #{weaker.map(&:summary).join("; ")}" if weaker.any?
+      broken = (pre.verified_required_ids & provable_in_copy(before)) - post.verified_required_ids
+      "The repair fixed #{target.id} but #{broken.join(", ")} no longer passes" if broken.any?
     end
 
-    def weaknesses(post)
-      DriftDetector.between(ContractSnapshot.of(@contract),
-        ContractSnapshot.of(post.contract, repository: @contract.repository)).policy_changes
+    # The required criteria that a copy can answer for: those of its contract,
+    # but for the ones about git history, which it lacks and no patch changes.
+    def provable_in_copy(contract)
+      contract.criteria.select { |criterion| criterion.required? && criterion.evaluator != :repository_integrity }.map(&:id)
     end
 
     # Readiness is *proven*, not assumed: the provider is commissioned against a

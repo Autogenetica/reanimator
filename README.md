@@ -375,7 +375,7 @@ Policy changes (review required) — 3
   ! criterion tests command: bundle exec rspec → bin/rspec
     A required obligation is proven by another command, which may prove less; only a person can say.
 
-REVIEW REQUIRED: 3 policy changes — less is being proven than before.
+REVIEW REQUIRED: 3 policy changes — less may be proven than before.
 
 Intended? Re-record with: reanimator drift --record
 ```
@@ -425,7 +425,7 @@ NOT RECORDED — 1 repository
   - codenamev/fresh
     nothing to compare against yet
 
-REVIEW REQUIRED: 1 policy change across 1 repository — less is being proven than before.
+REVIEW REQUIRED: 1 policy change across 1 repository — less may be proven than before.
 Intended? Re-record with: reanimator drift --record
 
 NO FILES WERE WRITTEN. NO SOURCE CHANGES WERE MADE.

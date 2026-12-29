@@ -42,6 +42,8 @@ module Reanimator
     # reading the two cannot tell which happened (ADR-014).
     REPLACED_COMMAND = Verdict.new(:policy, "A required obligation is proven by another command, which may prove less; only a person can say.")
     CHANGED_OPTIONAL_COMMAND = Verdict.new(:benign, "An optional check runs another command.")
+    MOVED_TARGET = Verdict.new(:policy, "A required obligation inspects something else, which may prove less; only a person can say.")
+    CHANGED_OPTIONAL_TARGET = Verdict.new(:benign, "An optional check inspects something else.")
     LOST_COMMAND = Verdict.new(:policy, "The command that proved this obligation is gone; nothing runs to prove it now.")
     GAINED_COMMAND = Verdict.new(:benign, "A command now proves an obligation that had none.")
     ADDED_WAIVER = Verdict.new(:policy, "An obligation is now accepted as risk instead of proven.")
@@ -87,7 +89,8 @@ module Reanimator
     CRITERION_RULES = [
       CriterionRule.new(:required, "required", ->(before, _after, _required) { before ? RELAXED_OBLIGATION : TIGHTENED_OBLIGATION }),
       CriterionRule.new(:evaluator, "evaluator", ->(_before, _after, _required) { MOVED_EVALUATOR }),
-      CriterionRule.new(:run, "command", ->(before, after, required) { command_change(before, after, required) })
+      CriterionRule.new(:run, "command", ->(before, after, required) { command_change(before, after, required) }),
+      CriterionRule.new(:target, "target", ->(_before, _after, required) { required ? MOVED_TARGET : CHANGED_OPTIONAL_TARGET })
     ].freeze
 
     # A command that vanished leaves an obligation nothing proves; one that
@@ -219,6 +222,8 @@ module Reanimator
       after = @current.criterion(id)
 
       CRITERION_RULES.filter_map do |rule|
+        next unless before.key?(rule.field) # recorded before snapshots held it
+
         was = before[rule.field]
         now = after[rule.field]
         next if was == now

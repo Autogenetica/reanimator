@@ -62,18 +62,16 @@ module Reanimator
     private :immutable
 
     # @param contract [EffectiveContract]
-    # @param repository [Repository] whose contract this is, where the
-    #   contract was read from a copy of it
     # @return [ContractSnapshot]
-    def self.of(contract, taken_at: Time.now, repository: contract.repository)
+    def self.of(contract, taken_at: Time.now)
       discovery = contract.discovery
       # A contract read in part would record a crash as a policy change, or
       # compare as one - neither is a decision anyone made.
       discovery.ensure_complete!("recorded or compared")
 
       new(
-        repository: repository.full_name,
-        origin: Git.origin_url(repository.path),
+        repository: contract.repository.full_name,
+        origin: Git.origin_url(contract.repository.path),
         intent: contract.intent.to_sym,
         profile: contract.profile.id,
         security_posture: contract.security_posture.to_sym,
@@ -91,7 +89,7 @@ module Reanimator
     end
 
     def self.record_criterion(criterion)
-      {id: criterion.id, evaluator: criterion.evaluator, run: criterion.run, required: criterion.required?}
+      {id: criterion.id, evaluator: criterion.evaluator, run: criterion.run, target: criterion.target, required: criterion.required?}
     end
     private_class_method :record_criterion
 
@@ -169,10 +167,17 @@ module Reanimator
     end
     private_class_method :recorded_limits
 
+    # One recorded before targets were has no such key, and is not compared.
+    # Whether it was required decides what a change to it means, so a record
+    # that does not say is damaged, not optional.
     def self.restore_criterion(criterion)
+      unless [true, false].include?(criterion[:required])
+        raise ContractError, "The snapshot does not say whether #{criterion[:id] || "a criterion"} was required; it is damaged, so record it again."
+      end
+
       {
         id: criterion[:id]&.to_sym, evaluator: criterion[:evaluator]&.to_sym,
-        run: criterion[:run], required: criterion[:required]
+        run: criterion[:run], required: criterion[:required], **criterion.slice(:target)
       }
     end
     private_class_method :restore_criterion

@@ -58,7 +58,7 @@ module Reanimator
         return "No policy changes; nothing here needs a decision." unless @report.requires_review?
 
         changes = Reports.count(@report.policy_changes.size, "policy change")
-        "REVIEW REQUIRED: #{changes} — less is being proven than before."
+        "REVIEW REQUIRED: #{changes} — less may be proven than before."
       end
     end
   end

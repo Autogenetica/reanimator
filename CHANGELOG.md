@@ -12,14 +12,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (ADR-014). It called every such change a rename, so `bundle exec rspec`
   becoming `true` was benign and CI passed it. If you meant the change,
   re-record with `reanimator drift --record`. For an optional check it stays
-  benign.
+  benign. The same goes for what an inspection inspects (`target:`), once a
+  snapshot has recorded it.
+- A check without an `id:` is named by its place in the list, `declared-2`,
+  not by a number that changed from one reading to the next. If a snapshot
+  recorded one, record it again.
+- A snapshot that does not say whether a check was required is refused. It
+  read as optional.
 
 ### Fixed
 
 - **`repair` proposes no patch that leaves less proven.** A required check
   that was gone after the patch, or ran something else, did not count against
   it. The contracts before and after are now compared as `drift` does, and
-  the run says what would be lost.
+  the run says what may be lost.
 
 ## [0.4.0] - 2026-12-28
 

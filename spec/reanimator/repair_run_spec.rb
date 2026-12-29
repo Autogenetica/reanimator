@@ -152,7 +152,7 @@ RSpec.describe Reanimator::RepairRun do
 
     it "is proposed when as much is proven as before" do
       expect(repaired.outcome).to eq(:draft_pr)
-      expect(repaired("claim: c" => "claim: d").outcome).to eq(:draft_pr)
+      expect(repaired({"claim: c" => "claim: d"}).outcome).to eq(:draft_pr)
     end
 
     it "is refused when the contract it leaves can only be read in part" do
@@ -168,16 +168,59 @@ RSpec.describe Reanimator::RepairRun do
     end
 
     it "is refused, saying what would be lost, otherwise" do
-      {{%("ruby -Ilib check.rb") => %("true")} => "would leave less proven: criterion arithmetic command: ruby -Ilib check.rb → true",
-       {"test -f check.rb" => "true"} => "would leave less proven: criterion other command: test -f check.rb → true",
-       {"[check.rb]" => "[]"} => "would leave less proven: protected path removed: check.rb",
-       /^ +- \{id: other.*\n/ => "fixed arithmetic but other no longer passes",
-       {"test -f check.rb" => "false"} => "fixed arithmetic but other no longer passes"}.each do |weaken, said|
-        run = repaired(weaken.is_a?(Regexp) ? {weaken => ""} : weaken)
+      {{%("ruby -Ilib check.rb") => %("true")} => "may leave less proven: criterion arithmetic command: ruby -Ilib check.rb → true",
+       {"test -f check.rb" => "true"} => "may leave less proven: criterion other command: test -f check.rb → true",
+       {"[check.rb]" => "[]"} => "may leave less proven: protected path removed: check.rb",
+       {/^ +- \{id: other.*\n/ => ""} => "may leave less proven: criterion removed: other",
+       {"check.rb', required: true" => "check.rb', required: false"} => "may leave less proven: criterion other required: true → false"}.each do |weaken, said|
+        run = repaired(weaken)
         expect(run.outcome).to eq(:report), said
         expect(run.reason).to include(said).and end_with("; not proposing a change.")
       end
     end
+
+    it "is refused when it breaks a check that passed" do
+      allow_any_instance_of(Reanimator::Agents::Patch).to receive(:apply).and_wrap_original do |apply, root|
+        apply.call(root).tap { FileUtils.rm_f(File.join(root, "other.txt")) }
+      end
+      path = broken_repo(repair: :allowed)
+      File.write(File.join(path, "other.txt"), "x")
+      File.write(File.join(path, ".reanimator.yml"), File.read(File.join(path, ".reanimator.yml")) + "    - {id: other, claim: c, run: 'test -f other.txt', required: true}\n")
+      expect(run_for(path).reason).to eq("The repair fixed arithmetic but other no longer passes; not proposing a change.")
+    end
+  end
+
+  # Review of ADR-014's first version: the checkout was compared with a copy,
+  # which has no history to infer an intent from, and a check without an id had
+  # another name each time.
+  it "blames the patch for nothing that a copy lacks" do
+    git = ->(path, *arguments) { system("git", "-C", path, "-c", "user.name=t", "-c", "user.email=t@example.com", *arguments, out: File::NULL, err: File::NULL) or raise arguments.first }
+    contract = ->(path, &edit) { File.join(path, ".reanimator.yml").then { |file| File.write(file, edit.call(File.read(file))) } }
+    {"undeclared intent" => ->(text) { text.sub("intent: maintain\n", "") },
+     "undeclared intent and profile" => ->(text) { text.sub("intent: maintain\n", "").sub("profile: generic\n", "") },
+     "undeclared profile" => ->(text) { text.sub("profile: generic\n", "") },
+     "a required check of the history" => ->(text) { text + "    - {id: history, claim: h, evaluator: repository_integrity, required: true}\n" },
+     "a check without an id" => ->(text) { text + "    - {claim: other, run: 'test -f check.rb'}\n" }}.each do |what, edit|
+      path = broken_repo(repair: :allowed)
+      contract.call(path, &edit)
+      git.call(path, "init", "-q", "--template=")
+      git.call(path, "remote", "add", "origin", "https://github.com/me/calc.git")
+      git.call(path, "remote", "add", "upstream", "https://github.com/a/calc.git") unless what == "undeclared intent"
+      git.call(path, "add", "-A")
+      git.call(path, "commit", "-qm", "one")
+      run = run_for(path)
+      expect([run.outcome, run.reason]).to eq([:draft_pr, nil]), "#{what}: #{run.reason}"
+    end
+  end
+
+  # As where the checkout's history reads as an app kept as it is, and the
+  # copy's lack of one as an app maintained.
+  it "holds no check against the patch that only the checkout's contract has" do
+    contract = Reanimator.contract(broken_repo(repair: :allowed))
+    verified = instance_double(Reanimator::CriterionResult, verified?: true)
+    before = instance_double(Reanimator::Baseline, verified_required_ids: %i[only_in_checkout])
+    after = instance_double(Reanimator::Baseline, verified_required_ids: %i[arithmetic], result_for: verified, contract: contract)
+    expect(described_class.new(contract).send(:refusal_of, contract.criteria.last, before, contract, after)).to be_nil
   end
 
   it "safely stops rather than repair against a contract read in part" do

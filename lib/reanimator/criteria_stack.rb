@@ -79,13 +79,14 @@ module Reanimator
       # or packages the code is still that obligation, so it keeps the mark:
       # re-pinning `build` must not let `gem build` earn Alive (ADR-013).
       runs_nothing = profile.resolved_criteria.reject(&:runs_code?).map { |c| c.id.to_s }
-      checks.map do |check|
+      ids = names_of(checks)
+      checks.each_with_index.map do |check, index|
         if check[:id].to_s == BaselineRunner::DISCOVERY_COMPLETE.id.to_s
           raise ContractError, "Check id #{check[:id]} is reserved for Reanimator's own discovery check."
         end
 
         AcceptanceCriterion.new(
-          id: check[:id] || "declared-#{check.object_id}",
+          id: ids[index],
           claim: check[:claim] || "Owner-declared check #{check[:id]}.",
           evaluator: check[:evaluator] || :command,
           run: check[:run], target: check[:target],
@@ -94,6 +95,19 @@ module Reanimator
           risk_class: check[:risk_class] || :normal,
           runs_code: !runs_nothing.include?(check[:id].to_s)
         )
+      end
+    end
+
+    # A check without an id is named by its place in the list, so that it has
+    # the same name each time the contract is read, and one no other check has.
+    def names_of(checks)
+      given = checks.map { |check| check[:id].to_s }
+      checks.each_with_index.map do |check, index|
+        next check[:id] if check[:id]
+
+        name = "declared-#{index + 1}"
+        name += "-unnamed" while given.include?(name)
+        name
       end
     end
   end

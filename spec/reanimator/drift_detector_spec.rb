@@ -63,6 +63,15 @@ RSpec.describe Reanimator::DriftDetector do
       end
     end
 
+    it "flags a required check that inspects something else, where the snapshot says what it inspected" do
+      doc = ->(required, **target) { [{id: :doc, evaluator: :documentation_check, run: nil, required: required, **target}] }
+      changes = ->(before, after) { described_class.between(snapshot(criteria: before), snapshot(criteria: after)) }
+
+      expect(changes[doc[true, target: "DESIGN"], doc[true, target: "README"]].policy_changes.map(&:summary)).to eq(["criterion doc target: DESIGN → README"])
+      expect(changes[doc[false, target: "DESIGN"], doc[false, target: "README"]].requires_review?).to be(false)
+      expect(changes[doc[true], doc[true, target: "README"]]).not_to be_drifted
+    end
+
     it "flags it where the check was made optional in the same change" do
       report = drift(criteria: [BASE_SNAPSHOT[:criteria].first.merge(run: "true", required: false), BASE_SNAPSHOT[:criteria].last])
       expect(subjects(report.policy_changes)).to eq(["criterion tests required", "criterion tests command"])
