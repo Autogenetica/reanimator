@@ -223,9 +223,9 @@ module Reanimator
     long_desc <<~DESC
       Section 06. Configuration drift is the difference between the contract a
       repository resolved to when it was last recorded and the one its evidence
-      resolves to now. Differences are separated into policy changes - less is
-      being proven than before, so a human should look - and benign ones, such
-      as a renamed test command. The exit status is non-zero only for a policy
+      resolves to now. Differences are separated into policy changes - less may
+      be proven than before, so a human should look - and benign ones, such as
+      an added check. The exit status is non-zero only for a policy
       change, so CI can gate on it.
 
       A repository's snapshot normally lives in the repository, committed as

@@ -80,8 +80,9 @@ module Reanimator
     end
 
     def verify(pre, target, adapter, result)
-      post = evaluate_isolated(result.patch)
-      if resolved?(target, pre, post)
+      before, post = evaluate_isolated(result.patch)
+      refusal = refusal_of(target, pre, before, post)
+      if refusal.nil?
         change = ProposedChange.new(
           obligation: obligation(target), patch: result.patch, plan: result.plan,
           pre_state: pre.state.to_sym, post_state: post.state.to_sym
@@ -90,19 +91,26 @@ module Reanimator
           proposed_change: change, cost: result.cost_usd, tools: result.tool_use)
       else
         record(:report, pre: pre, post: post, objective: target, provider: adapter.provider,
-          cost: result.cost_usd, reason: "The repair did not independently verify; not proposing a change.")
+          cost: result.cost_usd, reason: "#{refusal}; not proposing a change.")
       end
     end
 
     # Apply the patch to a fresh, clean copy and grade it there - never in the
-    # agent's workspace (verifier isolation, section 09).
+    # agent's workspace (verifier isolation, section 09). The contract is read
+    # from that copy before the patch as well: a copy has no git history and no
+    # declared secrets, so what is inferred or found there can differ from the
+    # checkout with no help from the patch.
+    # @return [Array(Baseline, Baseline)] the copy without the patch, where
+    #   nothing was run, and with it
     def evaluate_isolated(patch)
       Isolation.copy(@contract.repository.path, secrets: @contract.secrets) do |eval_dir|
+        before = BaselineRunner.new(contract_in(eval_dir)).run
         patch.apply(eval_dir)
-        BaselineRunner.new(EffectivePolicyResolver.new(Repository.at(eval_dir)).resolve, execute: true,
-          checkout: @contract.repository.path).run
+        [before, BaselineRunner.new(contract_in(eval_dir), execute: true, checkout: @contract.repository.path).run]
       end
     end
+
+    def contract_in(dir) = EffectivePolicyResolver.new(Repository.at(dir)).resolve
 
     # Honest about what a no-op means: everything required passes, or what
     # does not is beyond Reanimator for now and no repair could change it.
@@ -130,13 +138,27 @@ module Reanimator
       "Repair needs the whole contract, and discovery did not finish: #{@contract.discovery.failure_summary}."
     end
 
-    def resolved?(target, pre, post)
-      return false unless post.result_for(target.id)&.verified?
+    # Why the patch is not proposed, or nil. A check can be turned green by
+    # weakening it, so the contract after the patch must prove no less than
+    # the one before (ADR-014), and what was verified must still be.
+    # @param before [Baseline] the copy's without the patch, read-only
+    def refusal_of(target, pre, before, post)
+      return "The repair did not independently verify" unless post.result_for(target.id)&.verified?
+      return "The repaired copy's contract could not be read in full" unless [before, post].all? { |baseline| baseline.contract.discovery.complete? }
 
-      # No criterion that was verified-required before may be unresolved after.
-      regressed = pre.verified_required_ids & post.unresolved_required.map { |r| r.criterion.id }
-      regressed.empty?
+      weaker = DriftDetector.between(ContractSnapshot.of(before.contract), ContractSnapshot.of(post.contract)).policy_changes
+      return "The repair may leave less proven: #{weaker.map(&:summary).join("; ")}" if weaker.any?
+
+      broken = (pre.verified_required_ids & provable_in_copy(before)) - ids_with(post, :verified)
+      "The repair fixed #{target.id} but #{broken.join(", ")} no longer passes" if broken.any?
     end
+
+    # The criteria that a copy can answer for: what an inspection already found
+    # there without the patch, and the commands. A copy has no git history, no
+    # declared secret and no link that leads out, and no patch changes that.
+    def provable_in_copy(before) = ids_with(before, :verified, :planned)
+
+    def ids_with(baseline, *statuses) = baseline.results.select { |result| statuses.include?(result.status) }.map { |result| result.criterion.id }
 
     # Readiness is *proven*, not assumed: the provider is commissioned against a
     # disposable fixture and its verdict (ready/degraded/incompatible/unavailable)

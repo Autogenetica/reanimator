@@ -367,24 +367,23 @@ Recorded contract snapshot for codenamev/widget → .reanimator-snapshot.json
 $ reanimator drift                       # now there is something to compare against
 Configuration drift — codenamev/widget
 
-Policy changes (review required) — 2
+Policy changes (review required) — 3
   ! supported runtime removed: 3.2
     The runtime matrix narrowed: a version that used to be exercised no longer is.
   ! security control removed: dependabot
     A security gate was removed; it is no longer part of the proof.
+  ! criterion tests command: bundle exec rspec → bin/rspec
+    A required obligation is proven by another command, which may prove less; only a person can say.
 
-Benign changes — 1
-  · criterion tests command: bundle exec rspec → bin/rspec
-    The same obligation is proven by a differently spelled command.
-
-REVIEW REQUIRED: 2 policy changes — less is being proven than before.
+REVIEW REQUIRED: 3 policy changes — less may be proven than before.
 
 Intended? Re-record with: reanimator drift --record
 ```
 
-A renamed test command is benign — the obligation did not move, only its
-spelling. A narrowed matrix or a removed gate is a policy change nobody
-necessarily decided on, so it is never buried in the benign list. The command
+A narrowed matrix or a removed gate is a policy change nobody necessarily
+decided on, so it is never buried in the benign list. Neither is a required
+check that runs another command: `bin/rspec` may prove as much as before and
+`true` proves nothing, and Reanimator cannot tell which it is (ADR-014). The command
 exits non-zero on policy drift, so CI can gate on it (and says how to accept
 drift you meant). The snapshot captures
 *discovered* evidence too — drift that never touches `.reanimator.yml` is
@@ -415,7 +414,7 @@ REVIEW REQUIRED — 1 repository
 
 CHANGED, BENIGN — 1 repository
   - codenamev/doodad
-    · criterion tests command: bundle exec rake spec → bundle exec rspec
+    · criterion lint command: bundle exec rubocop → bundle exec standardrb
 
 UNCHANGED — 3 repositories
   - codenamev/gadget
@@ -426,7 +425,7 @@ NOT RECORDED — 1 repository
   - codenamev/fresh
     nothing to compare against yet
 
-REVIEW REQUIRED: 1 policy change across 1 repository — less is being proven than before.
+REVIEW REQUIRED: 1 policy change across 1 repository — less may be proven than before.
 Intended? Re-record with: reanimator drift --record
 
 NO FILES WERE WRITTEN. NO SOURCE CHANGES WERE MADE.

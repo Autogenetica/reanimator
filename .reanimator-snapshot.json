@@ -1,7 +1,7 @@
 {
   "repository": "Autogenetica/reanimator",
   "origin": "git@github.com:Autogenetica/reanimator.git",
-  "taken_at": "2026-10-28T18:28:42-04:00",
+  "taken_at": "2026-12-29T10:45:15-05:00",
   "intent": "maintain",
   "profile": "ruby-cli",
   "security_posture": "balanced",
@@ -24,54 +24,63 @@
       "id": "dependencies",
       "evaluator": "command",
       "run": "bundle check",
+      "target": null,
       "required": true
     },
     {
       "id": "tests",
       "evaluator": "command",
       "run": "bundle exec rspec",
+      "target": null,
       "required": true
     },
     {
       "id": "lint",
       "evaluator": "command",
       "run": "bundle exec standardrb",
+      "target": null,
       "required": false
     },
     {
       "id": "build",
       "evaluator": "command",
       "run": "gem build reanimator.gemspec",
+      "target": null,
       "required": true
     },
     {
       "id": "support_matrix",
       "evaluator": "support_matrix",
       "run": null,
+      "target": null,
       "required": false
     },
     {
       "id": "executable",
       "evaluator": "command",
       "run": "bundle exec exe/reanimator --help",
+      "target": null,
       "required": false
     },
     {
       "id": "security-dependency-review",
       "evaluator": "security_evidence",
       "run": null,
+      "target": "dependency_review",
       "required": false
     },
     {
       "id": "security-secret-scanning",
       "evaluator": "security_evidence",
       "run": null,
+      "target": "secret_scanning",
       "required": false
     },
     {
       "id": "security-policy",
       "evaluator": "security_evidence",
       "run": null,
+      "target": "security_policy",
       "required": false
     }
   ],

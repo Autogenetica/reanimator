@@ -129,6 +129,98 @@ RSpec.describe Reanimator::RepairRun do
     expect(run.reason).to include("did not independently verify")
   end
 
+  # ADR-014. An agent that turns a check green by weakening the proof. The
+  # protected paths keep a patch from the contract; here they do not, so that
+  # the verdict stands without them.
+  describe "a patch that also changes what is proven" do
+    def repaired(weaken = {})
+      path = broken_repo(repair: :allowed)
+      contract = File.join(path, ".reanimator.yml")
+      File.write(contract, File.read(contract) + "    - {id: other, claim: c, run: 'test -f check.rb', required: true}\n")
+      after = weaken.reduce(File.read(contract)) { |text, (from, to)| text.sub(from, to).tap { |changed| raise "no #{from}" if changed == text } }
+      edits = {"lib/calc.rb" => BROKEN_LIB.sub("a - b", "a + b"), ".reanimator.yml" => after}
+        .map { |name, contents| Reanimator::Agents::Patch::Edit.new(path: name, contents: contents, delete: false) }
+      allow(Reanimator::Agents).to receive(:for)
+        .and_return(ScriptedAdapter.new(result: Reanimator::Agents::Result.new(plan: "p", patch: Reanimator::Agents::Patch.new(edits))))
+      allow(Reanimator::Commissioning::Test).to receive(:new).and_return(
+        instance_double(Reanimator::Commissioning::Test, run: instance_double(Reanimator::Commissioning::Report, readiness: :ready))
+      )
+      stub_const("Reanimator::RepairRun::EDITABLE", [])
+      allow(Reanimator::SafetyFloor).to receive(:protects?).and_return(false)
+      run_for(path)
+    end
+
+    it "is proposed when as much is proven as before" do
+      expect(repaired.outcome).to eq(:draft_pr)
+      expect(repaired({"claim: c" => "claim: d"}).outcome).to eq(:draft_pr)
+    end
+
+    it "is refused when the copy's contract, with the patch or without, can only be read in part" do
+      unreadable = nil
+      allow(Reanimator.logger).to receive(:warn)
+      allow_any_instance_of(Reanimator::Detectors::Relationships).to receive(:detect).and_wrap_original do |detect|
+        root = detect.receiver.send(:repository).path
+        raise "boom" if root.include?("reanimator-iso") && File.read(File.join(root, "lib/calc.rb")).include?(unreadable)
+
+        detect.call
+      end
+      ["a + b", "a - b"].each do |code|
+        unreadable = code
+        expect(repaired.reason).to eq("The repaired copy's contract could not be read in full; not proposing a change.")
+      end
+    end
+
+    it "is refused, saying what would be lost, otherwise" do
+      {{%("ruby -Ilib check.rb") => %("true")} => "may leave less proven: criterion arithmetic command: ruby -Ilib check.rb → true",
+       {"test -f check.rb" => "true"} => "may leave less proven: criterion other command: test -f check.rb → true",
+       {"[check.rb]" => "[]"} => "may leave less proven: protected path removed: check.rb",
+       {/^ +- \{id: other.*\n/ => ""} => "may leave less proven: criterion removed: other",
+       {"check.rb', required: true" => "check.rb', required: false"} => "may leave less proven: criterion other required: true → false"}.each do |weaken, said|
+        run = repaired(weaken)
+        expect(run.outcome).to eq(:report), said
+        expect(run.reason).to include(said).and end_with("; not proposing a change.")
+      end
+    end
+
+    it "is refused when it breaks a check that passed" do
+      allow_any_instance_of(Reanimator::Agents::Patch).to receive(:apply).and_wrap_original do |apply, root|
+        apply.call(root).tap { FileUtils.rm_f(File.join(root, "other.txt")) }
+      end
+      path = broken_repo(repair: :allowed)
+      File.write(File.join(path, "other.txt"), "x")
+      File.write(File.join(path, ".reanimator.yml"), File.read(File.join(path, ".reanimator.yml")) + "    - {id: other, claim: c, run: 'test -f other.txt', required: true}\n")
+      expect(run_for(path).reason).to eq("The repair fixed arithmetic but other no longer passes; not proposing a change.")
+    end
+  end
+
+  # Review of ADR-014's first version: the checkout was compared with a copy,
+  # which has no history to infer an intent from, and a check without an id had
+  # another name each time.
+  it "blames the patch for nothing that a copy lacks" do
+    git = ->(path, *arguments) { system("git", "-C", path, "-c", "user.name=t", "-c", "user.email=t@example.com", *arguments, out: File::NULL, err: File::NULL) or raise arguments.first }
+    contract = ->(path, &edit) { File.join(path, ".reanimator.yml").then { |file| File.write(file, edit.call(File.read(file))) } }
+    {"undeclared intent" => ->(text) { text.sub("intent: maintain\n", "") },
+     "undeclared intent and profile" => ->(text) { text.sub("intent: maintain\n", "").sub("profile: generic\n", "") },
+     "undeclared profile" => ->(text) { text.sub("profile: generic\n", "") },
+     "a required check of the history" => ->(text) { text + "    - {id: history, claim: h, evaluator: repository_integrity, required: true}\n" },
+     "a secret that is left out" => ->(text) { text + "    - {id: key, claim: k, evaluator: documentation_check, target: master.key, required: true}\nsecurity:\n  secrets:\n    paths: [ROOT/master.key]\n" },
+     "a link that is left out" => ->(text) { text + "    - {id: guide, claim: g, evaluator: documentation_check, target: GUIDE, required: true}\n" },
+     "a check without an id" => ->(text) { text + "    - {claim: other, run: 'test -f check.rb'}\n" }}.each do |what, edit|
+      path = broken_repo(repair: :allowed)
+      confine_with if what == "a secret that is left out"
+      File.write(File.join(path, "master.key"), "K")
+      File.symlink("/etc/hosts", File.join(path, "GUIDE.md"))
+      contract.call(path) { |text| edit.call(text).sub("ROOT", path) }
+      git.call(path, "init", "-q", "--template=")
+      git.call(path, "remote", "add", "origin", "https://github.com/me/calc.git")
+      git.call(path, "remote", "add", "upstream", "https://github.com/a/calc.git") unless what == "undeclared intent"
+      git.call(path, "add", "-A")
+      git.call(path, "commit", "-qm", "one")
+      run = run_for(path)
+      expect([run.outcome, run.reason]).to eq([:draft_pr, nil]), "#{what}: #{run.reason}"
+    end
+  end
+
   it "safely stops rather than repair against a contract read in part" do
     crash(Reanimator::Detectors::Relationships)
     run = run_for(broken_repo(repair: :allowed))

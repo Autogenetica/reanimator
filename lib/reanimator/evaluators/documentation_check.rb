@@ -10,7 +10,7 @@ module Reanimator
       KNOWN = {"README" => "README*", "LICENSE" => "LICENSE*"}.freeze
 
       def call
-        target = criterion.target || "README"
+        target = criterion.target || AcceptanceCriterion::DEFAULT_DOCUMENT
         pattern = KNOWN.fetch(target, "#{target}*")
         matches = repository.glob(pattern)
 

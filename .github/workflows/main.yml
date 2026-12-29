@@ -55,7 +55,7 @@ jobs:
 
   # Reanimator stewards its own repository: the baseline annotates anything
   # that needs a human, and drift fails when the contract's policy changed
-  # against the committed snapshot. Benign changes (a renamed command, a wider
+  # against the committed snapshot. Benign changes (an added check, a wider
   # matrix) are reported but do not fail. One Ruby, so findings are not
   # annotated once per matrix entry.
   stewardship:

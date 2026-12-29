@@ -5,10 +5,10 @@ module Reanimator
   # human has to look at (specification section 06).
   #
   # The distinction the specification insists on is not "big" versus "small" -
-  # it is *policy* versus *benign*. A renamed test command is benign: the
-  # obligation is unchanged, only its spelling moved. A removed security gate
-  # or a narrowed runtime matrix is a policy change: less is being proven than
-  # before, and nobody necessarily decided that on purpose. Drift detection
+  # it is *policy* versus *benign*. An added check is benign: more is
+  # proven than before. A removed security gate, a narrowed runtime matrix or
+  # another command for a required check is a policy change: less may be proven
+  # than before, and nobody necessarily decided that on purpose. Drift detection
   # earns its keep by never burying the second kind in a list of the first.
   class DriftReport
     # A single difference between two snapshots, carrying the verdict that

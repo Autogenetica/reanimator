@@ -83,7 +83,7 @@ module Reanimator
 
         total = repositories.sum { |entry| entry.report.policy_changes.size }
         "REVIEW REQUIRED: #{Reports.count(total, "policy change")} across " \
-          "#{Reports.count(repositories.size, "repository", "repositories")} — less is being proven than before.#{BREAK}" \
+          "#{Reports.count(repositories.size, "repository", "repositories")} — less may be proven than before.#{BREAK}" \
           "Intended? Re-record with: #{@drift.store.record_command}"
       end
 

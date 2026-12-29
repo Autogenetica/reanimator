@@ -21,6 +21,19 @@ module Reanimator
     attr_reader :run
     # @return [String, nil] target for evaluators that need one (e.g. /up)
     attr_reader :target
+
+    # What a documentation check without a target looks for.
+    DEFAULT_DOCUMENT = "README"
+
+    # What the evaluator inspects, whether the target says so or it is the
+    # evaluator's own default; nil for one that reads no target.
+    # @return [String, nil]
+    def inspected
+      case evaluator
+      when :documentation_check then Printable.text(target || DEFAULT_DOCUMENT)
+      when :security_evidence, :http_smoke then Printable.text(target)
+      end
+    end
     # @return [Boolean] whether failure blocks advancement
     attr_reader :required
     # @return [Hash] supported environment, paths, services, or family scope
