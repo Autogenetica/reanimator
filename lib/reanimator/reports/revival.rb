@@ -1,0 +1,32 @@
+# frozen_string_literal: true
+
+module Reanimator
+  module Reports
+    # Whether a project works today, and what brought it back, if anything did.
+    class Revival
+      prepend Lines
+
+      STAGES = {prepare: "its dependencies could not be updated", install: "it did not install", test: "it installed, and its tests FAILED",
+                passed: "it installed, and its tests passed"}.freeze
+
+      def initialize(ecosystem, revival)
+        @ecosystem = ecosystem
+        @revival = revival
+      end
+
+      def render = ["Does it work on current #{@ecosystem.name} (#{@ecosystem.image})?", *attempts, "", *conclusion].join(BREAK)
+
+      private
+
+      def attempts = @revival.attempts.map { |attempt| "  #{Reports.glyph(attempt.passed? ? :verified : :failed)} #{attempt.name}: #{STAGES.fetch(attempt.stage)}" }
+
+      def conclusion
+        case @revival.verdict
+        when :works then ["It works as it is."]
+        when :remedied then ["Updating its dependencies is enough#{": only #{@revival.changed.join(", ")} would change" if @revival.changed.any?}. No code has to."]
+        else ["It needs a repair. Where it stopped: #{@revival.reason}", "Handing that to your agent is not built yet."]
+        end
+      end
+    end
+  end
+end

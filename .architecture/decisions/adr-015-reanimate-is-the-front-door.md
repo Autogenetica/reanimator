@@ -92,6 +92,24 @@ Each brought a case the others would have hidden:
   placeholder. There is nothing to prove a repair with, so the first job is to
   write tests that pin what it does today.
 
+### What the first runs showed (2026-12-30, in containers)
+
+| Project | As it is | With dependencies updated | Then |
+| --- | --- | --- | --- |
+| `slimer` | does not install | one library missing | four added lines |
+| `chronic` | tests fail | tests fail | one word in a test helper; 184 tests pass |
+| `dog` | does not build | **works** | nothing |
+| `rough-notation` | builds; no tests | - | tests first |
+
+So the revive loop tries what needs no judgement first (`Revival`), and an
+agent gets only what is left. Two of the three that needed a repair needed it
+in their tests' own setup, which must be allowed and always be named: the rule
+is "no less is proven", not "no test file changes".
+
+Installing runs a stranger's code with the network, and testing runs it
+without (`Workbench`). Both are containers with one copy mounted, no
+capability, limits, and nothing else of the machine.
+
 ## GitHub does the work where it is free
 
 | Need | GitHub feature | Watch out |

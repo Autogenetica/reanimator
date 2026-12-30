@@ -60,6 +60,18 @@ module Reanimator
       raise RepositoryError, "gh could not reach GitHub: #{err.to_s.lines.first.to_s.strip}"
     end
 
+    # A copy of the newest commit, with no hook or setting of the user's or the
+    # project's at work: a clone runs nothing of what it brings.
+    # @param into [String] a directory that does not exist yet
+    def fetch(into)
+      git = Git.executable(Dir.pwd) or raise RepositoryError, "git was not found."
+      _, err, status = Open3.capture3({"GIT_TERMINAL_PROMPT" => "0", "GIT_LFS_SKIP_SMUDGE" => "1"}, git, "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never",
+        "clone", "--quiet", "--depth", "1", "--template=", "--no-recurse-submodules", "--", "https://github.com/#{full_name}.git", into)
+      raise RepositoryError, "#{full_name} could not be fetched: #{err.lines.last.to_s.strip}" unless status.success?
+
+      into
+    end
+
     attr_reader :alerts
 
     def initialize(data, alerts: nil)

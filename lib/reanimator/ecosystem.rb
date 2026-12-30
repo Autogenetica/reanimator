@@ -9,10 +9,13 @@ module Reanimator
   # any language, and a new one is an entry here (ADR-015).
   class Ecosystem
     # tests - names in the root directory that show there is a suite
+    # lockfiles - what an update changes
+    # places - variables that say where its tools keep things, and the name
+    #   of the directory each gets
     # quiet_retirement - how its registry tells users that a package is done
-    attr_reader :key, :name, :manifests, :tests, :image, :install, :test, :update, :registry, :quiet_retirement
+    attr_reader :key, :name, :manifests, :tests, :image, :install, :test, :update, :registry, :quiet_retirement, :lockfiles
 
-    def initialize(key:, name:, manifests:, tests:, image:, install:, test:, update:, registry:, quiet_retirement:)
+    def initialize(key:, name:, manifests:, tests:, image:, install:, test:, update:, registry:, quiet_retirement:, lockfiles:, places:)
       @key = key
       @name = name
       @manifests = manifests
@@ -23,16 +26,21 @@ module Reanimator
       @update = update
       @registry = registry
       @quiet_retirement = quiet_retirement
+      @lockfiles = lockfiles
+      @places = places
       freeze
     end
 
     ALL = [
-      new(key: :ruby, name: "Ruby", manifests: [/\.gemspec\z/, /\AGemfile\z/], tests: %w[test spec], image: "ruby",
-        install: "bundle install", test: "bundle exec rake", update: "bundle update", registry: "RubyGems", quiet_retirement: "a last release that says so"),
-      new(key: :rust, name: "Rust", manifests: [/\ACargo\.toml\z/], tests: %w[tests src], image: "rust",
-        install: "cargo fetch", test: "cargo test", update: "cargo update", registry: "crates.io", quiet_retirement: "a last release that says so"),
-      new(key: :node, name: "TypeScript or JavaScript", manifests: [/\Apackage\.json\z/], tests: %w[test tests __tests__ spec src], image: "node",
-        install: "npm ci", test: "npm test", update: "npm update", registry: "npm", quiet_retirement: "npm deprecate")
+      new(key: :ruby, name: "Ruby", manifests: [/\.gemspec\z/, /\AGemfile\z/], tests: %w[test spec], image: "ruby:3.4",
+        install: "bundle install", test: "bundle exec rake", update: "bundle update", registry: "RubyGems", quiet_retirement: "a last release that says so",
+        lockfiles: %w[Gemfile.lock], places: {"BUNDLE_PATH" => "bundle", "BUNDLE_APP_CONFIG" => "bundle-config"}),
+      new(key: :rust, name: "Rust", manifests: [/\ACargo\.toml\z/], tests: %w[tests src], image: "rust:1",
+        install: "cargo fetch", test: "cargo test --workspace", update: "cargo update", registry: "crates.io", quiet_retirement: "a last release that says so",
+        lockfiles: %w[Cargo.lock], places: {"CARGO_HOME" => "cargo", "CARGO_TARGET_DIR" => "target"}),
+      new(key: :node, name: "TypeScript or JavaScript", manifests: [/\Apackage\.json\z/], tests: %w[test tests __tests__ spec src], image: "node:24",
+        install: "npm ci", test: "npm test", update: "npm update", registry: "npm", quiet_retirement: "npm deprecate",
+        lockfiles: %w[package-lock.json], places: {"npm_config_cache" => "npm"})
     ].freeze
 
     # @param names [Array<String>] the files and directories in the root
@@ -40,6 +48,10 @@ module Reanimator
     def self.in(names) = ALL.select { |ecosystem| ecosystem.manifest_in(names) }
 
     def manifest_in(names) = names.find { |name| manifests.any? { |pattern| pattern.match?(name) } }
+
+    # @param home [String]
+    # @return [Hash{String=>String}]
+    def environment(home) = @places.transform_values { |name| "#{home}/#{name}" }
 
     # What npm writes into a new package, which fails and tests nothing.
     PLACEHOLDER = /no test specified/
