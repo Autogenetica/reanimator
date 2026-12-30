@@ -69,6 +69,9 @@ module Reanimator
     # @return [Integer] how often in a row the suite passed at the end
     def steady_runs = @steady_runs.to_i
 
+    # Whether a test file checks less than it did, or skips more.
+    def self.weaker?(before, after) = after.scan(CHECKS).size < before.scan(CHECKS).size || after.scan(SKIPS).size > before.scan(SKIPS).size
+
     private
 
     def steady
@@ -137,7 +140,7 @@ module Reanimator
       "\"find\" must match exactly once, and matches #{count} times." unless count == 1 && !edit["find"].to_s.empty?
     end
 
-    def weaker?(before, after) = after.scan(CHECKS).size < before.scan(CHECKS).size || after.scan(SKIPS).size > before.scan(SKIPS).size
+    def weaker?(before, after) = self.class.weaker?(before, after)
 
     def write(path, text)
       full = File.join(@draft, path)

@@ -13,15 +13,17 @@ module Reanimator
     QUERY = <<~GRAPHQL
       query($owner: String!, $name: String!) {
         repository(owner: $owner, name: $name) {
-          nameWithOwner description isArchived isFork viewerPermission stargazerCount
+          id nameWithOwner description isArchived isFork viewerPermission stargazerCount
           licenseInfo { spdxId }
           issues(states: OPEN) { totalCount }
           pullRequests(states: OPEN, first: 1, orderBy: {field: CREATED_AT, direction: ASC}) { totalCount nodes { createdAt } }
           latestRelease { tagName publishedAt }
           defaultBranchRef { name target { ... on Commit {
+            oid
             statusCheckRollup { state }
             history(first: 100) { nodes { committedDate messageHeadline author { name user { login } } } }
           } } }
+          refs(refPrefix: "refs/heads/reanimate/", first: 20) { nodes { name } }
           root: object(expression: "HEAD:") { ... on Tree { entries { name type } } }
           workflows: object(expression: "HEAD:.github/workflows") { ... on Tree { entries { name } } }
           package: object(expression: "HEAD:package.json") { ... on Blob { text } }
@@ -50,11 +52,27 @@ module Reanimator
     end
     private_class_method :alerts
 
+    # Changes something, with the user's own login.
+    # @return [Hash]
+    # @raise [RepositoryError] with what GitHub said, when it did not
+    def self.mutate(query, **variables)
+      out, err, = Open3.capture3(tool, "api", "graphql", "--input", "-", stdin_data: JSON.generate(query: query, variables: variables))
+      answer = JSON.parse(out)
+      raise RepositoryError, "GitHub refused: #{answer["errors"].map { |error| error["message"] }.join("; ")}" if answer["errors"]
+
+      answer.fetch("data")
+    rescue JSON::ParserError, KeyError
+      raise RepositoryError, "gh could not reach GitHub: #{err.to_s.lines.first.to_s.strip}"
+    end
+
+    def self.tool
+      Git.trusted_path(Dir.pwd).map { |dir| File.join(dir, "gh") }.find { |path| File.file?(path) && File.executable?(path) } ||
+        raise(RepositoryError, "GitHub's command line, gh, was not found. Install it from https://cli.github.com, then run gh auth login.")
+    end
+    private_class_method :tool
+
     # Runs the user's gh, never one that a repository could supply through PATH.
     def self.gh(query, **variables)
-      tool = Git.trusted_path(Dir.pwd).map { |dir| File.join(dir, "gh") }.find { |path| File.file?(path) && File.executable?(path) }
-      raise RepositoryError, "GitHub's command line, gh, was not found. Install it from https://cli.github.com, then run gh auth login." unless tool
-
       out, err, = Open3.capture3(tool, "api", "graphql", "-f", "query=#{query}", *variables.flat_map { |key, value| ["-f", "#{key}=#{value}"] })
       JSON.parse(out).dig("data", "repository") || raise(RepositoryError, "GitHub could not show that repository: #{err.lines.first.to_s.strip}")
     rescue JSON::ParserError
@@ -82,6 +100,9 @@ module Reanimator
         "clone", "--quiet", "--depth", "1", "--template=", "--no-recurse-submodules", "--", "https://github.com/#{full_name}.git", into)
       raise RepositoryError, "#{full_name} could not be fetched: #{err.lines.last.to_s.strip}" unless status.success?
 
+      fetched, = Open3.capture3(git, *Git::SAFE_CONFIG, "-C", into, "rev-parse", "HEAD")
+      raise RepositoryError, "#{full_name} changed while it was being read; run this again." unless fetched.strip == head
+
       into
     end
 
@@ -92,7 +113,15 @@ module Reanimator
       @alerts = alerts
     end
 
+    def id = @data["id"]
     def full_name = @data["nameWithOwner"]
+    def default_branch = @data.dig("defaultBranchRef", "name")
+
+    # @return [String] the commit all of this was read at
+    def head = @data.dig("defaultBranchRef", "target", "oid")
+
+    # Whether Reanimator already has this branch there.
+    def branch?(name) = Array(@data.dig("refs", "nodes")).any? { |ref| "reanimate/#{ref["name"]}" == name }
     def description = @data["description"]
     def archived? = @data["isArchived"]
     def writable? = %w[ADMIN MAINTAIN WRITE].include?(@data["viewerPermission"])

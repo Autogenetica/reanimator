@@ -22,6 +22,18 @@ module Reanimator
 
     def empty? = text.empty?
 
+    # Puts a saved change into a copy of the project.
+    # @raise [RepositoryError] when it does not fit, or touches what no saved
+    #   change of Reanimator's touches
+    def self.apply(file, draft)
+      git = Git.executable(Dir.pwd) or raise RepositoryError, "git was not found."
+      out, err, status = Open3.capture3({"GIT_CEILING_DIRECTORIES" => File.dirname(draft)}, git, "-c", "core.hooksPath=/dev/null", "apply", "--numstat", "--apply", "--", File.expand_path(file), chdir: draft)
+      raise RepositoryError, "#{file} does not fit the project as it is now: #{err.lines.first.to_s.strip}" unless status.success?
+
+      off = out.lines.map { |line| line.split("\t", 3).last.strip }.find { |path| path.match?(Mending::OFF_LIMITS) }
+      raise RepositoryError, "#{file} changes #{off}, which Reanimator does not propose." if off
+    end
+
     # @return [Array<Array(String, Integer, Integer)>] path, lines added, lines removed
     def files
       text.split(/^(?=diff --git )/).reject(&:empty?).map do |part|

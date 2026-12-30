@@ -19,7 +19,7 @@ module Reanimator
 
         ["Brought back. The suite passed #{Reports.count(@mending.steady_runs, "time")} in a row, in a container the agent had no part in.", "", "What changed:",
           *@mending.notes.map { |note| "  - #{note}" }, "", "Files:", *@patch.files.map { |path, added, removed| "  - #{path} (+#{added} -#{removed})#{look(path)}" },
-          *("Saved to: #{@saved_to}" if @saved_to)].join(BREAK)
+          *(["Saved to: #{@saved_to}", "To propose it: reanimate OWNER/REPO --open #{File.basename(@saved_to)}"] if @saved_to)].join(BREAK)
       end
 
       private

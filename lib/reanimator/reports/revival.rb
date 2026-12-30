@@ -7,6 +7,7 @@ module Reanimator
       prepend Lines
 
       STAGES = {prepare: "its dependencies could not be updated", install: "it did not install", test: "it installed, and its tests FAILED",
+                unsteady: "its tests pass, but not every time",
                 passed: "it installed, and its tests passed"}.freeze
 
       def initialize(ecosystem, revival)
