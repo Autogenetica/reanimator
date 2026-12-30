@@ -17,9 +17,15 @@ module Reanimator
     TEST_SECONDS = 900
 
     # One attempt: how far it came, and what was printed where it stopped.
-    Attempt = Struct.new(:name, :stage, :output) do
+    # runs - how often the suite passed, one after another.
+    Attempt = Struct.new(:name, :stage, :output, :runs) do
       def passed? = stage == :passed
     end
+
+    # Many suites run in another order each time, and one that fails in one
+    # order of twenty passes twice more often than not.
+    REPEATS = 60
+    REPEAT_SECONDS = 90
 
     attr_reader :source
 
@@ -38,14 +44,16 @@ module Reanimator
 
     # Runs the suite on a copy of its own.
     # @param prepare [String, nil] what to do to the copy before installing
+    # @param repeat [Boolean] whether to run the suite again and again, up to
+    #   REPEATS times or REPEAT_SECONDS, and stop at the first failure
     # @yieldparam copy [String] the project after a run, before it is deleted
-    def attempt(name, prepare: nil)
+    def attempt(name, prepare: nil, repeat: false)
       Dir.mktmpdir("reanimate-") do |place|
         place = File.realpath(place)
         copy = File.join(place, "app")
         FileUtils.cp_r(@source, copy)
         FileUtils.mkdir_p(File.join(place, "home"))
-        result = run(name, place, prepare)
+        result = run(name, place, prepare, repeat)
         yield copy if block_given?
         result
       end
@@ -53,13 +61,29 @@ module Reanimator
 
     private
 
-    def run(name, place, prepare)
+    def run(name, place, prepare, repeat)
       {prepare: prepare, install: @ecosystem.install}.compact.each do |stage, command|
         outcome = contained(command, place, network: "bridge", seconds: INSTALL_SECONDS)
         return Attempt.new(name, stage, outcome.output) unless outcome.success?
       end
-      outcome = contained(@test, place, network: "none", seconds: TEST_SECONDS)
-      Attempt.new(name, outcome.success? ? :passed : :test, outcome.output)
+      outcome = contained(repeat ? repeated : @test, place, network: "none", seconds: TEST_SECONDS)
+      runs = repeat ? File.read(File.join(place, "home", "runs")).to_i : 1
+      return Attempt.new(name, :passed, outcome.output, runs) if outcome.success?
+
+      Attempt.new(name, (runs.positive? && repeat) ? :unsteady : :test, outcome.output, repeat ? runs : 0)
+    rescue SystemCallError
+      Attempt.new(name, :test, outcome&.output.to_s, 0) # it kept no count
+    end
+
+    def repeated
+      <<~SH
+        i=0; stop=$(($(date +%s) + #{REPEAT_SECONDS})); echo 0 > #{HOME}/runs
+        while [ "$i" -lt #{REPEATS} ] && [ "$(date +%s)" -lt "$stop" ]; do
+          (#{@test}
+          ) > #{HOME}/last 2>&1 || { cat #{HOME}/last; exit 1; }
+          i=$((i + 1)); echo "$i" > #{HOME}/runs
+        done
+      SH
     end
 
     def contained(command, place, network:, seconds:)

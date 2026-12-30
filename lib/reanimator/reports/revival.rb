@@ -24,7 +24,7 @@ module Reanimator
         case @revival.verdict
         when :works then ["It works as it is."]
         when :remedied then ["Updating its dependencies is enough#{": only #{@revival.changed.join(", ")} would change" if @revival.changed.any?}. No code has to."]
-        else ["It needs a repair. Where it stopped: #{@revival.reason}", "Handing that to your agent is not built yet."]
+        else ["It needs a repair. Where it stopped: #{@revival.reason}", "To bring it back with your own agent's help: --mend"]
         end
       end
     end

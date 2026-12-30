@@ -66,6 +66,21 @@ RSpec.describe Reanimator::Revival do
     end
   end
 
+  it "runs a suite again and again when asked, and tells one that fails sometimes" do
+    stub_const("Reanimator::Workbench::REPEATS", 5)
+    bench = lambda do |test|
+      path, = engine(%(home="$(dirname "$PWD")/home"; bash -c "${last//\\/work\\/home/$home}"))
+      Reanimator::Workbench.new(make_repo(files: {"Gemfile" => ""}), ecosystem: ruby, test: test, engine: path).attempt("x", repeat: true)
+    end
+    allow(ruby).to receive(:install).and_return("true") unless ruby.frozen?
+    stub_const("Reanimator::Workbench::HOME", "/work/home")
+    steady = bench["true"]
+    expect([steady.stage, steady.runs]).to eq([:passed, 5])
+    unsteady = bench["echo x >> n; [ $(wc -l < n) -lt 4 ] || { echo unlucky; false; }"]
+    expect([unsteady.stage, unsteady.runs, unsteady.output]).to eq([:unsteady, 3, "unlucky\n"])
+    expect(bench["false"].stage).to eq(:test)
+  end
+
   it "stops the container itself when its time runs out" do
     stub_const("Reanimator::Workbench::INSTALL_SECONDS", 1)
     _, asked, = run_with("sleep 20")

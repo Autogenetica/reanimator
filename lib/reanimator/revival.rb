@@ -6,12 +6,16 @@ module Reanimator
   # only for what is left (ADR-015).
   class Revival
     attr_reader :attempts, :changed
+    # @return [Hash{String=>String}] the changed lockfiles, as the last
+    #   attempt left them
+    attr_reader :lockfiles
 
     def initialize(workbench, ecosystem)
       @workbench = workbench
       @ecosystem = ecosystem
       @attempts = []
       @changed = []
+      @lockfiles = {}
     end
 
     # @return [self]
@@ -37,7 +41,12 @@ module Reanimator
     private
 
     def try(name, **options)
-      attempts << @workbench.attempt(name, **options) { |copy| @changed = differing(copy) }
+      attempts << @workbench.attempt(name, **options) { |copy| note(copy) }
+    end
+
+    def note(copy)
+      @changed = differing(copy)
+      @lockfiles = @changed.to_h { |file| [file, File.binread(File.join(copy, file))] }
     end
 
     # The lockfiles the project keeps that this changed. One it does not keep

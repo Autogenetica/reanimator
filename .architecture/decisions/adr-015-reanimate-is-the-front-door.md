@@ -74,7 +74,13 @@ get and ours do not, with links. Recommend one, with its cost.
 5. Publish within `may`, by a job that never runs the project's code.
 6. Record what was proposed and what the owner did with it.
 
-**Agents are adapters:** a prompt and a directory go in, a patch comes out.
+**Agents are adapters: text goes in, edits as data come out** (`TextAgent`,
+`Mending`). The agent has no tools at all. It names the files it needs,
+Reanimator shows them, applies its edits and runs the suite. So any model that
+can answer fits, and a hostile README has nothing to steer. This is not
+theory: codex, with its shell switched off, still offered the user's mail and
+saved cards through connected apps. Every feature it lists is switched off by
+name, and a version that no longer lists those is not used.
 The first run uses the agent the person already has on their machine, with its
 own login; nothing of it is read or stored.
 
@@ -115,6 +121,16 @@ is "no less is proven", not "no test file changes".
 Installing runs a stranger's code with the network, and testing runs it
 without (`Workbench`). Both are containers with one copy mounted, no
 capability, limits, and nothing else of the machine.
+
+### What mending showed (2026-12-30)
+
+`chronic`, `slimer` and `dog` came back in 32 to 117 seconds, `slimer` with
+either agent. Passing once was not enough: every fix for `slimer`, the one made
+by hand included, failed in 3 to 5 of 60 test orders, from a fault of 2021 in
+its tests. The suite is now run up to 60 times, and an unlucky order goes back
+to the agent. One agent then found the cause, and its fix held in 100 fixed
+orders. The other's passed 60 times by luck and fails in 3 of the 100. So the
+report says how often it passed, and never "fixed for good".
 
 ## GitHub does the work where it is free
 
