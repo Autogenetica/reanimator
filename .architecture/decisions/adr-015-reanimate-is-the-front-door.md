@@ -132,9 +132,19 @@ to the agent. One agent then found the cause, and its fix held in 100 fixed
 orders. The other's passed 60 times by luck and fails in 3 of the 100. So the
 report says how often it passed, and never "fixed for good".
 
+### One command, and answers
+
+The first version had an option for each stage (`--check`, `--mend`,
+`--open PATCH`), which made a person carry a file between them. The owner
+turned that down: `reanimate owner/repo` is the whole interface. It asks what
+is wanted, does it, and asks once more before anything leaves the machine. A
+proven change is kept before that question (`ProvenChanges`), so a "no" or a
+closed terminal loses nothing, and the next run offers it. Without someone to
+ask, nothing is run (`Conversation`).
+
 ### The first pull request (2026-12-30)
 
-`reanimate codenamev/slimer --open` proposed the change as pull request 9.
+`reanimate` proposed the change to `slimer` as pull request 9.
 Its CI did not run: that workflow starts only when a review is asked for or a
 draft is marked ready, and it names Rubies the new lockfile no longer fits. A
 project can have CI that never sees the change it should judge, so repairing

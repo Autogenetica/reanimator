@@ -13,7 +13,7 @@ module Reanimator
       end
 
       def render
-        [header, "", *facts, *obstacles, "", *paths, "", closing].join(BREAK)
+        [header, "", *facts, *obstacles, "", *paths].join(BREAK)
       end
 
       private
@@ -66,13 +66,7 @@ module Reanimator
       def obstacles = @look.obstacles.empty? ? [] : ["", "Before a repair can be proven:", *@look.obstacles.map { |obstacle| "  - #{obstacle}" }]
 
       def paths
-        ["What do you want for it?", *CarePath::ALL.map { |path| "  #{(path == @look.suggested) ? ">" : " "} #{path.title}" }]
-      end
-
-      def closing
-        return "Choosing one here is not built yet. To find out if it works: --check. To bring it back: --mend." if @repository.writable?
-
-        "You cannot write to this repository, so nothing can be proposed there, but --check and --mend work on a copy."
+        ["What do you want for it?", *CarePath::ALL.each_with_index.map { |path, index| "  #{index + 1}. #{path.title}#{" (suggested)" if path == @look.suggested}" }]
       end
 
       def ago(time)

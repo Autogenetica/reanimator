@@ -1,0 +1,48 @@
+# frozen_string_literal: true
+
+module Reanimator
+  # Asks the person at the terminal, and takes no silence for a yes: without
+  # one there, every answer is the one that changes nothing.
+  class Conversation
+    # @param yes [Boolean] take the suggested answer to every question
+    def initialize(input: $stdin, output: $stdout, yes: false)
+      @input = input
+      @output = output
+      @yes = yes
+    end
+
+    def anyone? = @yes || @input.tty?
+
+    # @param choices [Array<String>]
+    # @param suggested [Integer] the index that Enter takes
+    # @return [Integer, nil] an index, or nil to stop
+    def choose(choices, suggested:)
+      return suggested if @yes
+      return unless anyone?
+
+      loop do
+        @output.print("Choose 1 to #{choices.size}, or q to stop [#{suggested + 1}]: ")
+        answer = @input.gets&.strip
+        return if answer.nil? || answer.match?(/\Aq/i)
+        return suggested if answer.empty?
+        return answer.to_i - 1 if answer.match?(/\A\d+\z/) && answer.to_i.between?(1, choices.size)
+      end
+    end
+
+    # @param more [Hash{String=>#call}] other answers, which ask again after
+    # @return [Boolean]
+    def agree?(question, more: {})
+      return true if @yes
+      return false unless anyone?
+
+      loop do
+        @output.print("#{question} [#{["y", "n", *more.keys].join("/")}]: ")
+        answer = @input.gets&.strip&.downcase
+        return false if answer.nil? || answer.start_with?("n")
+        return true if answer.start_with?("y")
+
+        more[answer]&.call
+      end
+    end
+  end
+end

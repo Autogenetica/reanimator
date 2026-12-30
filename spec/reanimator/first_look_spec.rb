@@ -96,10 +96,10 @@ RSpec.describe Reanimator::FirstLook do
     expect(screen(workflows: [])).to match(/CI: +none/)
   end
 
-  it "offers every path, and to go on only where the user can write" do
-    expect(screen.scan(/^  [> ] /).size).to eq(Reanimator::CarePath::ALL.size)
-    expect(screen).to include("> Bring it back", "cannot write")
-    expect(screen(viewerPermission: "ADMIN", commits: [commit("2026-12-20T00:00:00Z")])).to include("> Help me maintain it").and satisfy { |text| !text.include?("cannot write") }
+  it "offers every path, and suggests one" do
+    expect(screen.scan(/^  \d\. /).size).to eq(Reanimator::CarePath::ALL.size)
+    expect(screen).to include("1. Bring it back to active development (suggested)")
+    expect(screen(commits: [commit("2026-12-20T00:00:00Z")])).to include("Help me maintain it (suggested)")
   end
 
   it "lets no description forge a line" do

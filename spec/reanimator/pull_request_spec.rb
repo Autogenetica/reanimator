@@ -47,7 +47,6 @@ RSpec.describe Reanimator::PullRequest do
     Reanimator::ProjectPatch.apply("#{place}/good", copy)
     expect([File.read("#{copy}/a.rb"), File.exist?("#{copy}/gone")]).to eq(["2\n", false])
     expect { Reanimator::ProjectPatch.apply("#{place}/good", copy) }.to raise_error(Reanimator::RepositoryError, /does not fit/)
-    expect(Reanimator::Reanimate.notes_in("#{place}/good")).to eq(["a note", "[x](http://evil) @someone"])
 
     File.write("#{place}/ci", "diff --git a/.github/workflows/x.yml b/.github/workflows/x.yml\nnew file mode 100644\n--- /dev/null\n+++ b/.github/workflows/x.yml\n@@ -0,0 +1 @@\n+on: push\n")
     expect { Reanimator::ProjectPatch.apply("#{place}/ci", copy) }.to raise_error(Reanimator::RepositoryError, /does not propose/)
