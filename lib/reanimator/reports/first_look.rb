@@ -26,7 +26,7 @@ module Reanimator
           "  Activity:  #{activity}",
           "  Tests:     #{{true => "present", false => "none", nil => "cannot tell without running it"}.fetch(@look.suite?)}",
           "  CI:        #{ci}",
-          "  Release:   #{@repository.release ? "#{@repository.release.first}, #{ago(@repository.release.last)}" : "none on GitHub"}",
+          "  Release:   #{release}",
           "  Waiting:   #{waiting}",
           "  Works now: not known yet; nothing was run"
         ]
@@ -43,6 +43,17 @@ module Reanimator
 
         {success: "passing at the newest commit", failure: "FAILING at the newest commit"}
           .fetch(@repository.checks, "set up, but GitHub holds no result for the newest commit")
+      end
+
+      def release
+        published = @look.published
+        return "#{@repository.release.first} on GitHub, #{ago(@repository.release.last)}" if !published && @repository.release
+        return "none found" unless published
+
+        said = "#{published.version} on #{published.registry}, #{ago(published.published_at)}"
+        return said if @look.unreleased.zero?
+
+        "#{said}; #{"at least " unless @repository.every_commit_seen?}#{Reports.count(@look.unreleased, "change")} since then NOT released"
       end
 
       def waiting

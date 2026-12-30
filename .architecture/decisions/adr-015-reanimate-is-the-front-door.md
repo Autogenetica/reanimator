@@ -100,6 +100,12 @@ Each brought a case the others would have hidden:
 | `chronic` | tests fail | tests fail | one word in a test helper; 184 tests pass |
 | `dog` | does not build | **works** | nothing |
 | `rough-notation` | builds; no tests | - | tests first |
+| `git-commander` | **works** | - | a release: 30 changes never reached its users |
+
+A project can also be healthy and still be dead to its users. `git-commander`
+passes its tests, and RubyGems still serves the version of 2020. So the first
+look compares the registry with the repository (`PublishedPackage`), and
+"bring it back" ends in a release, which only the owner approves.
 
 So the revive loop tries what needs no judgement first (`Revival`), and an
 agent gets only what is left. Two of the three that needed a repair needed it

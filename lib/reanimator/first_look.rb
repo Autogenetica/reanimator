@@ -10,12 +10,24 @@ module Reanimator
     QUIET_AFTER = 180 * 86_400
     YEAR = 365.25 * 86_400
 
-    attr_reader :repository, :now
+    attr_reader :repository, :now, :published
 
-    def initialize(repository, now: Time.now)
+    # @param published [PublishedPackage, nil] what its users can install
+    def initialize(repository, published: nil, now: Time.now)
       @repository = repository
+      @published = published
       @now = now
     end
+
+    # With what the registry says, which takes one more question each.
+    def self.at(repository)
+      ecosystem = Ecosystem.in(repository.files).first
+      name = ecosystem&.package_name(repository.files, manifest: (ecosystem.key == :rust) ? repository.crate : repository.package)
+      new(repository, published: ecosystem && PublishedPackage.of(ecosystem, name, same: ->(other) { GitHubRepository.same?(other, repository.full_name) }))
+    end
+
+    # @return [Integer] changes that its users have not been given
+    def unreleased = published ? repository.commits_since(published.published_at) : 0
 
     def ecosystems = Ecosystem.in(repository.files)
 

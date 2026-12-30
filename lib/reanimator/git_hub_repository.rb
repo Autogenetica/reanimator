@@ -20,11 +20,12 @@ module Reanimator
           latestRelease { tagName publishedAt }
           defaultBranchRef { name target { ... on Commit {
             statusCheckRollup { state }
-            history(first: 60) { nodes { committedDate author { name user { login } } } }
+            history(first: 100) { nodes { committedDate messageHeadline author { name user { login } } } }
           } } }
           root: object(expression: "HEAD:") { ... on Tree { entries { name type } } }
           workflows: object(expression: "HEAD:.github/workflows") { ... on Tree { entries { name } } }
           package: object(expression: "HEAD:package.json") { ... on Blob { text } }
+          crate: object(expression: "HEAD:Cargo.toml") { ... on Blob { text } }
         }
       }
     GRAPHQL
@@ -60,6 +61,18 @@ module Reanimator
       raise RepositoryError, "gh could not reach GitHub: #{err.to_s.lines.first.to_s.strip}"
     end
 
+    # @param given [String] owner/repo
+    # @return [Boolean] whether that is this repository, now or before it was
+    #   renamed or moved, which GitHub still leads on from
+    def self.same?(given, full_name, gh: method(:gh))
+      return true if given.casecmp?(full_name)
+
+      owner, name = given.split("/")
+      gh.call("query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner } }", owner: owner, name: name)["nameWithOwner"] == full_name
+    rescue RepositoryError
+      false
+    end
+
     # A copy of the newest commit, with no hook or setting of the user's or the
     # project's at work: a clone runs nothing of what it brings.
     # @param into [String] a directory that does not exist yet
@@ -92,6 +105,12 @@ module Reanimator
     def files = Array(@data.dig("root", "entries")).map { |entry| entry["name"] }
     def workflows = Array(@data.dig("workflows", "entries")).map { |entry| entry["name"] }.grep(/\.ya?ml\z/)
     def package = @data.dig("package", "text")
+    def crate = @data.dig("crate", "text")
+
+    # @return [Integer, nil] how many of the newest commits came after a time,
+    #   merges aside; at most as many as were asked for
+    def commits_since(time) = commits.count { |commit| Time.iso8601(commit["committedDate"]) > time && !commit["messageHeadline"].to_s.start_with?("Merge ") }
+    def every_commit_seen? = commits.size < 100
 
     # @return [Symbol, nil] :success, :failure, ... of the newest commit's
     #   checks, or nil where GitHub holds none, which it drops with time
@@ -100,13 +119,18 @@ module Reanimator
     # When a person last changed it. Bots keep a repository looking busy.
     # @return [Time, nil] nil when none of the newest commits is a person's
     def last_human_commit
-      commits = Array(@data.dig("defaultBranchRef", "target", "history", "nodes"))
-      time(commits.find { |commit| !bot?(commit["author"]) }&.fetch("committedDate"))
+      time(commits.find { |commit| !machine?(commit["author"]) }&.fetch("committedDate"))
     end
 
     private
 
-    def bot?(author) = [author&.dig("name"), author&.dig("user", "login")].compact.any? { |name| name.end_with?("[bot]") }
+    def commits = Array(@data.dig("defaultBranchRef", "target", "history", "nodes"))
+
+    # Agents that commit under a name of their own, beside the bots that say so.
+    AGENTS = /\A(?:claude|copilot|codex|cursor agent|devin(?: ai)?|jules|github[ -]actions(?: bot)?)\z/i
+    private_constant :AGENTS
+
+    def machine?(author) = [author&.dig("name"), author&.dig("user", "login")].compact.any? { |name| name.end_with?("[bot]") || name.match?(AGENTS) }
 
     def time(text) = text && Time.iso8601(text)
   end

@@ -53,6 +53,18 @@ module Reanimator
     # @return [Hash{String=>String}]
     def environment(home) = @places.transform_values { |name| "#{home}/#{name}" }
 
+    # The name its package has, as its manifest gives it.
+    # @param manifest [String, nil] the text of package.json or Cargo.toml
+    def package_name(names, manifest: nil)
+      case key
+      when :ruby then names.grep(/\.gemspec\z/).then { |specs| specs.first.delete_suffix(".gemspec") if specs.one? }
+      when :rust then manifest.to_s[/^\[package\](?:(?!^\[).)*?^name\s*=\s*"([^"]+)"/m, 1]
+      when :node then JSON.parse(manifest.to_s)["name"]
+      end
+    rescue JSON::ParserError, TypeError
+      nil
+    end
+
     # What npm writes into a new package, which fails and tests nothing.
     PLACEHOLDER = /no test specified/
 

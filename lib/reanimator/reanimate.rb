@@ -21,7 +21,7 @@ module Reanimator
       names = arguments - ["--check"]
       raise RepositoryError, USAGE.lines.first.strip unless names.size == 1
 
-      look = FirstLook.new(GitHubRepository.find(names.first))
+      look = FirstLook.at(GitHubRepository.find(names.first))
       show(Reports::FirstLook.new(look))
       show(Reports::Revival.new(*revive(look))) if check
     rescue Error => e

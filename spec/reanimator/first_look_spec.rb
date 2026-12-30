@@ -26,6 +26,49 @@ RSpec.describe Reanimator::FirstLook do
     expect(look(isArchived: true).activity).to eq(:archived)
   end
 
+  it "takes agents that commit under their own name for machines too" do
+    agents = [commit("2026-12-29T00:00:00Z", "Claude", "claude"), commit("2026-12-28T00:00:00Z", "GitHub Actions Bot", nil)]
+    expect(look(commits: agents + [commit("2023-01-19T00:00:00Z", "Claudette", "claudette")]).activity).to eq(:quiet)
+  end
+
+  describe "what its users can install" do
+    let(:commits) { [commit("2026-07-07T00:00:00Z").merge("messageHeadline" => "Merge pull request #5"), commit("2026-07-05T00:00:00Z").merge("messageHeadline" => "Fix nine bugs"), commit("2020-01-01T00:00:00Z")] }
+    ruby, rust, node = Reanimator::Ecosystem::ALL
+    answers = {
+      ruby => {"version" => "0.1.0", "version_created_at" => "2020-03-20T00:00:00Z", "homepage_uri" => "https://github.com/me/widget"},
+      rust => {"crate" => {"max_version" => "0.1.0", "updated_at" => "2020-03-20T00:00:00Z", "repository" => "https://github.com/me/widget.git"}},
+      node => {"dist-tags" => {"latest" => "0.1.0"}, "time" => {"0.1.0" => "2020-03-20T00:00:00Z"}, "repository" => {"url" => "git+https://github.com/me/widget.git"}}
+    }
+    same = ->(name) { name == "me/widget" }
+
+    it "says how old it is, and that finished work never reached them" do
+      answers.each do |ecosystem, answer|
+        published = Reanimator::PublishedPackage.of(ecosystem, "widget", same: same, get: ->(_url) { answer })
+        text = Reanimator::Reports::FirstLook.new(described_class.new(Reanimator::GitHubRepository.new(described(commits: commits)), published: published, now: now)).render
+        expect(text).to include("0.1.0 on #{ecosystem.registry}, 6.8 years ago; 1 change since then NOT released")
+      end
+    end
+
+    it "takes no package for the project's on its name alone, nor an odd answer for one" do
+      strangers = [answers[ruby].merge("homepage_uri" => "https://github.com/else/widget"), answers[ruby].merge("homepage_uri" => nil), {}, [], nil, answers[ruby].merge("version_created_at" => "x")]
+      strangers.each { |answer| expect(Reanimator::PublishedPackage.of(ruby, "widget", same: same, get: ->(_url) { answer })).to be_nil }
+      expect(Reanimator::PublishedPackage.of(ruby, "../x?y", same: same, get: ->(_url) { raise "asked" })).to be_nil
+    end
+
+    it "reads the package's name from the manifest" do
+      expect(ruby.package_name(%w[widget.gemspec lib])).to eq("widget")
+      expect(ruby.package_name(%w[a.gemspec b.gemspec])).to be_nil
+      expect(rust.package_name([], manifest: "[lib]\nname = \"no\"\n\n[package]\nedition = \"2018\"\nname = \"dog\"\n")).to eq("dog")
+      expect(node.package_name([], manifest: '{"name": "@me/widget"}')).to eq("@me/widget")
+      expect(node.package_name([], manifest: "no")).to be_nil
+    end
+
+    it "follows a repository that was moved" do
+      gh = ->(_query, **variables) { (variables[:owner] == "old") ? {"nameWithOwner" => "me/widget"} : raise(Reanimator::RepositoryError, "gone") }
+      expect(%w[me/widget old/widget other/widget].map { |name| Reanimator::GitHubRepository.same?(name, "me/widget", gh: gh) }).to eq([true, true, false])
+    end
+  end
+
   it "knows a project by its files, in each language, and finds the suite or says it cannot" do
     {
       {files: %w[widget.gemspec test]} => ["Ruby", true],
