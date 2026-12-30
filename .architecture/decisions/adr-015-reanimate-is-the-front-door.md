@@ -1,83 +1,104 @@
-# ADR-015: `reanimate owner/repo` is the front door
+# ADR-015: `reanimate owner/repo`: pick a path, and loops carry it out
 
-- Status: Proposed
-- Date: 2026-12-29
+- Status: Proposed (second version; the first set up checks and stopped there)
+- Date: 2026-12-30
 
-## Context
+## The product
 
-The goal is that a person types `reanimate codenamev/ai-software-architect`
-and is walked through setting a project up and keeping it alive. On
-2026-12-29 that repository showed how far 0.4.0 is from it:
+A person types `reanimate codenamev/slimer`, sees what state it is in, picks
+a path such as "bring it back to active development", and it happens. The
+owner decided on 2026-12-30 that the tool does the work, not only the
+diagnosis and the proof. The research behind it is not repeated here.
 
-- It takes a directory, not a name.
-- On a clone it says "unproven" and asks for a hand-written contract, though
-  the project's CI runs five one-line checks in two folders across three Node
-  versions. `Detectors::Commands` reads the root of Ruby and npm projects;
-  `Detectors::GitHubActions` reads the matrix and the security actions of a
-  workflow, not what its jobs run.
+## Three layers
 
-**What CI says was measured first.** The workflows of 15 public repositories
-in Ruby, JavaScript, Python, Go and Rust (8 of the owner's, 7 well known)
-were read for one-line `run:` steps in jobs that a push or a pull request
-starts, leaving out installs. In 13 of them such a step runs the tests:
-`bundle exec rake`, `npm test`, `make ci`, `go test ./...`, `uv run … tox run`.
-The two others have no CI (`eliza`) and a command built from workflow
-expressions (`ripgrep`). Many also have jobs that must not be offered as
-checks: releases, issue bots, uploads, paid evaluations.
+| Layer | What it is | Who writes it |
+| --- | --- | --- |
+| **Path** | What the owner wants, as an ordered set of loops | ships with the tool; anyone can write one |
+| **Loop** | One job: when it runs, how it looks, what it may change, how it is proven | the same |
+| **Kernel** | Schedule, agent adapters, limits, proof, publishing, record | this gem only |
 
-## Decision (proposed)
+A loop is data and a brief. It cannot run with more than the kernel gives it,
+so a loop taken from a stranger is a prompt with a small, visible licence.
 
-`reanimate` is a second executable of this gem. It composes what exists and
-adds no second way to judge anything.
+### Paths
 
-1. **Look.** Fetch the repository without running anything of it. Say what it
-   is, what its CI checks, and how the last run on its default branch went.
-2. **Ask** only what evidence cannot answer: is it still maintained, and which
-   of these checks must always pass? Each has a suggested answer.
-3. **Prove.** Two kinds of proof, never merged in a report:
-   - *Reported by CI:* a named run passed, on a commit, on a date. It needs
-     no execution, so it works in every language on the first run.
-   - *Proven here:* run confined by Reanimator, where it can be today.
-4. **Set up.** Show the contract, snapshot and CI step as a diff. Write them
-   to a branch of a clone when told to, and open a pull request when told
-   to, and only where the user can push. For any other repository it ends
-   with the report.
-5. **Sustain.** The CI step runs `drift`, so nothing quietly proves less, and
-   later judges changes that agents propose.
+| Path | Loops |
+| --- | --- |
+| Bring it back to active development | revive, modernise, secure, docs, backlog, compare, release; then those of "keep it working" and "help me maintain it" |
+| Keep it working, nothing new | watch, revive when broken, secure, compatible updates |
+| Keep it secure | alerts, audit, patch release |
+| Improve quality | tests first, then simplify, then speed |
+| Upgrade based on competition | compare, propose, build what the owner accepts |
+| Help me maintain it | triage, answer drafts, review, release notes |
+| Retire it | last working release, notice in the registry, archive |
 
-### Rules
+Paths combine, and `reanimate` run again changes them. A path maps to a
+`LifecycleIntent`, so the contract and the proof follow from the choice.
 
-- A CI step becomes a *candidate*, never a check by itself; the person picks.
-  Offered are literal one-line steps, with their folder, of jobs that a push
-  or a pull request starts. Not offered: steps with an expression, a secret or
-  a condition, and anything that installs, publishes, deploys or uploads.
-  Those are listed as "seen, not offered", since silence would read as none.
-- A repository is hostile until its owner says otherwise. Steps 1 and 2 run
-  none of its code, and what they quote is printed as every report is.
-- The setup pull request is not the paused `submit` rung. It holds files that
-  Reanimator wrote from the person's answers, no repository code has run in
-  the process that holds the credential, and it is made with the user's own
-  `gh`. `submit` stays paused.
+### A loop
 
-## Not in the first version
+One Markdown file in `.reanimator/loops/`, or named from another repository.
 
-- Running checks of other languages confined. It needs their toolchain images
-  and a confined install step (ADR-010, decision 7, for more than Bundler).
-- Hosted CI other than GitHub Actions, multi-line scripts, reusable workflows.
-- Any agent, and any merge.
+```markdown
+---
+name: compare
+when: monthly                # or: after: revive | on: check-failed | on: issue
+look: none                   # a command whose exit status says if there is work
+may:
+  change: []                 # paths a patch may touch
+  open: [issue]              # issue | pull-request
+  network: true
+limits: {minutes: 30, issues: 1}
+proof: []                    # checks beyond the contract
+next: [build-accepted]       # loops to wake when this one produced something
+---
+Read WORLD.md. Find the three to five closest projects. Name what their users
+get and ours do not, with links. Recommend one, with its cost.
+```
 
-## Alternatives considered
+- **`look` runs before any agent.** No work, no model call.
+- **`next` and `after` make the graph.** It is data, so it can be drawn and
+  checked for cycles before anything runs.
+- **`may` only narrows.** The safety floor, protected paths and the owner's
+  limits are applied after it, as for every layer.
 
-- **A detector per language first.** Rejected as the start: CI already names
-  the command, the folder and the versions, in every language.
-- **Ask an LLM to read the project.** Later, perhaps, to phrase or to rank.
-  What is offered must be a line the project wrote, or it proves nothing.
-- **Treat a green CI run as proof like any other.** Rejected: Reanimator did
-  not see it, and CI can be weakened by the change it judges.
-- **Open setup pull requests anywhere.** Rejected: maintainers have had enough
-  of pull requests nobody asked for.
+## What the kernel does for every loop
 
-## Open question
+1. Check the login, the limits and the pull request cap, before spending.
+2. Run `look`. Stop if there is nothing to do.
+3. Give the agent the brief, WORLD.md and a copy of the code. Take back a
+   patch, or text for an issue, or "a person is needed" with the reason.
+4. Prove it elsewhere, without the agent: the contract holds, no less is
+   proven than before (ADR-014), and changes to tests are named.
+5. Publish within `may`, by a job that never runs the project's code.
+6. Record what was proposed and what the owner did with it.
 
-How long a CI run stays evidence. Proposed: it must be of the default
-branch's latest commit, and the report always shows its date.
+**Agents are adapters:** a prompt and a directory go in, a patch comes out.
+The first run uses the agent the person already has on their machine, with its
+own login; nothing of it is read or stored.
+
+## Borrowed
+
+- *From Repo Assist:* work is weighted by what the repository needs now, not
+  only by turn; a cap switches to looking after its own open pull requests;
+  one rolling summary issue; a small memory file with a schema; commands in a
+  comment.
+- *From project loops:* the charter approved by merging it; no judgement in
+  the dispatcher; decisions sent in batches with a recommendation; a spend
+  limit per session; "no verdict" kept apart from "no"; a login check first.
+
+## Showing it on other people's projects
+
+In forks, clearly marked as demonstrations, with their licence and history
+kept. Nothing is opened upstream, published to a registry or presented as a
+successor unless the maintainers ask.
+
+## Order
+
+1. `reanimate owner/repo`: diagnosis, the paths, and **revive**, run on the
+   person's machine, up to a pull request they confirm. Test: `slimer`.
+2. The loop file and the kernel around it, with revive and secure moved onto
+   it. The second loop is what shows whether the format is right.
+3. The rest of "bring it back", then the standing schedule.
+4. The other paths, and loops from other repositories.
