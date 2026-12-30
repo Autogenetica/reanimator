@@ -78,6 +78,38 @@ get and ours do not, with links. Recommend one, with its cost.
 The first run uses the agent the person already has on their machine, with its
 own login; nothing of it is read or stored.
 
+## Three languages from the start
+
+Ruby, Rust, and TypeScript or JavaScript. What differs is data (`Ecosystem`):
+the files that show it, the commands that install, test and update, its
+toolchain image, its registry. No loop and no kernel code names a language.
+Each brought a case the others would have hidden:
+
+- `mojombo/chronic` (Ruby): 128 open issues, a last RubyGems release in 2013.
+- `ogham/dog` (Rust): tests live inside the source, so none can be seen
+  without a run, and there is no CI.
+- `rough-stuff/rough-notation` (TypeScript): its test script is npm's
+  placeholder. There is nothing to prove a repair with, so the first job is to
+  write tests that pin what it does today.
+
+## GitHub does the work where it is free
+
+| Need | GitHub feature | Watch out |
+| --- | --- | --- |
+| First look | one GraphQL query through `gh` | alerts only for those who can write |
+| Consent to set up | a pull request; closing it means no | personal repositories block pull requests from workflows by default |
+| State at a glance | one pinned issue, edited in place | never a new issue per run |
+| A batch of decisions | sub-issues, and checkboxes in an issue | check who ticked |
+| Steering | labels, and commands in a comment | only from those who can write |
+| Running | Actions, free on public repositories | schedules stop after 60 days without activity |
+| One engine, many projects | reusable workflows | the caller sets the permissions |
+| Approving a release | an environment with a required reviewer | "no" reads as a failed run |
+| Dependencies and alerts | Dependabot, dependency graph, CodeQL, secret scanning | loops act on them, not beside them |
+| What must not change | rulesets, CODEOWNERS | on the project, not in a prompt |
+| Provenance of a release | artifact attestations | useful only if verified |
+| A public record | Pages | static |
+| Showcases | forks | their schedules start disabled |
+
 ## Borrowed
 
 - *From Repo Assist:* work is weighted by what the repository needs now, not
