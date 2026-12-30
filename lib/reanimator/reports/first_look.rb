@@ -70,9 +70,9 @@ module Reanimator
       end
 
       def closing
-        return "You can write to this repository. Carrying out a path is not built yet." if @repository.writable?
+        return "Choosing one here is not built yet. To find out if it works: --check. To bring it back: --mend." if @repository.writable?
 
-        "You cannot write to this repository, so this is where it stops, unless you work in a fork."
+        "You cannot write to this repository, so nothing can be proposed there, but --check and --mend work on a copy."
       end
 
       def ago(time)
