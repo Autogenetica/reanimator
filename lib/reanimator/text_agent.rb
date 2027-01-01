@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require "open3"
-require "timeout"
 require "tmpdir"
 
 module Reanimator
@@ -37,21 +35,16 @@ module Reanimator
       Dir.mktmpdir("reanimate-agent-") do |empty|
         answer = File.join(empty, "answer")
         room = File.join(empty, "room").tap { |path| Dir.mkdir(path) }
-        out, err, status = run(arguments(room, answer), prompt, room)
-        raise Unusable, "#{name} gave no answer: #{(err + out).strip.lines.last.to_s.strip[0, 300]}" unless status.success?
+        environment = ENV.keys.grep(OWN_SESSION).to_h { |key| [key, nil] }
+        result = Tool.run(program, *arguments(room, answer), input: prompt, env: environment, chdir: room, seconds: SECONDS)
+        raise Unusable, "#{name} did not answer within #{SECONDS / 60} minutes." if result.timed_out
+        raise Unusable, "#{name} gave no answer: #{(result.err + result.out).strip.lines.last.to_s.strip[0, 300]}" unless result.success?
 
-        read(out, answer)
+        read(result.out, answer)
       end
     end
 
     private
-
-    def run(arguments, prompt, room)
-      environment = ENV.keys.grep(OWN_SESSION).to_h { |key| [key, nil] }
-      Timeout.timeout(SECONDS) { Open3.capture3(environment, program, *arguments, stdin_data: prompt, chdir: room) }
-    rescue Timeout::Error
-      raise Unusable, "#{name} did not answer within #{SECONDS / 60} minutes."
-    end
 
     # Claude Code, printing one answer. --restricted drops the user's and the
     # project's settings, and --tools "" leaves it none.
@@ -84,15 +77,15 @@ module Reanimator
       end
 
       def features
-        out, _, status = Open3.capture3(program, "features", "list")
-        listed = out.lines.map(&:split)
+        result = Tool.run(program, "features", "list", seconds: 30)
+        listed = result.out.lines.map(&:split)
         missing = MUST_BE_OFF - listed.map(&:first)
-        raise Unusable, "This version of codex cannot be shown to be cut off from your accounts and files (#{missing.join(", ")}), so it is not used." unless status.success? && missing.empty?
+        raise Unusable, "This version of codex cannot be shown to be cut off from your accounts and files (#{missing.join(", ")}), so it is not used." unless result.success? && missing.empty?
 
         (listed.select { |line| line.last == "true" }.map(&:first) | MUST_BE_OFF)
       end
 
-      def read(_out, answer) = File.read(answer, encoding: "UTF-8")
+      def read(_out, answer) = File.read(answer, Tool::LIMIT, encoding: "UTF-8").to_s.scrub
     end
   end
 end

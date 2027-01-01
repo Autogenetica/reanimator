@@ -22,6 +22,9 @@ module Reanimator
         [latest, data.dig("time", latest.to_s), [data.dig("repository", "url"), data["homepage"]]]
       }}
     }.freeze
+    # An address of a repository on github.com itself, in the forms manifests use.
+    ADDRESS = %r{\A(?:git\+)?(?:(?:https?|git|ssh)://(?:git@|www\.)?github\.com/|git@github\.com:|github:)([\w-]+/[\w.-]+)}
+    BYTES = 30_000_000
     PACKAGE_NAME = %r{\A(?:@[\w.-]+/)?[\w.-]+\z}
 
     attr_reader :registry, :version, :published_at
@@ -43,7 +46,7 @@ module Reanimator
       source = REGISTRIES.fetch(ecosystem.key)
       data = get.call(format(source[:url], name.sub("/", "%2F"))) or return
       version, date, addresses = source[:read].call(data)
-      return unless version && date && addresses.compact.any? { |address| (named = address[%r{github\.com[/:]([\w-]+/[\w.-]+)}, 1]) && same.call(named.delete_suffix(".git")) }
+      return unless version && date && addresses.compact.any? { |address| (named = address.to_s[ADDRESS, 1]) && same.call(named.delete_suffix(".git")) }
 
       new(registry: ecosystem.registry, version: version, published_at: Time.iso8601(date))
     rescue KeyError, TypeError, ArgumentError, NoMethodError
@@ -52,10 +55,22 @@ module Reanimator
 
     def self.get(url)
       uri = URI(url)
-      answer = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 5, read_timeout: 10) { |http| http.get(uri.request_uri, "User-Agent" => "reanimator") }
-      JSON.parse(answer.body) if answer.is_a?(Net::HTTPOK)
+      body = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 5, read_timeout: 10) do |http|
+        http.request_get(uri.request_uri, "User-Agent" => "reanimator") { |answer| break bounded(answer) }
+      end
+      JSON.parse(body) if body
     rescue SystemCallError, SocketError, Timeout::Error, OpenSSL::SSL::SSLError, JSON::ParserError
       nil
     end
+
+    # @return [String, nil] what was answered, or nil for no answer or too much
+    def self.bounded(answer)
+      return unless answer.is_a?(Net::HTTPOK)
+
+      body = +""
+      answer.read_body { |part| (body.bytesize > BYTES) ? break : body << part }
+      body if body.bytesize <= BYTES
+    end
+    private_class_method :bounded
   end
 end

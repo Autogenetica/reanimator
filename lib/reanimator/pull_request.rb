@@ -12,12 +12,9 @@ module Reanimator
     COMMIT = "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }"
     OPEN = "mutation($input: CreatePullRequestInput!) { createPullRequest(input: $input) { pullRequest { url } } }"
 
-    # @param source [String] the project as it was fetched
-    # @param draft [String] the project as it was proven
-    def initialize(repository, source:, draft:, patch:, gh: GitHubRepository.method(:mutate))
+    # @param patch [ProjectPatch] what was proven
+    def initialize(repository, patch:, gh: GitHubRepository.method(:mutate))
       @repository = repository
-      @source = source
-      @draft = draft
       @patch = patch
       @gh = gh
     end
@@ -36,20 +33,16 @@ module Reanimator
       @gh.call(COMMIT, input: {branch: {repositoryNameWithOwner: @repository.full_name, branchName: BRANCH}, expectedHeadOid: head,
                                message: {headline: title}, fileChanges: changes})
       @gh.call(OPEN, input: {repositoryId: @repository.id, baseRefName: @repository.default_branch, headRefName: BRANCH, title: title, body: body})
-        .dig("createPullRequest", "pullRequest", "url")
+        .dig("createPullRequest", "pullRequest", "url") || raise(RepositoryError, "GitHub did not say that it opened the pull request. Look at the branch #{BRANCH}.")
     end
 
     private
 
-    # GitHub is given whole files, and no way to say that one is a program or
-    # a link, so a change to one of those is left to a person.
+    # Whole files, as they were compared. A change to a link or a program never
+    # gets here: {ProjectPatch} refuses those, and GitHub could not be told.
     def file_changes
-      paths = @patch.files.map(&:first)
-      odd = paths.find { |path| [@source, @draft].any? { |root| File.join(root, path).then { |file| File.symlink?(file) || (File.file?(file) && File.executable?(file)) } } }
-      raise RepositoryError, "#{odd} is a program or a link, which cannot be proposed this way yet." if odd
-
-      kept, gone = paths.partition { |path| File.file?(File.join(@draft, path)) }
-      {additions: kept.map { |path| {path: path, contents: [File.binread(File.join(@draft, path))].pack("m0")} }, deletions: gone.map { |path| {path: path} }}
+      kept, gone = @patch.changes.partition(&:now)
+      {additions: kept.map { |change| {path: change.path, contents: [change.now].pack("m0")} }, deletions: gone.map { |change| {path: change.path} }}
     end
   end
 end

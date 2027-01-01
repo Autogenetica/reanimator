@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "json"
-require "open3"
 
 module Reanimator
   # A repository as GitHub describes it, read through the user's own `gh`: one
@@ -13,7 +12,7 @@ module Reanimator
     QUERY = <<~GRAPHQL
       query($owner: String!, $name: String!) {
         repository(owner: $owner, name: $name) {
-          id nameWithOwner description isArchived isFork viewerPermission stargazerCount
+          id nameWithOwner description isPrivate isArchived isFork viewerPermission stargazerCount
           licenseInfo { spdxId }
           issues(states: OPEN) { totalCount }
           pullRequests(states: OPEN, first: 1, orderBy: {field: CREATED_AT, direction: ASC}) { totalCount nodes { createdAt } }
@@ -56,7 +55,7 @@ module Reanimator
     # @return [Hash]
     # @raise [RepositoryError] with what GitHub said, when it did not
     def self.mutate(query, **variables)
-      out, err, = Open3.capture3(tool, "api", "graphql", "--input", "-", stdin_data: JSON.generate(query: query, variables: variables))
+      out, err = Tool.run(tool, "api", "graphql", "--input", "-", input: JSON.generate(query: query, variables: variables)).to_a
       answer = JSON.parse(out)
       raise RepositoryError, "GitHub refused: #{answer["errors"].map { |error| error["message"] }.join("; ")}" if answer["errors"]
 
@@ -73,8 +72,9 @@ module Reanimator
 
     # Runs the user's gh, never one that a repository could supply through PATH.
     def self.gh(query, **variables)
-      out, err, = Open3.capture3(tool, "api", "graphql", "-f", "query=#{query}", *variables.flat_map { |key, value| ["-f", "#{key}=#{value}"] })
-      JSON.parse(out).dig("data", "repository") || raise(RepositoryError, "GitHub could not show that repository: #{err.lines.first.to_s.strip}")
+      out, err = Tool.run(tool, "api", "graphql", "-f", "query=#{query}", *variables.flat_map { |key, value| ["-f", "#{key}=#{value}"] }).to_a
+      answer = JSON.parse(out)
+      answer.dig("data", "repository")&.then { |found| found unless answer["errors"] } || raise(RepositoryError, "GitHub could not show that repository: #{Array(answer["errors"]).first.to_h["message"] || err.lines.first.to_s.strip}")
     rescue JSON::ParserError
       raise RepositoryError, "gh could not reach GitHub: #{err.to_s.lines.first.to_s.strip}"
     end
@@ -96,11 +96,12 @@ module Reanimator
     # @param into [String] a directory that does not exist yet
     def fetch(into)
       git = Git.executable(Dir.pwd) or raise RepositoryError, "git was not found."
-      _, err, status = Open3.capture3({"GIT_TERMINAL_PROMPT" => "0", "GIT_LFS_SKIP_SMUDGE" => "1"}, git, "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never",
-        "clone", "--quiet", "--depth", "1", "--template=", "--no-recurse-submodules", "--", "https://github.com/#{full_name}.git", into)
-      raise RepositoryError, "#{full_name} could not be fetched: #{err.lines.last.to_s.strip}" unless status.success?
+      result = Tool.run(git, "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never",
+        "clone", "--quiet", "--depth", "1", "--template=", "--no-recurse-submodules", "--", "https://github.com/#{full_name}.git", into,
+        env: {"GIT_TERMINAL_PROMPT" => "0", "GIT_LFS_SKIP_SMUDGE" => "1"}, seconds: 600)
+      raise RepositoryError, "#{full_name} could not be fetched: #{result.timed_out ? "it took too long" : result.err.lines.last.to_s.strip}" unless result.success?
 
-      fetched, = Open3.capture3(git, *Git::SAFE_CONFIG, "-C", into, "rev-parse", "HEAD")
+      fetched = Tool.run(git, *Git::SAFE_CONFIG, "-C", into, "rev-parse", "HEAD").out
       raise RepositoryError, "#{full_name} changed while it was being read; run this again." unless fetched.strip == head
 
       into
@@ -124,6 +125,7 @@ module Reanimator
     def branch?(name) = Array(@data.dig("refs", "nodes")).any? { |ref| "reanimate/#{ref["name"]}" == name }
     def description = @data["description"]
     def archived? = @data["isArchived"]
+    def private? = @data["isPrivate"] != false
     def writable? = %w[ADMIN MAINTAIN WRITE].include?(@data["viewerPermission"])
     def stars = @data["stargazerCount"]
     def license = @data.dig("licenseInfo", "spdxId")

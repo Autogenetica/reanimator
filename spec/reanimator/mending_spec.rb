@@ -34,7 +34,7 @@ RSpec.describe Reanimator::Mending do
 
   it "applies the agent's edits, and is done when the suite passes again and again" do
     done, mending = mend([edit("widget.gemspec", "x", "y")], [passed.call, passed.call(60)])
-    expect([done, mending.reason, mending.steady_runs, mending.notes, read("widget.gemspec")]).to eq([true, nil, 60, ["w"], "y"])
+    expect([done, mending.reason, mending.proof.runs, mending.notes, read("widget.gemspec")]).to eq([true, nil, 60, ["w"], "y"])
   end
 
   it "shows it the next failure, and what makes a suite fail only sometimes" do
@@ -48,7 +48,7 @@ RSpec.describe Reanimator::Mending do
   it "shows a file when it is asked for, and none outside the project" do
     outside = File.join(make_repo(files: {"secret" => "TOKEN"}), "secret")
     File.symlink(outside, File.join(draft, "link"))
-    mend([{"need" => ["lib/a.rb", outside, "../secret", "link", ".git/config"]}, {"give_up" => "x"}], [])
+    mend([{"need" => ["lib/a.rb", outside, "../secret", "link", ".git/config", "./widget.gemspec", "lib/../lib/a.rb", 5, nil]}, {"give_up" => "x"}], [])
     expect(asked.first).not_to include("a = 1")
     expect(asked.last).to include("a = 1").and satisfy { |text| !text.include?("TOKEN") }
   end
@@ -65,8 +65,16 @@ RSpec.describe Reanimator::Mending do
       {"edits" => [{"path" => "Gemfile.lock", "find" => "old", "replace" => "new"}]} => "may not be changed",
       {"edits" => [{"path" => "../x", "content" => "x"}]} => "not a path inside",
       {"edits" => [{"path" => "/tmp/x", "content" => "x"}]} => "not a path inside",
-      edit("test/a_test.rb", "  assert a\n", "") => "check less than before",
-      edit("test/a_test.rb", "  assert a\n", "  skip\n  assert a\n") => "skip a test",
+      edit("test/a_test.rb", "  assert a\n", "") => "changed or gone",
+      edit("test/a_test.rb", "assert a", "assert true") => "changed or gone",
+      edit("test/a_test.rb", "  assert a\n", "  skip\n  assert a\n") => "a test skipped",
+      {"edits" => [{"path" => "./.github/workflows/ci.yml", "content" => "x"}]} => "not a path inside",
+      {"edits" => [{"path" => "lib//../.github/workflows/x.yml", "content" => "x"}]} => "not a path inside",
+      {"edits" => [{"path" => ".git/hooks/pre-commit", "content" => "x"}]} => "not a path inside",
+      {"edits" => [{"path" => 5, "content" => "x"}]} => "as strings",
+      {"edits" => [{"path" => "a", "content" => nil}]} => "as strings",
+      {"edits" => [{"path" => "big", "content" => "x" * 100_000}]} => "more text",
+      {"edits" => Array.new(61) { {"path" => "a", "content" => "x"} }} => "no small change",
       "no json" => "sent no edits"
     }.each do |answer, complaint|
       before = Dir.glob("**/*", base: draft).to_h { |path| [path, (File.read(File.join(draft, path)) if File.file?(File.join(draft, path)))] }
@@ -77,6 +85,12 @@ RSpec.describe Reanimator::Mending do
     end
     expect { mend([{"edits" => [{"path" => "out/x", "content" => "x"}]}], []) }.to raise_error(Reanimator::PolicyViolation)
     expect(Dir.children(outside)).to eq([".git"]).or eq([])
+  end
+
+  it "guards tests that live beside the code" do
+    File.write(File.join(draft, "lib/a.rs"), "#[test]\nfn a() { assert!(x); }\n")
+    mend([{"need" => ["lib/a.rs"]}, edit("lib/a.rs", "assert!(x)", "assert!(true)"), {"give_up" => "x"}], [])
+    expect(asked.last).to include("changed or gone")
   end
 
   it "allows the tests' setup to change" do
@@ -136,14 +150,53 @@ RSpec.describe Reanimator::Mending do
     end
   end
 
+  describe Reanimator::ProjectFiles do
+    it "touches plain files of the copy by their one name, and follows no link" do
+      outside = make_repo(files: {"secret" => "TOKEN"})
+      tree = described_class.new(make_repo(files: {"a/b.rb" => "x"}))
+      File.symlink(File.join(outside, "secret"), File.join(tree.root, "Gemfile.lock"))
+      File.symlink(outside, File.join(tree.root, "out"))
+      system("mkfifo", File.join(tree.root, "pipe"))
+
+      expect(tree.read("a/b.rb")).to eq("x")
+      expect(["Gemfile.lock", "out/secret", "pipe", "a", "a/../a/b.rb", "./a/b.rb", "/etc/hosts", ".git/config", ".GIT/config", "a/b.rb\n", ""].map { |path| tree.read(path) }.compact).to eq([])
+      expect(tree.read("a/b.rb", limit: 0)).to be_nil
+      ["Gemfile.lock", "out/new", "a/../../x", ".git/x", "a/b.rb/c"].each { |path| expect { tree.write(path, "changed") }.to raise_error(Reanimator::PolicyViolation), path }
+      expect([File.read(File.join(outside, "secret")), Dir.children(outside).sort]).to eq(["TOKEN", Dir.children(outside).sort - ["new"]])
+      tree.write("new/dir/c.rb", "y")
+      expect(tree.all).to include("a/b.rb", "new/dir/c.rb", "out").and satisfy { |paths| paths.none? { |path| path.start_with?("out/", ".git/") } }
+    end
+  end
+
   describe Reanimator::ProjectPatch do
-    it "names the project's own paths, and applies" do
-      place = File.realpath(make_repo(files: {"source/lib/a b.rb" => "1\n2\n", "source/gone" => "x\n", "draft/lib/a b.rb" => "1\n3\n", "draft/new" => "n\n"}))
-      patch = described_class.new("#{place}/source", "#{place}/draft")
-      expect(patch.files).to contain_exactly(["lib/a b.rb", 1, 1], ["gone", 0, 1], ["new", 1, 0])
-      File.write("#{place}/p", patch.text)
-      expect(system("git", "init", "-q", "--template=", "#{place}/source") && system("git", "-C", "#{place}/source", "apply", "#{place}/p")).to be(true)
-      expect(File.read("#{place}/source/lib/a b.rb")).to eq("1\n3\n")
+    define_method(:compared) { |was, now| described_class.new(make_repo(files: was), make_repo(files: now)) }
+
+    it "lists what differs, whatever it is called, and writes it down for a person" do
+      patch = compared({"lib/a b.rb" => "1\n2\n", "gone" => "x\n", "same" => "s", "q\"é b/x" => "1\n"}, {"lib/a b.rb" => "1\n3\n", "new" => "n\n", "same" => "s", "q\"é b/x" => "2\n"})
+      expect(patch.files).to contain_exactly(["lib/a b.rb", 1, 1], ["gone", 0, 1], ["new", 1, 0], ["q\"é b/x", 1, 1])
+      expect(patch.text).to include("--- a/lib/a b.rb\n+++ b/lib/a b.rb\n@@", "+++ (nothing)", "--- (nothing)")
+    end
+
+    it "refuses what could not be proposed as it is" do
+      linked = make_repo(files: {"a" => "1"})
+      File.symlink("/etc/hosts", File.join(linked, "b"))
+      expect { described_class.new(make_repo(files: {"a" => "1"}), linked) }.to raise_error(Reanimator::RepositoryError, /link or a program/)
+      run = make_repo(files: {"a" => "1"}).tap { |root| File.chmod(0o755, File.join(root, "a")) }
+      expect { described_class.new(make_repo(files: {"a" => "1"}), run) }.to raise_error(Reanimator::RepositoryError, /link or a program/)
+      expect { compared({}, {"a\nb" => "1"}) }.to raise_error(Reanimator::RepositoryError)
+    end
+  end
+
+  describe Reanimator::Tool do
+    it "passes text both ways, and leaves nothing running when time is up" do
+      expect(described_class.run("cat", input: "é" * 100_000).out).to eq("é" * 100_000)
+      mark = File.join(make_repo, "late")
+      started = Time.now
+      result = described_class.run("sh", "-c", "(sleep 2; touch #{mark}) & sleep 30", seconds: 1)
+      expect([result.success?, result.timed_out, Time.now - started < 8]).to eq([false, true, true])
+      sleep 2
+      expect(File.exist?(mark)).to be(false)
+      expect(described_class.run("/no/such/program").success?).to be(false)
     end
   end
 end

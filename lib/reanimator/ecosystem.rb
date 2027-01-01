@@ -59,7 +59,7 @@ module Reanimator
       case key
       when :ruby then names.grep(/\.gemspec\z/).then { |specs| specs.first.delete_suffix(".gemspec") if specs.one? }
       when :rust then manifest.to_s[/^\[package\](?:(?!^\[).)*?^name\s*=\s*"([^"]+)"/m, 1]
-      when :node then JSON.parse(manifest.to_s)["name"]
+      when :node then described(manifest)["name"]&.to_s
       end
     rescue JSON::ParserError, TypeError
       nil
@@ -75,10 +75,17 @@ module Reanimator
       return names.intersect?(%w[tests]) || nil if key == :rust
       return names.intersect?(tests) unless key == :node
 
-      script = JSON.parse(package.to_s).dig("scripts", "test").to_s
+      script = described(package).then { |data| data["scripts"].is_a?(Hash) ? data["scripts"]["test"] : nil }.to_s
       !script.strip.empty? && !script.match?(PLACEHOLDER)
     rescue JSON::ParserError, TypeError
       nil
+    end
+
+    private
+
+    def described(package)
+      data = JSON.parse(package.to_s)
+      data.is_a?(Hash) ? data : raise(JSON::ParserError, "no mapping")
     end
   end
 end

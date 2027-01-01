@@ -15,8 +15,8 @@ RSpec.describe Reanimator::Reanimate do
   end
 
   # What a run says, with the containers, the agent and GitHub stood in for.
-  def run(talk, works: false, permission: "ADMIN", branches: [], published: nil, steady: true)
-    data = {"id" => "R", "nameWithOwner" => "me/widget", "viewerPermission" => permission, "licenseInfo" => {"spdxId" => "MIT"}, "issues" => {"totalCount" => 0}, "pullRequests" => {"totalCount" => 0, "nodes" => []},
+  def run(talk, works: false, permission: "ADMIN", branches: [], published: nil, steady: true, secret: false)
+    data = {"id" => "R", "nameWithOwner" => "me/widget", "viewerPermission" => permission, "isPrivate" => secret, "licenseInfo" => {"spdxId" => "MIT"}, "issues" => {"totalCount" => 0}, "pullRequests" => {"totalCount" => 0, "nodes" => []},
             "refs" => {"nodes" => branches.map { |name| {"name" => name} }}, "root" => {"entries" => [{"name" => "widget.gemspec"}, {"name" => "test"}]},
             "defaultBranchRef" => {"name" => "main", "target" => {"oid" => "abc", "history" => {"nodes" => [{"committedDate" => "2023-01-19T00:00:00Z", "messageHeadline" => "x", "author" => {"name" => "Ann"}}]}}}}
     repository = Reanimator::GitHubRepository.new(data)
@@ -46,7 +46,7 @@ RSpec.describe Reanimator::Reanimate do
     text = run(talk("", "y"))
     expect(text).to include("1. Bring it back", "Brought back. The suite passed 60 times", "Opened: https://github.com/me/widget/pull/1")
     expect(opened.first[:body]).to include("It moved.")
-    expect(Dir.children(state).grep(/patch/)).to eq([])
+    expect(Dir.children(state).grep(/json/)).to eq([])
   end
 
   it "loses nothing on a no, and picks it up the next time without being told where it is" do
@@ -55,6 +55,14 @@ RSpec.describe Reanimator::Reanimate do
     text = run(talk("y", "y"))
     expect(text).to include("Proving it once more", "Opened:").and satisfy { |said| !said.include?("Asking claude") }
     expect(opened.first[:body]).to include("It moved.")
+  end
+
+  it "shows all it would send before it asks, and sends nothing of a private project without a yes" do
+    text = run(talk("1", "n"))
+    expect(text).to match(/Asking claude, with your login.*^\+new$.*The pull request would say:.*It moved\..*Kept\./m)
+    expect { run(talk("n", "1", "n"), secret: true) }.to raise_error(Reanimator::RepositoryError, /nothing was sent/)
+    expect(run(talk("n", "1", "y", "y"), secret: true)).to include("Opened:")
+    expect { run(Reanimator::Conversation.new(input: StringIO.new, output: StringIO.new, yes: true), secret: true) }.to raise_error(Reanimator::RepositoryError, /nothing was sent/)
   end
 
   it "shows the change when asked, and asks again" do

@@ -16,10 +16,27 @@ module Reanimator
     INSTALL_SECONDS = 900
     TEST_SECONDS = 900
 
+    # How each runner says how many tests it ran; the first that speaks.
+    COUNTS = [/\btest result: \w+\. (\d+) passed; \d+ failed/, /^(\d+) examples?, /, /^(\d+) (?:runs|tests), /, /^Tests: .*?(\d+) total/, /^(?:#|ℹ) tests (\d+)$/].freeze
+
     # One attempt: how far it came, and what was printed where it stopped.
     # runs - how often the suite passed, one after another.
     Attempt = Struct.new(:name, :stage, :output, :runs) do
       def passed? = stage == :passed
+
+      # How many tests it says it ran, those left out aside; nil when it does
+      # not say. The project's own word, as all of its output is.
+      def tests
+        text = output.to_s
+        counts = COUNTS.lazy.map { |pattern| text.scan(pattern).flatten }.find(&:any?) or return
+        total = counts.sum(&:to_i)
+        text.match?(COUNTS.first) ? total : [total - skipped, 0].max
+      end
+
+      # How many tests the suite says it left out: RSpec's pending, Minitest's
+      # skips, cargo's ignored, and skipped or todo of Node's runners. A suite
+      # that leaves tests out where it runs here has shown that much less.
+      def skipped = output.to_s.scan(/\b(\d+) (?:pending|skips|ignored|skipped|todo)\b|^(?:#|ℹ) (?:skipped|todo) (\d+)$/).flatten.compact.sum(&:to_i)
     end
 
     # Many suites run in another order each time, and one that fails in one
@@ -52,6 +69,7 @@ module Reanimator
         place = File.realpath(place)
         copy = File.join(place, "app")
         FileUtils.cp_r(@source, copy)
+        @tree = ProjectFiles.new(copy)
         FileUtils.mkdir_p(File.join(place, "home"))
         result = run(name, place, prepare, repeat)
         yield copy if block_given?
@@ -66,35 +84,54 @@ module Reanimator
         outcome = contained(command, place, network: "bridge", seconds: INSTALL_SECONDS)
         return Attempt.new(name, stage, outcome.output) unless outcome.success?
       end
-      outcome = contained(repeat ? repeated : @test, place, network: "none", seconds: TEST_SECONDS)
-      runs = repeat ? File.read(File.join(place, "home", "runs")).to_i : 1
-      return Attempt.new(name, :passed, outcome.output, runs) if outcome.success?
-
-      Attempt.new(name, (runs.positive? && repeat) ? :unsteady : :test, outcome.output, repeat ? runs : 0)
-    rescue SystemCallError
-      Attempt.new(name, :test, outcome&.output.to_s, 0) # it kept no count
+      @kept = @ecosystem.lockfiles.to_h { |file| [file, @tree.read(file)] }.compact
+      repeat ? again_and_again(name, place) : judged(name, suite(place), 0)
     end
 
-    def repeated
-      <<~SH
-        i=0; stop=$(($(date +%s) + #{REPEAT_SECONDS})); echo 0 > #{HOME}/runs
-        while [ "$i" -lt #{REPEATS} ] && [ "$(date +%s)" -lt "$stop" ]; do
-          (#{@test}
-          ) > #{HOME}/last 2>&1 || { cat #{HOME}/last; exit 1; }
-          i=$((i + 1)); echo "$i" > #{HOME}/runs
-        done
-      SH
+    # The suite as it would be proposed: installing runs the project's code,
+    # and so does every test, and either could have changed what runs next.
+    def suite(place)
+      original = ProjectFiles.new(@source)
+      original.all.each do |path|
+        next if @kept.key?(path)
+
+        content = original.read(path)
+        @tree.write(path, content) if content && @tree.read(path) != content
+      end
+      contained(@test, place, network: "none", seconds: TEST_SECONDS)
+    end
+
+    # Counted here and not by the project, which can write what it likes.
+    def again_and_again(name, place)
+      stop = Process.clock_gettime(Process::CLOCK_MONOTONIC) + REPEAT_SECONDS
+      last = nil
+      REPEATS.times do |before|
+        last = judged(name, suite(place), before)
+        break if !last.passed? || Process.clock_gettime(Process::CLOCK_MONOTONIC) > stop
+      end
+      last
+    end
+
+    # @param before [Integer] how often it had passed already
+    def judged(name, outcome, before)
+      attempt = Attempt.new(name, :passed, outcome.output, before + 1)
+      return attempt.tap { |empty| empty.stage = :empty } if outcome.success? && attempt.tests&.zero?
+      return attempt if outcome.success?
+
+      Attempt.new(name, before.positive? ? :unsteady : :test, outcome.output, before)
     end
 
     def contained(command, place, network:, seconds:)
       container = "reanimate-#{SecureRandom.hex(6)}"
       argv = [@engine, "run", "--rm", "--name", container, *LIMITS, "--network", network, "--user", "#{Process.uid}:#{Process.gid}",
-        "--volume", "#{place}:/work", "--workdir", "/work/app", *environment.flat_map { |key, value| ["--env", "#{key}=#{value}"] },
+        "--volume", "#{place}/app:/work/app", "--volume", "#{place}/home:/work/home", "--workdir", "/work/app", *environment.flat_map { |key, value| ["--env", "#{key}=#{value}"] },
         @ecosystem.image, "sh", "-c", command]
-      BoundedCommand.run(Shellwords.join(argv), chdir: place, timeout: seconds).tap do |outcome|
-        # Ending docker's command does not end what it started.
-        BoundedCommand.run(Shellwords.join([@engine, "kill", container]), chdir: place, timeout: 30) if outcome.timed_out?
-      end
+      ended = nil
+      ended = BoundedCommand.run(Shellwords.join(argv), chdir: place, timeout: seconds)
+    ensure
+      # Ending docker's command, by time or by Ctrl-C, does not end what it
+      # started.
+      BoundedCommand.run(Shellwords.join([@engine, "rm", "--force", container]), chdir: place, timeout: 60) if container && (ended.nil? || ended.timed_out?)
     end
 
     # Everything a tool writes goes beside the copy, never into it.

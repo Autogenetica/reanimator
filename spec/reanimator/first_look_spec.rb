@@ -50,7 +50,8 @@ RSpec.describe Reanimator::FirstLook do
     end
 
     it "takes no package for the project's on its name alone, nor an odd answer for one" do
-      strangers = [answers[ruby].merge("homepage_uri" => "https://github.com/else/widget"), answers[ruby].merge("homepage_uri" => nil), {}, [], nil, answers[ruby].merge("version_created_at" => "x")]
+      strangers = [answers[ruby].merge("homepage_uri" => "https://github.com/else/widget"), answers[ruby].merge("homepage_uri" => "https://evil.example/?github.com/me/widget"),
+        answers[ruby].merge("homepage_uri" => "https://github.com.evil.example/me/widget"), answers[ruby].merge("homepage_uri" => 5), answers[ruby].merge("homepage_uri" => nil), {}, [], nil, answers[ruby].merge("version_created_at" => "x")]
       strangers.each { |answer| expect(Reanimator::PublishedPackage.of(ruby, "widget", same: same, get: ->(_url) { answer })).to be_nil }
       expect(Reanimator::PublishedPackage.of(ruby, "../x?y", same: same, get: ->(_url) { raise "asked" })).to be_nil
     end
@@ -77,6 +78,8 @@ RSpec.describe Reanimator::FirstLook do
       {files: %w[Cargo.toml src]} => ["Rust", nil],
       {files: %w[package.json], package: '{"scripts": {"test": "jest"}}'} => ["TypeScript or JavaScript", true],
       {files: %w[package.json test], package: '{"scripts": {"test": "echo \"Error: no test specified\" && exit 1"}}'} => ["TypeScript or JavaScript", false],
+      {files: %w[package.json], package: "[1]"} => ["TypeScript or JavaScript", nil],
+      {files: %w[package.json], package: '{"scripts": "x"}'} => ["TypeScript or JavaScript", false],
       {files: %w[package.json], package: "not json"} => ["TypeScript or JavaScript", nil],
       {files: %w[main.zig]} => [nil, false]
     }.each do |data, (name, suite)|

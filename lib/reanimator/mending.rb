@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require "fileutils"
 require "json"
 
 module Reanimator
@@ -12,10 +11,14 @@ module Reanimator
     ROUNDS = 10
     FILE_BYTES = 40_000
     SHOWN_BYTES = 240_000
+    EDITS = 60
     # Files whose change would change what is proven, or run elsewhere.
     OFF_LIMITS = %r{\A(?:\.git/|\.github/|\.reanimator)|(?:\A|/)CODEOWNERS\z}
     TESTS = %r{(?:\A|/)(?:tests?|spec|__tests__)/|[._-](?:test|spec)\.\w+\z}
     CHECKS = /\b(?:assert\w*|refute\w*|expect|should|must_\w+)\b|\b(?:it|test|specify)\b\s*[("']|\bdef test_|#\[test\]/
+    # Where tests can live beside the code, and what decides which tests run.
+    HOLDS_TESTS = /#{TESTS}|\.rs\z/
+    RUNS_TESTS = %r{(?:\A|/)(?:Rakefile|\.rspec|package\.json|(?:jest|vitest|ava|karma|playwright)\.config\.\w+|\.mocharc(?:\.\w+)?|Cargo\.toml)\z}
     SKIPS = /\b(?:skip|xit|xdescribe|xtest|pending)\b|\.(?:skip|only)\b|#\[ignore/
 
     attr_reader :rounds, :notes, :reason, :draft
@@ -25,6 +28,7 @@ module Reanimator
     def initialize(agent, draft:, ecosystem:, test:, prepare: nil, bench: Workbench)
       @agent = agent
       @draft = draft
+      @tree = ProjectFiles.new(draft)
       @ecosystem = ecosystem
       @test = test
       @prepare = prepare
@@ -42,10 +46,10 @@ module Reanimator
       complaint = nil
       while (@rounds += 1) <= ROUNDS
         answer = parse(@agent.ask(prompt(failure, complaint)))
-        return stop("The agent asked for a person: #{answer["give_up"]}") if answer["give_up"]
+        return stop("The agent asked for a person: #{Printable.line(answer["give_up"])}") if answer["give_up"]
 
-        wanted = Array(answer["need"]).map(&:to_s).select { |path| show(path) }
-        complaint = apply(Array(answer["edits"]))
+        wanted = answer["need"].to_a.select { |path| show(path) }
+        complaint = apply(answer["edits"].to_a)
         complaint ||= "You sent no edits and asked for no file that exists." if answer["edits"].to_a.empty? && wanted.empty?
         next if complaint || answer["edits"].to_a.empty?
 
@@ -66,17 +70,21 @@ module Reanimator
       result.passed? || stop((result.stage == :unsteady) ? "The suite passes, but not every time." : "The suite passed once and not a second time, from the patch alone.")
     end
 
-    # @return [Integer] how often in a row the suite passed at the end
-    def steady_runs = @steady_runs.to_i
+    # @return [Workbench::Attempt, nil] the runs that the change stands on
+    attr_reader :proof
 
-    # Whether a test file checks less than it did, or skips more.
-    def self.weaker?(before, after) = after.scan(CHECKS).size < before.scan(CHECKS).size || after.scan(SKIPS).size > before.scan(SKIPS).size
+    # Whether a line of a test file that checks something is gone or reads
+    # otherwise, or more is skipped. New checks are welcome.
+    def self.weaker?(before, after)
+      was, now = [before, after].map { |text| text.lines.grep(CHECKS).map(&:strip).tally }
+      was.any? { |line, count| now[line].to_i < count } || after.scan(SKIPS).size > before.scan(SKIPS).size
+    end
 
     private
 
     def steady
       @bench.new(@draft, ecosystem: @ecosystem, test: @test).attempt("again and again, from the patch alone", repeat: true)
-        .tap { |result| @steady_runs = result.runs if result.passed? }
+        .tap { |result| @proof = result if result.passed? }
     end
 
     def attempt(name, prepare, &) = @bench.new(@draft, ecosystem: @ecosystem, test: @test).attempt(name, prepare: prepare, &)
@@ -88,16 +96,11 @@ module Reanimator
 
     # An updated lockfile is part of the patch where the project keeps one.
     def keep_lockfiles(copy)
-      @ecosystem.lockfiles.each { |file| FileUtils.cp(File.join(copy, file), File.join(@draft, file)) if File.file?(File.join(@draft, file)) && File.file?(File.join(copy, file)) }
+      made = ProjectFiles.new(copy)
+      @ecosystem.lockfiles.each { |file| made.read(file)&.then { |content| @tree.write(file, content) } if @tree.file?(file) }
     end
 
-    def files = @files ||= Dir.glob("**/*", File::FNM_DOTMATCH, base: @draft).select { |path| !path.start_with?(".git/") && inside(path) }.sort
-
-    # The path in the draft, or nil for one that is no plain file of it.
-    def inside(path)
-      full = File.expand_path(path, @draft)
-      full if full.start_with?("#{@draft}/") && File.file?(full) && File.realpath(full) == full
-    end
+    def files = @files ||= @tree.all.select { |path| @tree.file?(path) }
 
     def first_files(failure)
       mentioned = files.select { |path| failure.output.include?(path) }
@@ -105,56 +108,60 @@ module Reanimator
     end
 
     def show(path)
-      full = inside(path) or return
-      text = File.binread(full).force_encoding(Encoding::UTF_8)
-      return unless text.valid_encoding? && text.bytesize <= FILE_BYTES && (@shown.values.sum(&:bytesize) + text.bytesize) <= SHOWN_BYTES
-
-      @shown[path] = text
+      text = @tree.text(path, limit: FILE_BYTES) or return
+      @shown[path] = text if shown_bytes(path) + text.bytesize <= SHOWN_BYTES
     end
+
+    def shown_bytes(except) = @shown.sum { |path, text| (path == except) ? 0 : text.bytesize }
 
     # @return [String, nil] why nothing was changed, for the agent
     def apply(edits)
+      return "Nothing was changed. More than #{EDITS} edits is no small change." if edits.size > EDITS
+
       changes = {}
       edits.each do |edit|
-        path = edit["path"].to_s
-        complaint = refusal(path, edit, changes)
-        return "Nothing was changed. #{path}: #{complaint}" if complaint
+        complaint = refusal(edit, changes)
+        return "Nothing was changed. #{edit["path"].inspect}: #{complaint}" if complaint
 
-        changes[path] = edit.key?("find") ? (changes[path] || @shown[path]).sub(edit["find"]) { edit["replace"].to_s } : edit["content"].to_s
+        changes[edit["path"]] = edit.key?("find") ? (changes[edit["path"]] || @shown[edit["path"]]).sub(edit["find"]) { edit["replace"] } : edit["content"]
       end
-      weaker = changes.find { |path, text| path.match?(TESTS) && weaker?(@shown[path].to_s, text) }
-      return "Nothing was changed. #{weaker.first}: that would check less than before, or skip a test." if weaker
+      weaker = changes.find { |path, text| path.match?(HOLDS_TESTS) && weaker?(@shown[path].to_s, text) }
+      return "Nothing was changed. #{weaker.first}: a line that checks something would be changed or gone, or a test skipped." if weaker
+      return "Nothing was changed. That is more text than one change may hold." if changes.any? { |_, text| text.bytesize > FILE_BYTES * 2 }
 
-      changes.each { |path, text| write(path, text) }
-      nil
+      return "Nothing was changed. All of it together is more than can be shown to you again." if @shown.merge(changes).sum { |_, text| text.bytesize } > SHOWN_BYTES * 2
+
+      changes.each do |path, text|
+        @tree.write(path, text)
+        @shown[path] = text
+      end
+      @files = nil
     end
 
-    def refusal(path, edit, changes)
-      full = File.expand_path(path, @draft)
-      return "that is not a path inside the project." unless full.start_with?("#{@draft}/") && !path.start_with?("/")
+    def refusal(edit, changes)
+      path = edit["path"]
+      return "every edit needs a path, and either find and replace or content, as strings." unless well_formed?(edit)
+      return "that is not a path inside the project." unless ProjectFiles.name?(path)
       return "that file may not be changed." if path.match?(OFF_LIMITS) || @ecosystem.lockfiles.include?(path)
-      return (inside(path) || File.exist?(full) || File.symlink?(full)) ? "it exists; use find and replace." : nil unless edit.key?("find")
-      return "ask for it with \"need\" before you change it." unless @shown[path] && inside(path)
+      return (@tree.taken?(path) ? "it exists; use find and replace." : nil) unless edit.key?("find")
+      return "ask for it with \"need\" before you change it." unless @shown[path] && @tree.file?(path)
 
-      count = (changes[path] || @shown[path]).scan(edit["find"].to_s).size
-      "\"find\" must match exactly once, and matches #{count} times." unless count == 1 && !edit["find"].to_s.empty?
+      count = (changes[path] || @shown[path]).scan(edit["find"]).size
+      "\"find\" must match exactly once, and matches #{count} times." unless count == 1 && !edit["find"].empty?
+    end
+
+    def well_formed?(edit)
+      wanted = edit.key?("find") ? %w[path find replace] : %w[path content]
+      wanted.all? { |key| edit[key].is_a?(String) && edit[key].valid_encoding? }
     end
 
     def weaker?(before, after) = self.class.weaker?(before, after)
 
-    def write(path, text)
-      full = File.join(@draft, path)
-      FileUtils.mkdir_p(File.dirname(full))
-      raise PolicyViolation, "#{path} leads out of the project." unless "#{File.realpath(File.dirname(full))}/".start_with?("#{@draft}/")
-
-      File.write(full, text)
-      @shown[path] = text
-      @files = nil
-    end
-
     def parse(answer)
       data = JSON.parse(answer[/\{.*\}/m].to_s)
-      data.is_a?(Hash) ? data : {}
+      return {} unless data.is_a?(Hash)
+
+      {"why" => data["why"].to_s, "give_up" => data["give_up"]&.to_s, "need" => Array(data["need"]).grep(String).first(40), "edits" => Array(data["edits"]).grep(Hash)}
     rescue JSON::ParserError
       {}
     end

@@ -46,16 +46,14 @@ module Reanimator
 
     def note(copy)
       @changed = differing(copy)
-      @lockfiles = @changed.to_h { |file| [file, File.binread(File.join(copy, file))] }
+      @lockfiles = @changed.to_h { |file| [file, ProjectFiles.new(copy).read(file)] }
     end
 
     # The lockfiles the project keeps that this changed. One it does not keep
     # is only what installing left behind.
     def differing(copy)
-      @ecosystem.lockfiles.select do |file|
-        before, after = [@workbench.source, copy].map { |place| File.join(place, file) }
-        File.file?(before) && File.file?(after) && File.binread(before) != File.binread(after)
-      end
+      source, changed = [@workbench.source, copy].map { |root| ProjectFiles.new(root) }
+      @ecosystem.lockfiles.select { |file| source.file?(file) && (now = changed.read(file)) && now != source.read(file) }
     end
   end
 end

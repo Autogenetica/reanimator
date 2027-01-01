@@ -11,7 +11,7 @@ module Reanimator
       Usage: reanimate owner/repo
 
       Looks at a project, asks what you want for it, does it, and asks again
-      before anything leaves this machine.
+      before anything is proposed. Nothing is changed on GitHub without that.
 
         --agent claude|codex   whose judgement to use; the first one found
         --look                 only look: ask nothing, run nothing
@@ -25,9 +25,11 @@ module Reanimator
       return ActionsSurface.print_report(USAGE) if arguments.intersect?(%w[--help -h])
 
       name, options = read(arguments)
-      new(GitHubRepository.find(name), talk: Conversation.new(yes: options[:yes]), agent: options[:agent]).run(only_look: options[:look])
+      reanimate = nil
+      reanimate = new(GitHubRepository.find(name), talk: Conversation.new(yes: options[:yes]), agent: options[:agent])
+      reanimate.run(only_look: options[:look])
     rescue Interrupt
-      ActionsSurface.print_report("\nStopped. Nothing left this machine.", out: $stderr)
+      ActionsSurface.print_report("\n#{reanimate&.proposing? ? "Stopped while proposing. Look at the project's branches: one named #{PullRequest::BRANCH} may be there." : "Stopped. Nothing was proposed."}", out: $stderr)
       exit 130
     rescue Error => e
       ActionsSurface.print_report(Printable.line("reanimate: #{e.message}"), out: $stderr)
@@ -67,12 +69,12 @@ module Reanimator
 
     # It may have been edited since it was kept.
     def self.refuse_weaker(source, draft)
-      weaker = ProjectPatch.new(source, draft).files.map(&:first).grep(Mending::TESTS).find do |path|
-        before, after = [source, draft].map { |root| File.join(root, path).then { |full| File.file?(full) ? File.read(full, encoding: "UTF-8").scrub : "" } }
-        Mending.weaker?(before, after)
-      end
-      raise RepositoryError, "It changes #{weaker} to check less than before, or to skip a test." if weaker
+      weaker = ProjectPatch.new(source, draft).changes.find { |change| change.path.match?(Mending::TESTS) && Mending.weaker?(*[change.was, change.now].map { |bytes| bytes.to_s.dup.force_encoding("UTF-8").scrub }) }
+      raise RepositoryError, "it changes what #{weaker.path} checks, or skips a test." if weaker
     end
+
+    # Whether GitHub has been asked to change something.
+    def proposing? = @proposing == true
 
     private
 
@@ -109,7 +111,7 @@ module Reanimator
         mending = mend(draft, test, revival, agent)
         patch = ProjectPatch.new(source, draft)
         show(Reports::Mending.new(mending, patch))
-        propose(source, draft, patch, mending.notes, mending.steady_runs) unless mending.reason
+        propose(source, patch, mending.notes, mending.proof) unless mending.reason
       end
     end
 
@@ -120,28 +122,42 @@ module Reanimator
     end
 
     def mend(draft, test, revival, agent)
-      revival.lockfiles.each { |file, content| File.binwrite(File.join(draft, file), content) }
+      revival.lockfiles.each { |file, content| ProjectFiles.new(draft).write(file, content) }
       agent ||= TextAgent.any if revival.verdict == :broken
       mending = Mending.new(agent, draft: draft, ecosystem: ecosystem, test: test, prepare: ecosystem.update)
       if revival.verdict == :remedied
         mending.confirm
       else
-        say("Asking #{agent.name}. It sees the failure and the files it needs, and can touch nothing.")
+        ask_to_share(agent)
         mending.run(revival.attempts.last)
       end
       mending
     end
 
-    # The change is kept before anyone is asked, so no answer loses it.
-    def propose(source, draft, patch, notes, runs)
+    # What a public project says is public. A private one's goes to the agent's
+    # maker only when its owner says so.
+    def ask_to_share(agent)
+      say("Asking #{agent.name}, with your login. It is sent the failure and the files it needs as text, and has no tools.")
+      return unless @repository.private?
+
+      raise RepositoryError, "nothing was sent to #{agent.name}." unless @talk.agree?("#{@repository.full_name} is private. Send it those parts?", in_person: true)
+    end
+
+    # The change is kept before anyone is asked, so no answer loses it, and
+    # the question comes after all of what would be sent.
+    # @param proof [Workbench::Attempt]
+    def propose(source, patch, notes, proof)
       @changes.keep(patch, notes)
       return say("You cannot write to #{@repository.full_name}, so nothing can be proposed there. The change is kept in #{@changes.file}.") unless @repository.writable?
 
+      proposal = Reports::Proposal.new(patch, notes: notes, ecosystem: ecosystem, proof: proof, discovery: Discovery.new(Repository.at(source)).run)
+      say("\nThe change:\n\n#{patch.text(except: ecosystem.lockfiles)}\nThe pull request would say:\n\n#{proposal.title}\n\n#{proposal.render}\n")
       agreed = @talk.agree?("Open this as a pull request on #{@repository.full_name}?", more: {"d" => -> { say(patch.text) }})
       return say("Kept. Run reanimate #{@repository.full_name} again to open it.") unless agreed
 
-      proposal = Reports::Proposal.new(patch, notes: notes, ecosystem: ecosystem, runs: runs, discovery: Discovery.new(Repository.at(source)).run)
-      address = PullRequest.new(@repository, source: source, draft: draft, patch: patch).open(title: proposal.title, body: proposal.render)
+      @proposing = true
+      address = PullRequest.new(@repository, patch: patch).open(title: proposal.title, body: proposal.render)
+      @proposing = false
       @changes.forget
       say("Opened: #{address}")
     end
@@ -153,22 +169,22 @@ module Reanimator
       return false unless @talk.agree?("A change proven on #{@changes.kept_at.strftime("%-d %B")} was not proposed yet. Use it?")
 
       with_copies do |source, draft|
-        runs = prove_kept(source, draft) or next false
+        proof = prove_kept(source, draft) or next false
 
-        propose(source, draft, ProjectPatch.new(source, draft), @changes.notes, runs)
+        propose(source, ProjectPatch.new(source, draft), @changes.notes, proof)
         true
       end
     end
 
-    # @return [Integer, nil] how often in a row the suite passed with it
+    # @return [Workbench::Attempt, nil]
     def prove_kept(source, draft)
-      ProjectPatch.apply(@changes.file, draft)
+      @changes.apply(draft)
       self.class.refuse_weaker(source, draft)
       say("Proving it once more.")
-      result = Workbench.new(draft, ecosystem: ecosystem, test: suite_command(source)).attempt("the kept change", repeat: true)
-      raise RepositoryError, Reports::Revival::STAGES[result.stage] unless result.passed?
+      proof = Workbench.new(draft, ecosystem: ecosystem, test: suite_command(source)).attempt("the kept change", repeat: true)
+      raise RepositoryError, Reports::Revival::STAGES[proof.stage] unless proof.passed?
 
-      result.runs
+      proof
     rescue RepositoryError => e
       say("That change does not hold any more: #{e.message}")
       nil

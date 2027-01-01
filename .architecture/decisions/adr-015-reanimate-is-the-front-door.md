@@ -1,6 +1,6 @@
 # ADR-015: `reanimate owner/repo`: pick a path, and loops carry it out
 
-- Status: Proposed (second version; the first set up checks and stopped there)
+- Status: Accepted; the first path is built up to the pull request
 - Date: 2026-12-30
 
 ## The product
@@ -137,7 +137,7 @@ report says how often it passed, and never "fixed for good".
 The first version had an option for each stage (`--check`, `--mend`,
 `--open PATCH`), which made a person carry a file between them. The owner
 turned that down: `reanimate owner/repo` is the whole interface. It asks what
-is wanted, does it, and asks once more before anything leaves the machine. A
+is wanted, does it, and asks once more before anything is proposed. A
 proven change is kept before that question (`ProvenChanges`), so a "no" or a
 closed terminal loses nothing, and the next run offers it. Without someone to
 ask, nothing is run (`Conversation`).
@@ -185,11 +185,30 @@ In forks, clearly marked as demonstrations, with their licence and history
 kept. Nothing is opened upstream, published to a registry or presented as a
 successor unless the maintainers ask.
 
+## What the project under repair cannot decide
+
+Two hostile readings of this change, by the agent it uses, found where a
+project could have: a lockfile made into a link, a count kept in a file it can
+write, its suite rewritten while it was installed, and a patch whose text
+named other files than were tested. So:
+
+- Its files are reached only through `ProjectFiles`: by one spelling, without
+  following a link.
+- How often the suite passed is counted by Reanimator. Before each run every
+  file is put back as it would be proposed.
+- What is shown, kept and sent is one comparison of two trees
+  (`ProjectPatch`). No text is parsed to find it.
+- The question to open a pull request comes after the change and the words
+  that would be sent. A private project's text goes to an agent only after an
+  answer given in person, `--yes` or not.
+
+What stays the project's own word is its test output. A project can claim that
+its suite passed, as it can have a suite that checks nothing. The report says
+what was run and what the suite said, not that the code is right.
+
 ## Order
 
-1. `reanimate owner/repo`: diagnosis, the paths, and **revive**, run on the
-   person's machine, up to a pull request they confirm. Test: `slimer`.
-2. The loop file and the kernel around it, with revive and secure moved onto
-   it. The second loop is what shows whether the format is right.
-3. The rest of "bring it back", then the standing schedule.
-4. The other paths, and loops from other repositories.
+The plan is [issue 44](https://github.com/Autogenetica/reanimator/issues/44),
+in the order that bringing back `license_finder` by hand took: who may
+publish, CI as it was, a release that changes nothing, the contributions that
+waited, and only then modernising.

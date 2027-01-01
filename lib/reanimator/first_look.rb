@@ -23,6 +23,8 @@ module Reanimator
     def self.at(repository)
       ecosystem = Ecosystem.in(repository.files).first
       name = ecosystem&.package_name(repository.files, manifest: (ecosystem.key == :rust) ? repository.crate : repository.package)
+      # The name of a private project is not for a registry to hear.
+      ecosystem = nil if repository.private?
       new(repository, published: ecosystem && PublishedPackage.of(ecosystem, name, same: ->(other) { GitHubRepository.same?(other, repository.full_name) }))
     end
 

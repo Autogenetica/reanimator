@@ -34,6 +34,50 @@ $ gem install reanimator
 
 Requires Ruby >= 3.3.
 
+## Bring a project back: `reanimate owner/repo`
+
+```console
+$ reanimate me/widget
+Project: me/widget - Widgets
+
+  Language:  Ruby
+  Activity:  a person last changed it 3.9 years ago
+  Tests:     present
+  CI:        set up, but GitHub holds no result for the newest commit
+  Release:   0.1.2 on RubyGems, 5.9 years ago; 16 changes since then NOT released
+  Waiting:   0 issues, 1 pull request (the oldest from 3.8 years ago), 44 security alerts
+  Works now: not known yet; nothing was run
+
+What do you want for it?
+  1. Bring it back to active development (suggested)
+  ...
+```
+
+One command and a conversation, for Ruby, Rust, and TypeScript or JavaScript.
+It looks, asks what you want, does it, and asks again before anything is
+proposed on GitHub. So far it can carry out the first path up to a pull request; the
+rest is in [issue 44](https://github.com/Autogenetica/reanimator/issues/44).
+
+1. **Look.** One question to GitHub through your own `gh`, and one to the
+   language's registry. Nothing is cloned and nothing of the project is run.
+2. **Find out whether it works.** Its own tests run in Docker containers that
+   hold a copy of it and nothing else of your machine. Installing has the
+   network, as it must, and the tests do not.
+3. **Try what needs no judgement,** which is updating its dependencies.
+4. **Ask your agent for what is left,** `claude` or `codex`, with your own
+   login. It gets the failure and the files it asks for as text, and answers
+   with edits as text. It has no tools, because what it reads is a stranger's.
+   Edits that remove checks or skip tests are refused.
+5. **Prove it** by running the suite up to 60 times from the change alone, and
+   say how often it passed and which tests' own code changed.
+6. **Propose it,** when you say so, as one pull request. A change you do not
+   propose is kept and offered the next time.
+
+It needs Docker, `git` and `gh`. The project's text, such as its source and its
+test output, goes to the agent you use. Containers share the kernel of the
+machine or virtual machine that Docker runs in, so this is for projects you
+would consider running, not for malware.
+
 ## The onboarding path, on the command line
 
 Every command is **read-only by default** and maps to an onboarding stage.

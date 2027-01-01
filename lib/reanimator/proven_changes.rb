@@ -1,10 +1,13 @@
 # frozen_string_literal: true
 
+require "digest"
 require "fileutils"
+require "json"
 
 module Reanimator
   # Changes that were proven and not proposed yet, kept for the next time, so
-  # that no one has to carry a file from one run to another.
+  # that no one has to carry a file from one run to another. Whole files, and
+  # what each was before: a change fits only where nothing moved under it.
   class ProvenChanges
     def self.directory
       state = ENV["XDG_STATE_HOME"].to_s
@@ -13,7 +16,7 @@ module Reanimator
 
     def initialize(repository, directory: self.class.directory)
       @directory = directory
-      @file = File.join(directory, "#{repository.full_name.tr("/", "@")}.patch")
+      @file = File.join(directory, "#{repository.full_name.tr("/", "@")}.json")
     end
 
     attr_reader :file
@@ -22,14 +25,38 @@ module Reanimator
 
     def keep(patch, notes)
       FileUtils.mkdir_p(@directory, mode: 0o700)
-      File.write(@file, "#{notes.map { |note| "- #{note}\n" }.join}\n#{patch.text}", perm: 0o600)
+      files = patch.changes.map { |change| {path: change.path, was: change.was && digest(change.was), now: change.now && [change.now].pack("m0")} }
+      File.write(@file, JSON.pretty_generate(notes: notes, files: files), perm: 0o600)
     end
 
     def forget = FileUtils.rm_f(@file)
 
     def kept_at = File.mtime(@file)
 
-    # What was said of it, above the change itself.
-    def notes = File.read(@file, encoding: "UTF-8").scrub[/\A.*?(?=^diff --git )/m].to_s.lines.grep(/\A- /).map { |line| Printable.line(line.delete_prefix("- ").strip) }
+    def notes = Array(data["notes"]).map { |note| Printable.line(note.to_s) }
+
+    # @raise [RepositoryError] when it does not fit the project as it is now
+    def apply(draft)
+      tree = ProjectFiles.new(draft)
+      files = data.fetch("files")
+      files.each do |file|
+        path = file["path"]
+        raise RepositoryError, "it changes #{path.inspect}, which Reanimator does not propose." if !ProjectFiles.name?(path) || path.match?(Mending::OFF_LIMITS)
+        raise RepositoryError, "#{path} is not what it was." unless file["was"] ? tree.read(path)&.then { |now| digest(now) } == file["was"] : !tree.taken?(path)
+      end
+      files.each { |file| file["now"] ? tree.write(file["path"], file["now"].unpack1("m0")) : tree.delete(file["path"]) }
+    rescue KeyError, TypeError, ArgumentError, NoMethodError
+      raise RepositoryError, "what was kept of it cannot be read."
+    end
+
+    private
+
+    def digest(bytes) = Digest::SHA256.hexdigest(bytes)
+
+    def data
+      JSON.parse(File.read(@file, encoding: "UTF-8")).then { |read| read.is_a?(Hash) ? read : {} }
+    rescue JSON::ParserError, SystemCallError
+      {}
+    end
   end
 end

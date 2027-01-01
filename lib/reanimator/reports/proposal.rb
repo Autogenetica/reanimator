@@ -8,11 +8,11 @@ module Reanimator
     class Proposal
       prepend Lines
 
-      def initialize(patch, notes:, ecosystem:, runs:, discovery:)
+      def initialize(patch, notes:, ecosystem:, proof:, discovery:)
         @patch = patch
         @notes = notes
         @ecosystem = ecosystem
-        @runs = runs
+        @proof = proof
         @discovery = discovery
       end
 
@@ -23,7 +23,7 @@ module Reanimator
           "This project's tests no longer passed with current tools. This change brings them back.", "",
           "**What changed**", "", *@notes.map { |note| "- #{plain(note)}" }, "",
           "**How it was proven**", "",
-          "- Its own test suite passed #{Reports.count(@runs, "time")} in a row on `#{@ecosystem.image}`, in a container without network, from this change alone.",
+          "- Its own test suite#{ran} passed #{Reports.count(@proof.runs, "time")} in a row on `#{@ecosystem.image}`, in a container without network, from this change alone.",
           *untried, *tests, "",
           "Opened with [Reanimator](https://github.com/Autogenetica/reanimator). Closing this pull request is a fine answer."
         ].join(BREAK)
@@ -38,9 +38,18 @@ module Reanimator
         others.empty? ? [] : ["- Not tried: #{others.map { |version| plain(version) }.join(", ")}, which its CI names. Updated dependencies may have left older versions behind."]
       end
 
+      def ran
+        return " (it does not say how many tests it ran)" unless @proof.tests
+
+        " of #{Reports.count(@proof.tests, "test")}#{", #{@proof.skipped} more skipped here," if @proof.skipped.positive?}"
+      end
+
       def tests
-        touched = @patch.files.map(&:first).grep(Reanimator::Mending::TESTS)
-        touched.empty? ? [] : ["- **Please look first at the tests' own code**, which this also changes: #{touched.map { |path| plain(path) }.join(", ")}. They hold no fewer checks and no new skips."]
+        own, deciding = [Reanimator::Mending::TESTS, Reanimator::Mending::RUNS_TESTS].map { |pattern| @patch.paths.grep(pattern).map { |path| plain(path) }.join(", ") }
+        [
+          ("- **Please look first at the tests' own code**, which this also changes: #{own}. No line that checks something was changed or removed. Whether the tests still mean the same is for a person to say." unless own.empty?),
+          ("- This changes files that can decide which tests run: #{deciding}." unless deciding.empty?)
+        ].compact
       end
 
       # Nothing in it is a link, a mention, an image or HTML.

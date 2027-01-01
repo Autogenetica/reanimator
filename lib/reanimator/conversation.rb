@@ -30,10 +30,11 @@ module Reanimator
     end
 
     # @param more [Hash{String=>#call}] other answers, which ask again after
+    # @param in_person [Boolean] whether only an answer given here counts
     # @return [Boolean]
-    def agree?(question, more: {})
-      return true if @yes
-      return false unless anyone?
+    def agree?(question, more: {}, in_person: false)
+      return true if @yes && !in_person
+      return false unless @input.tty?
 
       loop do
         @output.print("#{question} [#{["y", "n", *more.keys].join("/")}]: ")

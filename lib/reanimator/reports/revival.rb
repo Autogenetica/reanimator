@@ -8,6 +8,7 @@ module Reanimator
 
       STAGES = {prepare: "its dependencies could not be updated", install: "it did not install", test: "it installed, and its tests FAILED",
                 unsteady: "its tests pass, but not every time",
+                empty: "its test command succeeded and ran NO test, which shows nothing",
                 passed: "it installed, and its tests passed"}.freeze
 
       def initialize(ecosystem, revival)
@@ -19,7 +20,9 @@ module Reanimator
 
       private
 
-      def attempts = @revival.attempts.map { |attempt| "  #{Reports.glyph(attempt.passed? ? :verified : :failed)} #{attempt.name}: #{STAGES.fetch(attempt.stage)}" }
+      def attempts = @revival.attempts.map { |attempt| "  #{Reports.glyph(attempt.passed? ? :verified : :failed)} #{attempt.name}: #{STAGES.fetch(attempt.stage)}#{left_out(attempt)}" }
+
+      def left_out(attempt) = (attempt.passed? && attempt.skipped.positive?) ? ", but #{attempt.skipped} more were SKIPPED here" : ""
 
       def conclusion
         case @revival.verdict
