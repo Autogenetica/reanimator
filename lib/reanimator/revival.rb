@@ -41,19 +41,16 @@ module Reanimator
     private
 
     def try(name, **options)
-      attempts << @workbench.attempt(name, **options) { |copy| note(copy) }
-    end
-
-    def note(copy)
-      @changed = differing(copy)
-      @lockfiles = @changed.to_h { |file| [file, ProjectFiles.new(copy).read(file)] }
+      attempts << @workbench.attempt(name, **options)
+      note(attempts.last.lockfiles.to_h)
     end
 
     # The lockfiles the project keeps that this changed. One it does not keep
     # is only what installing left behind.
-    def differing(copy)
-      source, changed = [@workbench.source, copy].map { |root| ProjectFiles.new(root) }
-      @ecosystem.lockfiles.select { |file| source.file?(file) && (now = changed.read(file)) && now != source.read(file) }
+    def note(locked)
+      source = ProjectFiles.new(@workbench.source)
+      @lockfiles = locked.reject { |file, content| source.text(file) == content }
+      @changed = @lockfiles.keys
     end
   end
 end

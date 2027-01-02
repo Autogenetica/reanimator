@@ -14,31 +14,50 @@ RSpec.describe Reanimator::Reanimate do
     Reanimator::Conversation.new(input: input, output: StringIO.new, **options)
   end
 
+  let(:sent) { [] }
+
   # What a run says, with the containers, the agent and GitHub stood in for.
-  def run(talk, works: false, permission: "ADMIN", branches: [], published: nil, steady: true, secret: false)
-    data = {"id" => "R", "nameWithOwner" => "me/widget", "viewerPermission" => permission, "isPrivate" => secret, "licenseInfo" => {"spdxId" => "MIT"}, "issues" => {"totalCount" => 0}, "pullRequests" => {"totalCount" => 0, "nodes" => []},
-            "refs" => {"nodes" => branches.map { |name| {"name" => name} }}, "root" => {"entries" => [{"name" => "widget.gemspec"}, {"name" => "test"}]},
+  # It ends in `outcome`.
+  attr_reader :outcome
+
+  def repository(permission: "ADMIN", branches: [], proposal: nil, secret: false, archived: false)
+    data = {"id" => "R", "nameWithOwner" => "me/widget", "viewerPermission" => permission, "isPrivate" => secret, "isArchived" => archived, "licenseInfo" => {"spdxId" => "MIT"}, "issues" => {"totalCount" => 0},
+            "pullRequests" => {"totalCount" => 0, "nodes" => []}, "refs" => {"nodes" => branches.map { |name| {"name" => name} }}, "proposals" => {"nodes" => [proposal].compact},
+            "root" => {"entries" => [{"name" => "widget.gemspec"}, {"name" => "test"}]},
             "defaultBranchRef" => {"name" => "main", "target" => {"oid" => "abc", "history" => {"nodes" => [{"committedDate" => "2023-01-19T00:00:00Z", "messageHeadline" => "x", "author" => {"name" => "Ann"}}]}}}}
-    repository = Reanimator::GitHubRepository.new(data)
     from = project
-    repository.define_singleton_method(:fetch) { |into| into.tap { FileUtils.cp_r(from, into) } }
+    Reanimator::GitHubRepository.new(data).tap { |found| found.define_singleton_method(:fetch) { |into| into.tap { FileUtils.cp_r(from, into) } } }
+  end
+
+  def stand_in(works: false, steady: true, hiccup: false, github: nil)
+    tries = 0
     allow(Reanimator::Workbench).to receive(:new) do |place, **|
       bench = Object.new
       bench.define_singleton_method(:source) { place }
       bench.define_singleton_method(:attempt) do |name, repeat: false, **, &block|
+        tries += 1
         block&.call(place)
-        fixed = works || (File.read(File.join(place, "widget.gemspec")) == "new" && (steady || !repeat))
+        fixed = works || (hiccup && tries > 1) || (File.read(File.join(place, "widget.gemspec")).include?("new") && (steady || !repeat))
         Reanimator::Workbench::Attempt.new(name, fixed ? :passed : :test, "LoadError", repeat ? 60 : 1)
       end
       bench
     end
-    agent = instance_double(Reanimator::TextAgent::Claude, name: "claude", ask: '{"why": "It moved.", "edits": [{"path": "widget.gemspec", "find": "old", "replace": "new"}]}')
+    asked = sent
+    agent = instance_double(Reanimator::TextAgent::Claude, name: "claude")
+    allow(agent).to receive(:ask) { |prompt| asked << prompt and '{"why": "It moved.", "edits": [{"path": "widget.gemspec", "find": "old", "replace": "new"}]}' }
     allow(Reanimator::TextAgent).to receive_messages(any: agent, named: agent)
-    allow(Reanimator::PullRequest).to receive(:new) { |*, **given| instance_double(Reanimator::PullRequest).tap { |request| allow(request).to receive(:open) { |**text| opened << given.merge(text) and "https://github.com/me/widget/pull/1" } } }
+    allow(Reanimator::PullRequest).to receive(:new) do |*, **given|
+      instance_double(Reanimator::PullRequest).tap { |request| allow(request).to receive(:open) { |**text| github ? github.call : opened << given.merge(text) and "https://github.com/me/widget/pull/1" } }
+    end
+  end
+
+  def run(talk, published: nil, works: false, steady: true, hiccup: false, github: nil, **about)
+    stand_in(works: works, steady: steady, hiccup: hiccup, github: github)
     said = StringIO.new
     allow(Reanimator::ActionsSurface).to receive(:print_report) { |text, **| said.puts(text) }
-    look = Reanimator::FirstLook.new(repository, published: published)
-    described_class.new(repository, talk: talk, look: look, changes: Reanimator::ProvenChanges.new(repository, directory: state)).run
+    found = repository(**about)
+    look = Reanimator::FirstLook.new(found, published: published)
+    @outcome = described_class.new(found, talk: talk, look: look, changes: Reanimator::ProvenChanges.new(found, directory: state)).run
     said.string
   end
 
@@ -77,18 +96,34 @@ RSpec.describe Reanimator::Reanimate do
     expect(opened).to eq([])
   end
 
-  it "stops before the work where a change is still open, and where no one can answer" do
-    expect(run(talk("1"), branches: ["bring-back"])).to include("still open there").and satisfy { |text| !text.include?("Finding out") }
+  it "stops before the work where a change is still open, and says what else a branch left there is" do
+    left = ->(**proposal) { run(talk("1"), branches: ["bring-back"], proposal: proposal.transform_keys(&:to_s).then { |given| given unless given.empty? }) }
+    expect(left[state: "OPEN", url: "U"]).to include("still open: U").and satisfy { |text| !text.include?("Finding out") }
+    expect(left[state: "MERGED", url: "U"]).to include("its pull request was merged: U. Delete the branch")
+    expect(left[]).to include("still there, without a pull request. Delete")
+    expect(outcome).to eq(:needs_more)
+  end
+
+  it "stops before the work where nothing could come of it, or no one can answer" do
+    expect(run(talk("1"), archived: true)).to include("It is archived").and satisfy { |text| !text.include?("Finding out") }
+    File.chmod(0o500, state)
+    expect { run(talk("1")) }.to raise_error(Reanimator::RepositoryError, /cannot be written/)
+    File.chmod(0o700, state)
     nobody = Reanimator::Conversation.new(input: StringIO.new, output: StringIO.new)
     expect(run(nobody)).to include("no one to ask").and satisfy { |text| !text.include?("Finding out") }
     expect(run(talk("q"))).not_to include("Finding out")
   end
 
   it "proposes nothing where the user cannot write, and nothing that is not steady" do
-    expect(run(talk("1", "y"), permission: "READ")).to include("cannot write to me/widget", "kept in")
+    text = run(talk("1", "y"), permission: "READ")
+    expect(text).to include("cannot write to me/widget", "git apply")
+    copy = make_repo(files: {"widget.gemspec" => "old"})
+    expect(system("git", "-C", copy, "apply", text[/git apply (\S+)/, 1])).to be(true)
+    expect(File.read(File.join(copy, "widget.gemspec"))).to eq("new")
+    expect(run(talk("y"), permission: "READ")).to satisfy { |again| !again.include?("Asking claude") }
     stub_const("Reanimator::Mending::ROUNDS", 1)
-    expect(run(talk("q", "1", "y"), steady: false)).not_to include("Opened")
-    expect(opened).to eq([])
+    expect(run(talk("n", "1", "y"), steady: false)).not_to include("Opened")
+    expect([opened, outcome]).to eq([[], :needs_more])
   end
 
   it "says that a project which works needs a release, when that is so" do
@@ -97,7 +132,26 @@ RSpec.describe Reanimator::Reanimate do
     expect(run(talk("1"), works: true)).to include("nothing to bring back")
   end
 
+  it "proposes no change that is none, and does not say that it brought anything back by it" do
+    expect(run(talk("1", "y"), hiccup: true)).to include("passed with nothing changed").and satisfy { |text| !text.include?("The pull request would say") }
+    expect(opened).to eq([])
+  end
+
+  it "asks no agent when Docker could not do its part, and keeps what was kept" do
+    run(talk("1", "n"))
+    failing = ->(*) { raise Reanimator::Workbench::Unavailable, "Docker could not run it" }
+    sent.clear
+    ["y", "n"].each do |answer|
+      stand_in
+      found = repository
+      allow(Reanimator::Workbench).to receive(:new) { |*, **| Object.new.tap { |bench| bench.define_singleton_method(:attempt) { |*, **| failing.call } && bench.define_singleton_method(:source) { "" } } }
+      expect { described_class.new(found, talk: talk(answer, "1"), look: Reanimator::FirstLook.new(found), changes: Reanimator::ProvenChanges.new(found, directory: state)).run }.to raise_error(Reanimator::Workbench::Unavailable)
+    end
+    expect([sent, Dir.children(state).grep(/json/).size]).to eq([[], 1])
+  end
+
   it "says which paths are not built, and takes the suggested answers when told to" do
+    expect(run(talk("q"))).to include("Retire it properly (not built yet)")
     expect(run(talk("7"))).to include("\"Retire it properly\" is not built yet")
     expect(run(talk(yes: true))).to include("Opened:")
   end
@@ -107,6 +161,44 @@ RSpec.describe Reanimator::Reanimate do
     [%w[], %w[a/b c/d], %w[a/b --mend], %w[a/b --agent]].each { |arguments| expect { described_class.read(arguments) }.to raise_error(Reanimator::RepositoryError, /Usage/) }
   end
 
+  describe ".start" do
+    def started(*arguments, input: nil, **about)
+      stand_in(**about.slice(:works, :github))
+      found = repository(**about.except(:works, :github))
+      allow(Reanimator::GitHubRepository).to receive(:find).and_return(found)
+      allow(Reanimator::FirstLook).to receive(:at).and_return(Reanimator::FirstLook.new(found))
+      allow(Reanimator::ProvenChanges).to receive(:directory).and_return(state)
+      allow(Reanimator::Conversation).to receive(:new).and_wrap_original { |original, **options| input ? talk(*input, **options) : original.call(input: StringIO.new, output: StringIO.new, **options) }
+      out = StringIO.new
+      allow(Reanimator::ActionsSurface).to receive(:print_report) { |text, **| out.puts(text) }
+      status = begin
+        described_class.start(["me/widget", *arguments])
+        0
+      rescue SystemExit => e
+        e.status
+      end
+      [status, out.string]
+    end
+
+    it "only looks with --look, and goes all the way with --yes" do
+      status, text = started("--look")
+      expect([status, text.include?("What do you want"), text.include?("no one to ask")]).to eq([0, true, false])
+      expect(Reanimator::Workbench).not_to have_received(:new)
+      expect(started.first).to eq(2)
+      status, text = started("--yes")
+      expect([status, text]).to match([0, /Opened:/])
+    end
+
+    it "says where it stands when it is stopped, before, and while it proposes" do
+      expect(started("--yes", github: -> { raise Interrupt })).to match([130, /Stopped\. It was being proposed: a branch named reanimate\/bring-back may be there.*The change is kept/])
+      expect(started("--yes", github: -> { raise Reanimator::RepositoryError, "GitHub refused: x" })).to match([1, /refused: x\n.*may be there/])
+      allow(Reanimator::Mending).to receive(:new).and_raise(Interrupt)
+      FileUtils.rm_f(Dir.glob("#{state}/*"))
+      allow(Reanimator::GitHubRepository).to receive(:find).and_raise(Interrupt)
+      expect { described_class.start(["me/widget"]) }.to raise_error(SystemExit) { |error| expect(error.status).to eq(130) }
+    end
+  end
+
   describe Reanimator::Conversation do
     it "asks again for what is no answer, and takes the end of input for a no" do
       expect(talk("9", "x", "3").choose(%w[a b c], suggested: 0)).to eq(2)
@@ -114,6 +206,7 @@ RSpec.describe Reanimator::Reanimate do
       expect(talk.agree?("ok?")).to be(false)
       expect(talk("").agree?("ok?")).to be(false)
       expect(talk.choose(%w[a], suggested: 0)).to be_nil
+      expect(talk("\xC3", "1").choose(%w[a], suggested: 0)).to eq(0)
     end
   end
 end

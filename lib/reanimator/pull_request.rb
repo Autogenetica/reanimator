@@ -39,7 +39,7 @@ module Reanimator
     private
 
     # Whole files, as they were compared. A change to a link or a program never
-    # gets here: {ProjectPatch} refuses those, and GitHub could not be told.
+    # gets here: {ProjectPatch} refuses those, as GitHub is told no file modes.
     def file_changes
       kept, gone = @patch.changes.partition(&:now)
       {additions: kept.map { |change| {path: change.path, contents: [change.now].pack("m0")} }, deletions: gone.map { |change| {path: change.path} }}

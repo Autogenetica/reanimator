@@ -9,6 +9,7 @@ is briefed, and the catalogues of attack classes earlier rounds found.
 - [`catalogue-confinement.md`](catalogue-confinement.md): executed-check
   confinement, egress and the safety floor.
 - [`catalogue-contract.md`](catalogue-contract.md): reading `.reanimator.yml`.
+- [`catalogue-reanimate.md`](catalogue-reanimate.md): the `reanimate` command.
 - [`catalogue-tooling.md`](catalogue-tooling.md): `bin/ci` and the review
   harnesses, which judge a tree that wants to pass.
 - `script/review/linux`: a throwaway Linux container with an unprivileged

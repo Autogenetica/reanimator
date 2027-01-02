@@ -331,14 +331,19 @@ disclosure timeline.
   or enable automatic merge in v1.
 - **Anti-gaming.** A task that modifies the rules of proof cannot use those
   modified rules to approve itself.
-- **`reanimate` runs projects you do not know in containers.** Each holds one
-  copy of the project and a home of its own, no capability, and limits on
-  memory, processors and processes. Installing has the network, and with it
-  the services your containers can reach; the tests have none. This is
-  Docker's isolation and no more: the kernel is shared with the machine, or
-  virtual machine, that Docker runs in.
+- **`reanimate` runs projects you do not know in containers.** They share one
+  Docker volume with the project and a home of its own, which is removed at the
+  end, and can read, not write, a temporary checkout of it. They have no
+  capability, and limits on memory, processors and processes, but not on disk.
+  Installing has the network, and with it the services your containers can
+  reach, which with some versions of Docker includes those that listen only on
+  your own machine; the tests have none. Docker's proxy settings are not passed
+  on, as they can hold a password. This is Docker's isolation and no more: the
+  kernel is shared with the machine, or virtual machine, that Docker runs in.
 - **Its agent gets text and no tools.** What a project says can still mislead
   its judgement, so its edits are data: applied inside the copy, refused where
-  they change a line that checks something, and judged by the suite. The
-  project's source and test output are sent to the maker of the agent you
-  choose.
+  they remove an assertion of a common kind, and judged by the suite. It does
+  not know every way to check something, so a change to the tests' own code is
+  pointed out to the person who decides. The project's file names, source and
+  test output are sent to the maker of the agent you choose; a private
+  project's only after an answer given in person.

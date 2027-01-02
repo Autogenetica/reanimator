@@ -50,6 +50,7 @@ Project: me/widget - Widgets
 
 What do you want for it?
   1. Bring it back to active development (suggested)
+  2. Keep it working, nothing new (not built yet)
   ...
 ```
 
@@ -58,23 +59,26 @@ It looks, asks what you want, does it, and asks again before anything is
 proposed on GitHub. So far it can carry out the first path up to a pull request; the
 rest is in [issue 44](https://github.com/Autogenetica/reanimator/issues/44).
 
-1. **Look.** One question to GitHub through your own `gh`, and one to the
-   language's registry. Nothing is cloned and nothing of the project is run.
+1. **Look.** It asks GitHub through your own `gh`, and for a public project
+   the language's registry. Nothing is cloned and nothing of the project is run.
 2. **Find out whether it works.** Its own tests run in Docker containers that
    hold a copy of it and nothing else of your machine. Installing has the
-   network, as it must, and the tests do not.
+   network, as it must, and can reach what your containers can, which may
+   include services on your own machine. It does not get a proxy from your
+   Docker settings. The tests have no network.
 3. **Try what needs no judgement,** which is updating its dependencies.
 4. **Ask your agent for what is left,** `claude` or `codex`, with your own
-   login. It gets the failure and the files it asks for as text, and answers
+   login. It is sent, as text, the failure, the names of the project's files,
+   its manifests and test helpers, and any file it then asks for, and answers
    with edits as text. It has no tools, because what it reads is a stranger's.
-   Edits that remove checks or skip tests are refused.
-5. **Prove it** by running the suite up to 60 times from the change alone, and
-   say how often it passed and which tests' own code changed.
+   Edits that remove an assertion or skip a test are refused, where they are of
+   a common kind; any change to the tests' own code is pointed out.
+5. **Prove it** by running the suite from the change alone, 60 times or for a
+   minute and a half, whichever comes first, and say how often it passed.
 6. **Propose it,** when you say so, as one pull request. A change you do not
-   propose is kept and offered the next time.
+   propose is kept in `~/.local/state/reanimate` and offered the next time.
 
-It needs Docker, `git` and `gh`. The project's text, such as its source and its
-test output, goes to the agent you use. Containers share the kernel of the
+It needs Docker, `git` and `gh`. Containers share the kernel of the
 machine or virtual machine that Docker runs in, so this is for projects you
 would consider running, not for malware.
 

@@ -23,13 +23,26 @@ module Reanimator
 
     def any? = File.file?(@file)
 
-    def keep(patch, notes)
+    # Before the work, since a change that cannot be kept could be lost.
+    # @raise [RepositoryError]
+    def ready!
       FileUtils.mkdir_p(@directory, mode: 0o700)
+      raise RepositoryError, "#{@directory} cannot be written, and a proven change is kept there. Set XDG_STATE_HOME to a place that can." unless File.writable?(@directory)
+    rescue SystemCallError => e
+      raise RepositoryError, "#{@directory} cannot be made, and a proven change is kept there: #{e.message}"
+    end
+
+    # For someone who cannot propose it, to apply with git.
+    # @return [String]
+    def as_patch(patch) = @file.sub(/json\z/, "patch").tap { |path| File.binwrite(path, patch.for_git, perm: 0o600) }
+
+    def keep(patch, notes)
+      ready!
       files = patch.changes.map { |change| {path: change.path, was: change.was && digest(change.was), now: change.now && [change.now].pack("m0")} }
       File.write(@file, JSON.pretty_generate(notes: notes, files: files), perm: 0o600)
     end
 
-    def forget = FileUtils.rm_f(@file)
+    def forget = FileUtils.rm_f([@file, @file.sub(/json\z/, "patch")])
 
     def kept_at = File.mtime(@file)
 

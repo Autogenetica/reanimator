@@ -13,13 +13,15 @@ module Reanimator
     SHOWN_BYTES = 240_000
     EDITS = 60
     # Files whose change would change what is proven, or run elsewhere.
-    OFF_LIMITS = %r{\A(?:\.git/|\.github/|\.reanimator)|(?:\A|/)CODEOWNERS\z}
-    TESTS = %r{(?:\A|/)(?:tests?|spec|__tests__)/|[._-](?:test|spec)\.\w+\z}
-    CHECKS = /\b(?:assert\w*|refute\w*|expect|should|must_\w+)\b|\b(?:it|test|specify)\b\s*[("']|\bdef test_|#\[test\]/
+    OFF_LIMITS = %r{\A(?:\.git/|\.github/|\.reanimator)|(?:\A|/)CODEOWNERS\z}i
+    TESTS = %r{(?:\A|/)(?:tests?|spec|__tests__)/|[._-](?:test|spec)\.\w+\z}i
+    # The common ways to say what must hold, and to leave a test out. A list,
+    # so not all of them: what a person is told of it says as much.
+    CHECKS = /\b(?:assert\w*|refute\w*|expect\w*|is_expected|are_expected|should\w*|must_\w+|wont_\w+|(?:to|not_to|to_not)\s+\w+|debug_assert\w*)\b|\.(?:to|not|resolves|rejects)[A-Z.]|\b(?:it|test|specify|scenario|example)\b\s*[("'{]|\bdef test_|#\[(?:\w+::)?test\b|#\[should_panic|\bt\.\w+\(/
     # Where tests can live beside the code, and what decides which tests run.
-    HOLDS_TESTS = /#{TESTS}|\.rs\z/
-    RUNS_TESTS = %r{(?:\A|/)(?:Rakefile|\.rspec|package\.json|(?:jest|vitest|ava|karma|playwright)\.config\.\w+|\.mocharc(?:\.\w+)?|Cargo\.toml)\z}
-    SKIPS = /\b(?:skip|xit|xdescribe|xtest|pending)\b|\.(?:skip|only)\b|#\[ignore/
+    HOLDS_TESTS = /#{TESTS}|\.rs\z/i
+    RUNS_TESTS = %r{(?:\A|/)(?:Rakefile|\.rspec|package\.json|(?:jest|vitest|ava|karma|playwright)\.config\.\w+|\.mocharc(?:\.\w+)?|Cargo\.toml)\z}i
+    SKIPS = /\b(?:skip\w*|xit|xdescribe|xcontext|xtest|pending|omit)\b|\.(?:skip|only|todo)\b|#\[ignore|#\[cfg\(|^\s*(?:return|next|exit)\b/
 
     attr_reader :rounds, :notes, :reason, :draft
 
@@ -54,7 +56,8 @@ module Reanimator
         next if complaint || answer["edits"].to_a.empty?
 
         @notes << Printable.line(answer["why"].to_s)
-        failure = attempt("with the agent's edits", @prepare) { |copy| keep_lockfiles(copy) }
+        failure = attempt("with the agent's edits", @prepare)
+        failure.lockfiles.to_h.each { |file, content| @tree.write(file, content) }
         next unless failure.passed?
 
         failure = steady
@@ -73,10 +76,23 @@ module Reanimator
     # @return [Workbench::Attempt, nil] the runs that the change stands on
     attr_reader :proof
 
+    # A check can go on for lines, as `eq(` does: until its brackets close, all
+    # of it counts.
+    # @return [Hash{String=>Integer}]
+    def self.checks_in(text)
+      open = 0
+      text.lines.select { |line|
+        inside = open.positive?
+        counts = inside || line.match?(CHECKS)
+        open = [open + line.count("([{") - line.count(")]}"), 0].max if counts
+        counts && !line.strip.empty?
+      }.map(&:strip).tally
+    end
+
     # Whether a line of a test file that checks something is gone or reads
     # otherwise, or more is skipped. New checks are welcome.
     def self.weaker?(before, after)
-      was, now = [before, after].map { |text| text.lines.grep(CHECKS).map(&:strip).tally }
+      was, now = [before, after].map { |text| checks_in(text) }
       was.any? { |line, count| now[line].to_i < count } || after.scan(SKIPS).size > before.scan(SKIPS).size
     end
 
@@ -87,17 +103,11 @@ module Reanimator
         .tap { |result| @proof = result if result.passed? }
     end
 
-    def attempt(name, prepare, &) = @bench.new(@draft, ecosystem: @ecosystem, test: @test).attempt(name, prepare: prepare, &)
+    def attempt(name, prepare) = @bench.new(@draft, ecosystem: @ecosystem, test: @test).attempt(name, prepare: prepare)
 
     def stop(why)
       @reason = why
       false
-    end
-
-    # An updated lockfile is part of the patch where the project keeps one.
-    def keep_lockfiles(copy)
-      made = ProjectFiles.new(copy)
-      @ecosystem.lockfiles.each { |file| made.read(file)&.then { |content| @tree.write(file, content) } if @tree.file?(file) }
     end
 
     def files = @files ||= @tree.all.select { |path| @tree.file?(path) }
@@ -142,7 +152,7 @@ module Reanimator
       path = edit["path"]
       return "every edit needs a path, and either find and replace or content, as strings." unless well_formed?(edit)
       return "that is not a path inside the project." unless ProjectFiles.name?(path)
-      return "that file may not be changed." if path.match?(OFF_LIMITS) || @ecosystem.lockfiles.include?(path)
+      return "that file may not be changed." if path.match?(OFF_LIMITS) || @ecosystem.lockfiles.any? { |file| file.casecmp?(path) }
       return (@tree.taken?(path) ? "it exists; use find and replace." : nil) unless edit.key?("find")
       return "ask for it with \"need\" before you change it." unless @shown[path] && @tree.file?(path)
 

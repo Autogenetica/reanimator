@@ -16,8 +16,9 @@ module Reanimator
       def render
         return ["Not brought back. #{@mending.reason}", "Nothing was proposed."].join(BREAK) if @mending.reason
 
-        ["Brought back. The suite passed #{Reports.count(@mending.proof.runs, "time")} in a row, in a container the agent had no part in.", "", "What changed:",
-          *@mending.notes.map { |note| "  - #{note}" }, "", "Files:", *@patch.files.map { |path, added, removed| "  - #{path} (+#{added} -#{removed})#{look(path)}" }].join(BREAK)
+        ["Brought back. The suite passed #{Reports.count(@mending.proof.runs, "time")} in a row, in a container the agent had no part in.", "",
+          "What changed:", *@patch.files.map { |path, added, removed| "  - #{path} (+#{added} -#{removed})#{look(path)}" }, "",
+          "#{Reports.account(@mending.notes)}:", *@mending.notes.map { |note| "  - #{note}" }].join(BREAK)
       end
 
       private

@@ -14,14 +14,14 @@ module Reanimator
 
     # @param argv [Array<String>]
     # @param env [Hash] changes to the environment; nil removes a name
-    def run(*argv, input: "", env: {}, chdir: Dir.pwd, seconds: 120)
+    def run(*argv, input: "", env: {}, chdir: Dir.pwd, seconds: 120, limit: LIMIT)
       in_read, in_write = IO.pipe
       out_read, out_write = IO.pipe
       err_read, err_write = IO.pipe
       pid = Process.spawn(env, *argv, in: in_read, out: out_write, err: err_write, chdir: chdir, pgroup: true, close_others: true)
       [in_read, out_write, err_write].each(&:close)
       feeder = Thread.new { feed(in_write, input) }
-      readers = [out_read, err_read].map { |io| Thread.new { take(io) } }
+      readers = [out_read, err_read].map { |io| Thread.new { take(io, limit) } }
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
       status = nil
       until (status = Process.wait2(pid, Process::WNOHANG)&.last)
@@ -62,10 +62,10 @@ module Reanimator
       io.close unless io.closed?
     end
 
-    def take(io)
+    def take(io, limit)
       text = +""
       while (chunk = io.readpartial(65_536))
-        text << chunk if text.bytesize < LIMIT
+        text << chunk if text.bytesize < limit
       end
     rescue IOError # its end, or this one's
       text.force_encoding(Encoding::UTF_8).scrub

@@ -25,6 +25,11 @@ module Reanimator
       new(key: :retire, title: "Retire it properly", loops: %i[last_release registry_notice archive], intent: :retire)
     ].freeze
 
+    # Those that can be carried out so far.
+    BUILT = %i[revive].freeze
+
+    def built? = BUILT.include?(key)
+
     def self.fetch(key) = ALL.find { |path| path.key == key } || raise(KeyError, "no path #{key}")
   end
 end

@@ -23,6 +23,8 @@ module Reanimator
     def stat(path)
       return unless self.class.name?(path)
 
+      return unless exact?(path)
+
       *directories, _ = path.split("/").each_with_index.map { |_, index| path.split("/")[0..index].join("/") }
       return unless directories.all? { |directory| File.lstat(File.join(root, directory)).directory? }
 
@@ -33,8 +35,29 @@ module Reanimator
 
     def file?(path) = !stat(path).nil?
 
-    # Whether anything is there, a link included.
-    def taken?(path) = File.symlink?(File.join(root, path)) || File.exist?(File.join(root, path))
+    # Whether anything is there, a link included, or anything whose name this
+    # machine's disk would take for the same.
+    def taken?(path) = File.symlink?(File.join(root, path)) || File.exist?(File.join(root, path)) || !spelled(path).nil?
+
+    # Whether each part that exists is spelled as the disk has it. On a Mac
+    # `.GitHub` opens `.github`, and a rule about one must not miss the other.
+    def exact?(path) = spelled(path) == path
+
+    # @return [String, nil] the path as the disk has it, nil where it is not
+    def spelled(path)
+      found = path.split("/").inject([]) do |place, part|
+        names = Dir.children(File.join(root, *place))
+        name = names.include?(part) ? part : names.find { |other| folded(other) == folded(part) }
+        break unless name
+
+        [*place, name]
+      end
+      found&.join("/")
+    rescue SystemCallError
+      nil
+    end
+
+    def folded(name) = name.dup.force_encoding(Encoding::UTF_8).scrub.unicode_normalize(:nfd).downcase(:fold)
 
     # @return [String, nil] its bytes, or nil for what is no plain file of the
     #   project, or larger than the limit
@@ -58,13 +81,19 @@ module Reanimator
     def write(path, content)
       raise PolicyViolation, "#{path.inspect} is not a path inside the project." unless self.class.name?(path)
 
-      directory = path.split("/")[0..-2].inject(root) do |place, part|
-        File.join(place, part).tap do |full|
-          Dir.mkdir(full) unless File.symlink?(full) || File.exist?(full)
-          raise PolicyViolation, "#{path.inspect} leads out of the project." unless File.lstat(full).directory?
+      directory = path.split("/")[0..-2].inject("") do |place, part|
+        (place.empty? ? part : "#{place}/#{part}").tap do |here|
+          Dir.mkdir(File.join(root, here)) unless taken?(here)
+          raise PolicyViolation, "#{path.inspect} leads out of the project." unless exact?(here) && File.lstat(File.join(root, here)).directory?
         end
       end
-      File.open(File.join(directory, File.basename(path)), File::WRONLY | File::CREAT | File::TRUNC | File::NOFOLLOW | File::BINARY, 0o644) { |file| file.write(content) }
+      raise PolicyViolation, "#{path.inspect} is there already, and is no plain file of that name." if taken?(path) && !file?(path)
+
+      # Made anew, so that nothing that shared the old one changes with it.
+      place = File.join(root, directory, File.basename(path))
+      mode = File.lstat(place).mode & 0o777 if file?(path)
+      File.unlink(place) if mode
+      File.open(place, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW | File::BINARY, mode || 0o644) { |file| file.write(content) }
     rescue SystemCallError => e
       raise PolicyViolation, "#{path.inspect} could not be written: #{e.class.name.split("::").last}."
     end

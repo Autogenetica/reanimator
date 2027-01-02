@@ -14,15 +14,12 @@ RSpec.describe Reanimator::Mending do
   let(:asked) { [] }
 
   # An agent that answers from a list, and a bench whose runs are given.
-  define_method(:mend) do |answers, runs, failure: failed.call, **options|
+  define_method(:mend) do |answers, runs, failure: failed.call|
     prompts = asked
     agent = Object.new.tap { |object| object.define_singleton_method(:ask) { |prompt| prompts << prompt and answers.shift.then { |answer| answer.is_a?(String) ? answer : JSON.generate(answer) } } }
     bench = Class.new do
       define_method(:initialize) { |*, **| nil }
-      define_method(:attempt) do |*, **, &block|
-        block&.call(options[:copy]) if options[:copy]
-        runs.shift
-      end
+      define_method(:attempt) { |*, **| runs.shift }
     end
     mending = described_class.new(agent, draft: draft, ecosystem: ruby, test: "suite", prepare: "update", bench: bench)
     [mending.run(failure), mending]
@@ -87,6 +84,14 @@ RSpec.describe Reanimator::Mending do
     expect(Dir.children(outside)).to eq([".git"]).or eq([])
   end
 
+  it "knows the common ways to check something, over several lines too" do
+    {"  is_expected.to eq 1\n" => "", "expect(x).to eq(\n  5\n)\n" => "expect(x).to eq(\n  6\n)\n", "is_expected.to eq(\n 5\n )\n" => "is_expected.to be_truthy\n", "#[should_panic]\nfn a(){}\n" => "fn a(){}\n",
+     "t.is(f(1), 2)\n" => "", "assert a\n" => "return\nassert a\n", "expect(a).toBe(1)\n" => "expect(a).toBe(2)\n", "#[tokio::test]\n" => "", "it 'a' do\n" => "xit 'a' do\n", "a.must_equal 1\n" => ""}
+      .each { |before, after| expect(described_class.weaker?(before, after)).to be(true), before }
+    {"class TestCase < MiniTest::Test\n" => "class TestCase < Minitest::Test\n", "assert a\n" => "assert a\nassert b\n", "require 'x'\nassert a\n" => "require 'y'\nassert a\n"}
+      .each { |before, after| expect(described_class.weaker?(before, after)).to be(false), before }
+  end
+
   it "guards tests that live beside the code" do
     File.write(File.join(draft, "lib/a.rs"), "#[test]\nfn a() { assert!(x); }\n")
     mend([{"need" => ["lib/a.rs"]}, edit("lib/a.rs", "assert!(x)", "assert!(true)"), {"give_up" => "x"}], [])
@@ -99,8 +104,8 @@ RSpec.describe Reanimator::Mending do
   end
 
   it "keeps the lockfile that the passing run resolved" do
-    copy = make_repo(files: {"Gemfile.lock" => "new"})
-    mend([edit("widget.gemspec", "x", "y")], [passed.call, passed.call(9)], copy: copy)
+    resolved = Reanimator::Workbench::Attempt.new("x", :passed, "", 1, {"Gemfile.lock" => "new"})
+    mend([edit("widget.gemspec", "x", "y")], [resolved, passed.call(9)])
     expect(read("Gemfile.lock")).to eq("new")
   end
 
@@ -163,8 +168,34 @@ RSpec.describe Reanimator::Mending do
       expect(tree.read("a/b.rb", limit: 0)).to be_nil
       ["Gemfile.lock", "out/new", "a/../../x", ".git/x", "a/b.rb/c"].each { |path| expect { tree.write(path, "changed") }.to raise_error(Reanimator::PolicyViolation), path }
       expect([File.read(File.join(outside, "secret")), Dir.children(outside).sort]).to eq(["TOKEN", Dir.children(outside).sort - ["new"]])
+      File.link(File.join(tree.root, "a/b.rb"), File.join(tree.root, "a/same"))
+      File.chmod(0o755, File.join(tree.root, "a/b.rb"))
+      tree.write("a/b.rb", "z")
+      expect([tree.read("a/same"), tree.read("a/b.rb"), tree.stat("a/b.rb").mode & 0o777]).to eq(["x", "z", 0o755])
       tree.write("new/dir/c.rb", "y")
       expect(tree.all).to include("a/b.rb", "new/dir/c.rb", "out").and satisfy { |paths| paths.none? { |path| path.start_with?("out/", ".git/") } }
+    end
+  end
+
+  describe "another spelling of a path" do
+    # A Mac's disk takes both for the same file; a rule must not miss one.
+    it "is refused for what may not be changed, and for what is there" do
+      FileUtils.mkdir_p(File.join(draft, "spec"))
+      File.write(File.join(draft, "spec/b_spec.rb"), "expect(1).to eq 1\n")
+      [[".GITHUB/workflows/x.yml", "may not be changed"], ["codeowners", "may not be changed"], ["GEMFILE.LOCK", "may not be changed"], ["SPEC/b_spec.rb", "it exists"], ["Widget.gemspec", "it exists"]].each do |path, complaint|
+        mend([{"edits" => [{"path" => path, "content" => "x"}]}, {"give_up" => "x"}], [])
+        expect(asked.last).to include("was not used").and(include(complaint)), path
+      end
+      tree = Reanimator::ProjectFiles.new(draft)
+      expect([tree.read("LIB/a.rb"), tree.read("lib/A.rb"), tree.read("lib/a.rb")]).to eq([nil, nil, "a = 1\n"])
+      expect { tree.write("LIB/new.rb", "x") }.to raise_error(Reanimator::PolicyViolation)
+    end
+
+    it "is looked for again in what would be proposed" do
+      {".github/workflows/x.yml" => "a", "test/a_test.rb" => "b"}.each_key do |path|
+        patch = Reanimator::ProjectPatch.new(make_repo(files: {path => "assert 1\n"}), make_repo(files: {path => "assert 2\n"}))
+        expect { Reanimator::Reanimate.refuse_forbidden(patch) }.to raise_error(Reanimator::RepositoryError, /#{Regexp.escape(path)}/)
+      end
     end
   end
 
@@ -174,7 +205,23 @@ RSpec.describe Reanimator::Mending do
     it "lists what differs, whatever it is called, and writes it down for a person" do
       patch = compared({"lib/a b.rb" => "1\n2\n", "gone" => "x\n", "same" => "s", "q\"é b/x" => "1\n"}, {"lib/a b.rb" => "1\n3\n", "new" => "n\n", "same" => "s", "q\"é b/x" => "2\n"})
       expect(patch.files).to contain_exactly(["lib/a b.rb", 1, 1], ["gone", 0, 1], ["new", 1, 0], ["q\"é b/x", 1, 1])
-      expect(patch.text).to include("--- a/lib/a b.rb\n+++ b/lib/a b.rb\n@@", "+++ (nothing)", "--- (nothing)")
+      expect(patch.text).to include("--- a/lib/a b.rb\t\n+++ b/lib/a b.rb\t\n@@", "+++ #{File::NULL}", "--- #{File::NULL}")
+    end
+
+    it "writes what git applies, whatever the names and the bytes" do
+      was = {"lib/a b.rb" => "1\n2\n", "gone" => "x\n", "q\"é" => "1", "bin" => "\x00\x01", "emptied" => "x"}
+      now = {"lib/a b.rb" => "1\n3\n", "new/one" => "n", "q\"é" => "2", "bin" => "\x00\xFF", "emptied" => "", "blank" => ""}
+      copy = make_repo(files: was)
+      file = File.join(make_repo, "x.patch").tap { |path| File.binwrite(path, compared(was, now).for_git) }
+      expect(system("git", "-C", copy, "apply", file)).to be(true)
+      expect(described_class.new(copy, make_repo(files: now)).paths).to eq([])
+    end
+
+    it "shows a lockfile in a line of its own, and compares no more than it must of a large file" do
+      large = "x" * (Reanimator::ProjectFiles::LIMIT + 1)
+      patch = compared({"l" => "1\n", "large" => large}, {"l" => "2\n", "large" => large})
+      expect(patch.text(except: ["l"])).to eq("l: +1 -1, made by a tool\n")
+      expect { compared({"large" => large}, {"large" => "#{large}y"}) }.to raise_error(Reanimator::RepositoryError, /too large/)
     end
 
     it "refuses what could not be proposed as it is" do
@@ -184,6 +231,7 @@ RSpec.describe Reanimator::Mending do
       run = make_repo(files: {"a" => "1"}).tap { |root| File.chmod(0o755, File.join(root, "a")) }
       expect { described_class.new(make_repo(files: {"a" => "1"}), run) }.to raise_error(Reanimator::RepositoryError, /link or a program/)
       expect { compared({}, {"a\nb" => "1"}) }.to raise_error(Reanimator::RepositoryError)
+      expect(compared({"a\\b" => "1", "x" => "1"}, {"a\\b" => "1", "x" => "2"}).paths).to eq(["x"])
     end
   end
 

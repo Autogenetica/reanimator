@@ -10,22 +10,27 @@ module Reanimator
     QUIET_AFTER = 180 * 86_400
     YEAR = 365.25 * 86_400
 
-    attr_reader :repository, :now, :published
+    attr_reader :repository, :now, :published, :registry
 
     # @param published [PublishedPackage, nil] what its users can install
-    def initialize(repository, published: nil, now: Time.now)
+    # @param registry [Symbol] :asked, :unreachable, or :private where its name
+    #   was not for a registry to hear
+    def initialize(repository, published: nil, registry: :asked, now: Time.now)
       @repository = repository
       @published = published
+      @registry = registry
       @now = now
     end
 
     # With what the registry says, which takes one more question each.
     def self.at(repository)
-      ecosystem = Ecosystem.in(repository.files).first
-      name = ecosystem&.package_name(repository.files, manifest: (ecosystem.key == :rust) ? repository.crate : repository.package)
-      # The name of a private project is not for a registry to hear.
-      ecosystem = nil if repository.private?
-      new(repository, published: ecosystem && PublishedPackage.of(ecosystem, name, same: ->(other) { GitHubRepository.same?(other, repository.full_name) }))
+      return new(repository, registry: :private) if repository.private?
+
+      ecosystem = Ecosystem.in(repository.files).first or return new(repository)
+      name = ecosystem.package_name(repository.files, manifest: (ecosystem.key == :rust) ? repository.crate : repository.package)
+      new(repository, published: PublishedPackage.of(ecosystem, name, same: ->(other) { GitHubRepository.same?(other, repository.full_name) }))
+    rescue PublishedPackage::Unreachable
+      new(repository, registry: :unreachable)
     end
 
     # @return [Integer] changes that its users have not been given
@@ -54,14 +59,14 @@ module Reanimator
     def obstacles
       [
         ("no language Reanimator knows yet was found in its root folder" if ecosystems.empty?),
-        ("it has no tests, so the first job is to write some that pin what it does today" if ecosystems.any? && suite? == false),
+        ("no tests were seen in its root folder; without any, the first job is to write some that pin what it does today" if ecosystems.any? && suite? == false),
         ("it has no licence, so others may not fork and fix it" unless repository.license),
         ("it is archived, and has to be unarchived first" if repository.archived?)
       ].compact
     end
 
-    # @return [CarePath] what to offer first; the owner decides
-    def suggested = CarePath.fetch((activity == :active) ? :assist : :revive)
+    # What to offer first, among what can be done; the owner decides.
+    def suggested = CarePath::ALL.find(&:built?)
 
     def age(time) = now - time
   end

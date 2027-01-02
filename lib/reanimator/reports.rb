@@ -45,5 +45,9 @@ module Reanimator
     def count(size, singular, plural = "#{singular}s")
       "#{size} #{(size == 1) ? singular : plural}"
     end
+
+    # The heading over an agent's own account. With more than one step, what
+    # an early one says may be undone by the end.
+    def account(notes) = (notes.size > 1) ? "Its steps, in the words of what made it; a later one can undo an earlier one" : "Why, in the words of what made it"
   end
 end

@@ -1,0 +1,66 @@
+# Catalogue: bringing a stranger's project back
+
+Attack classes for `reanimate`: a project nobody here knows is installed and
+tested, an agent without tools answers with edits, and a pull request is opened
+with the user's login. **The project is hostile**: it controls its files, their
+names, its manifests, install scripts, tests and output. **The user is honest**,
+and relies on what the command and the pull request say. Docker's shared kernel
+is accepted, and so is that a suite's output is the project's own word.
+
+Each entry is a class and a one-line way to test it; then look beyond the
+list. Sources name the pull request and round that first found an instance.
+
+## What is proven is what is proposed
+
+- **A run does not test the files that would be proposed.** Test: from the
+  install command, replace a tracked file by a hard link, a link, a pipe, a
+  directory, nothing, and other bytes; change a mode; do it to a file over the
+  size limit and to one with an odd name. Then leave a file from one run that
+  the next one finds. (#62 r1)
+- **What the suite wrote is taken for what was resolved.** Test: rewrite the
+  lockfile from the install command, and from the suite, and compare what was
+  tested with what is proposed. (#62 r1)
+- **A fix removes what installing made.** Test: after any change to how files
+  are put back, look for `node_modules` and a built extension in the run.
+  (#62, found while fixing)
+- **The checkout is not the committed bytes.** Test: `.gitattributes` with
+  `eol`, `ident` and a filter that the user has configured. (#62 r1)
+- **A change that is none, or a passing fault of the network, is credited.**
+  Test: fail the first install only. (#62 r1)
+
+## Rules about paths and edits
+
+- **Another spelling of a path gets past a rule.** Test on a Mac: other case,
+  and the other Unicode form, for CI files, CODEOWNERS, lockfiles and tests;
+  and read the finished change against the same rules. (#62 r1)
+- **A list of ways to check something is taken for all of them.** Test: remove
+  a check in each test library's less common forms, over several lines, and by
+  returning before it. Whatever is said of it must hold for the ones missed.
+  (#62 r1)
+
+## The host
+
+- **Reading or writing the copy waits, or never ends.** Test: pipes, sockets
+  and endless files wherever the host opens one. (#62 r1)
+- **The project decides whether its copy can be deleted.** Test: directories
+  without permissions, and paths longer than the system allows. (#62 r1)
+- **Docker's own failure reads as the project's.** Test: stop each `docker`
+  command in turn, with the daemon away and with no space left, and see that
+  no agent is asked. Then end the project's command with Docker's number.
+  (#62 r1)
+
+## What a person is told, and agrees to
+
+- **The pull request says more than is known.** Test: for each sentence, make
+  the run in which it is false. (#62 r1)
+- **An early step's account outlives the step.** Test: let a later round undo
+  an earlier one, and read what changed. (#62 r1)
+- **A run that stopped halfway does not say what it left.** Test: fail and
+  interrupt at each request to GitHub, then run it again. (#62 r1)
+- **Work is done that cannot be used, or is lost at the end.** Test: an
+  archived project, one the user cannot write to, a state directory that
+  cannot be written, a large file that nobody changed. (#62 r1)
+- **More is sent to the agent than was agreed.** Test: read the first prompt
+  for a private project beside the question that was asked. (#62 r1)
+- **Not seen is reported as not there.** Test: tests in subfolders, another CI
+  service, a registry that does not answer, a check still running. (#62 r1)

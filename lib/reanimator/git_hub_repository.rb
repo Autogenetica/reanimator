@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "fileutils"
 require "json"
 
 module Reanimator
@@ -23,6 +24,7 @@ module Reanimator
             history(first: 100) { nodes { committedDate messageHeadline author { name user { login } } } }
           } } }
           refs(refPrefix: "refs/heads/reanimate/", first: 20) { nodes { name } }
+          proposals: pullRequests(headRefName: "#{PullRequest::BRANCH}", first: 1, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { state url } }
           root: object(expression: "HEAD:") { ... on Tree { entries { name type } } }
           workflows: object(expression: "HEAD:.github/workflows") { ... on Tree { entries { name } } }
           package: object(expression: "HEAD:package.json") { ... on Blob { text } }
@@ -95,14 +97,19 @@ module Reanimator
     # project's at work: a clone runs nothing of what it brings.
     # @param into [String] a directory that does not exist yet
     def fetch(into)
-      git = Git.executable(Dir.pwd) or raise RepositoryError, "git was not found."
-      result = Tool.run(git, "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never",
-        "clone", "--quiet", "--depth", "1", "--template=", "--no-recurse-submodules", "--", "https://github.com/#{full_name}.git", into,
-        env: {"GIT_TERMINAL_PROMPT" => "0", "GIT_LFS_SKIP_SMUDGE" => "1"}, seconds: 600)
-      raise RepositoryError, "#{full_name} could not be fetched: #{result.timed_out ? "it took too long" : result.err.lines.last.to_s.strip}" unless result.success?
+      git("clone", "--quiet", "--depth", "1", "--template=", "--no-checkout", "--no-recurse-submodules", "--", "https://github.com/#{full_name}.git", into)
+      unpack(into)
+    end
 
-      fetched = Tool.run(git, *Git::SAFE_CONFIG, "-C", into, "rev-parse", "HEAD").out
-      raise RepositoryError, "#{full_name} changed while it was being read; run this again." unless fetched.strip == head
+    # Writes the files of a clone as the bytes that were committed, since what
+    # is sent back is compared with them: no line ending, keyword or filter
+    # that the project or the user asks for.
+    # @return [String] the same directory
+    def unpack(into)
+      FileUtils.mkdir_p(File.join(into, ".git/info"))
+      File.write(File.join(into, ".git/info/attributes"), "* -text -eol -ident -filter -working-tree-encoding\n")
+      git("-C", into, "checkout", "--quiet", "--force", "HEAD")
+      raise RepositoryError, "#{full_name} changed while it was being read; run this again." unless git("-C", into, "rev-parse", "HEAD").strip == head
 
       into
     end
@@ -120,6 +127,10 @@ module Reanimator
 
     # @return [String] the commit all of this was read at
     def head = @data.dig("defaultBranchRef", "target", "oid")
+
+    # @return [Array(Symbol, String), nil] the state and the address of the
+    #   last pull request from Reanimator's branch
+    def proposal = @data.dig("proposals", "nodes", 0)&.then { |found| [found["state"].to_s.downcase.to_sym, found["url"]] }
 
     # Whether Reanimator already has this branch there.
     def branch?(name) = Array(@data.dig("refs", "nodes")).any? { |ref| "reanimate/#{ref["name"]}" == name }
@@ -154,6 +165,17 @@ module Reanimator
     end
 
     private
+
+    QUIET = {"GIT_TERMINAL_PROMPT" => "0", "GIT_LFS_SKIP_SMUDGE" => "1"}.freeze
+    PLAIN = %w[core.hooksPath=/dev/null protocol.file.allow=never core.autocrlf=false core.attributesFile=/dev/null].flat_map { |setting| ["-c", setting] }.freeze
+
+    def git(*arguments)
+      program = Git.executable(Dir.pwd) or raise RepositoryError, "git was not found."
+      result = Tool.run(program, *Git::SAFE_CONFIG, *PLAIN, *arguments, env: QUIET, seconds: 600)
+      return result.out if result.success?
+
+      raise RepositoryError, "#{full_name} could not be fetched: #{result.timed_out ? "it took too long" : result.err.lines.last.to_s.strip}"
+    end
 
     def commits = Array(@data.dig("defaultBranchRef", "target", "history", "nodes"))
 

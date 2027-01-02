@@ -62,7 +62,7 @@ agent; at most one Docker- or VM-heavy agent at a time. See
 
 ```bash
 bin/setup                                       # bundle install
-bundle exec rake                                # specs + StandardRB (expect 1459 examples, 45 pending on a Mac with Apple container and alpine:latest, 76 without; 1450, 33 pending on Linux as an ordinary user, 31 of them Apple container's)
+bundle exec rake                                # specs + StandardRB (expect 1479 examples, 45 pending on a Mac with Apple container and alpine:latest, 76 without; 1470, 33 pending on Linux as an ordinary user, 31 of them Apple container's)
 bundle exec exe/reanimator baseline . --execute  # prove this repo on itself (on a Mac its bundle checks need --allow-unconfined)
 bundle exec exe/reanimator contract .            # resolved contract, incl. security posture
 bundle exec exe/reanimator drift .               # compare with the committed snapshot (CI does)
@@ -77,6 +77,7 @@ pushing: it tests HEAD merged into a freshly fetched `origin/main`, like a
 commits tested - quote it in the PR when it stands in for hosted CI. It runs
 the Ruby 3.3/3.4 matrix as an unprivileged Linux user with user namespaces
 allowed, self-stewardship and drift, and TruffleHog over the whole history.
+The specs of `reanimate` that need a real container are pending without Docker and `ruby:3.4` already present, as in `bin/ci` (4 more there).
 On Linux the pending specs are the case-insensitive filesystem one, the root one, and the Apple container ones, which need a Mac with `container` running and `alpine:latest` already present (they never pull).
 
 Ruby >= 3.3.0. CI exercises 3.3 and 3.4.
@@ -121,7 +122,9 @@ Each of these was stopped on purpose, not forgotten.
    Separate processes are not a boundary without user and filesystem
    isolation. Confinement has since shipped, in 0.4.0 (ADR-010), but `submit`
    has not been taken up again; when it is, it will require a
-   `repair --propose` run that was *proven* confined (decision 5).
+   `repair --propose` run that was *proven* confined (decision 5). `reanimate`
+   opens pull requests too, but only on an answer to what it has shown
+   (ADR-015); that is not the `submit` rung.
 2. **The rest of §12 isolation.** Denied egress is enforced or refused
    (`EgressControl`, ADR-007), and on Linux executed checks are confined to
    their workspace, given an environment allowlist and held to resource

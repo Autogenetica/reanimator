@@ -64,7 +64,7 @@ RSpec.describe Reanimator::PullRequest do
   end
 
   it "refuses a kept change that was edited to check less" do
-    check = ->(text) { Reanimator::Reanimate.refuse_weaker(make_repo(files: was), make_repo(files: text ? now.merge("test/a_test.rb" => text) : now.except("test/a_test.rb"))) }
+    check = ->(text) { Reanimator::Reanimate.refuse_forbidden(Reanimator::ProjectPatch.new(make_repo(files: was), make_repo(files: text ? now.merge("test/a_test.rb" => text) : now.except("test/a_test.rb")))) }
     expect { check["assert a\nassert b\n"] }.not_to raise_error
     ["", "skip\nassert a\n", "assert true\n", nil].each { |text| expect { check[text] }.to raise_error(Reanimator::RepositoryError, /checks, or skips/), text.inspect }
   end
@@ -72,8 +72,8 @@ RSpec.describe Reanimator::PullRequest do
   it "says how it was proven, what was not tried, and nothing that Markdown would act on" do
     ruby = Reanimator::Ecosystem::ALL.first
     discovery = Reanimator.discover(make_repo(files: {"Gemfile" => "", ".github/workflows/ci.yml" => "on: push\njobs:\n  t:\n    runs-on: x\n    strategy: {matrix: {ruby: ['2.7', '3.4']}}\n    steps: [{run: rake}]\n"}))
-    text = Reanimator::Reports::Proposal.new(patch, notes: ["see [x](http://evil) @someone <img src=x> #12"], ecosystem: ruby, proof: Reanimator::Workbench::Attempt.new("x", :passed, "33 runs, 62 assertions, 0 failures, 0 errors, 2 skips", 60), discovery: discovery).render
-    expect(text).to include("of 31 tests, 2 more skipped here, passed 60 times in a row", "Not tried: 2.7, which", "test/a&#95;test.rb")
+    text = Reanimator::Reports::Proposal.new(patch, notes: ["see [x](http://evil) @someone <img src=x> #12"], ecosystem: ruby, proof: Reanimator::Workbench::Attempt.new("x", :passed, "33 runs, 62 assertions, 0 failures, 0 errors, 2 skips", 60), test: "bundle exec rake test", discovery: discovery).render
+    expect(text).to include("`bundle exec rake test`, of 31 tests, 2 more skipped here, passed 60 times in a row", "- a.rb (+1 -1)", "- new.rb (+1 -0)", "0 lines of it were removed", "Not tried: 2.7, which", "test/a&#95;test.rb")
     expect(text).not_to match(/\]\(http:\/\/evil|@someone|<img| #12/)
   end
 end

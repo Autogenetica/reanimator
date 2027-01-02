@@ -12,16 +12,18 @@ module Reanimator
     # lockfiles - what an update changes
     # places - variables that say where its tools keep things, and the name
     #   of the directory each gets
+    # build - what can be made once for every run of the suite, if anything
     # quiet_retirement - how its registry tells users that a package is done
-    attr_reader :key, :name, :manifests, :tests, :image, :install, :test, :update, :registry, :quiet_retirement, :lockfiles
+    attr_reader :key, :name, :manifests, :tests, :image, :install, :build, :test, :update, :registry, :quiet_retirement, :lockfiles
 
-    def initialize(key:, name:, manifests:, tests:, image:, install:, test:, update:, registry:, quiet_retirement:, lockfiles:, places:)
+    def initialize(key:, name:, manifests:, tests:, image:, install:, test:, update:, registry:, quiet_retirement:, lockfiles:, places:, build: nil)
       @key = key
       @name = name
       @manifests = manifests
       @tests = tests
       @image = image
       @install = install
+      @build = build
       @test = test
       @update = update
       @registry = registry
@@ -36,7 +38,7 @@ module Reanimator
         install: "bundle install", test: "bundle exec rake", update: "bundle update", registry: "RubyGems", quiet_retirement: "a last release that says so",
         lockfiles: %w[Gemfile.lock], places: {"BUNDLE_PATH" => "bundle", "BUNDLE_APP_CONFIG" => "bundle-config"}),
       new(key: :rust, name: "Rust", manifests: [/\ACargo\.toml\z/], tests: %w[tests src], image: "rust:1",
-        install: "cargo fetch", test: "cargo test --workspace", update: "cargo update", registry: "crates.io", quiet_retirement: "a last release that says so",
+        install: "cargo fetch", build: "cargo test --workspace --no-run", test: "cargo test --workspace", update: "cargo update", registry: "crates.io", quiet_retirement: "a last release that says so",
         lockfiles: %w[Cargo.lock], places: {"CARGO_HOME" => "cargo", "CARGO_TARGET_DIR" => "target"}),
       new(key: :node, name: "TypeScript or JavaScript", manifests: [/\Apackage\.json\z/], tests: %w[test tests __tests__ spec src], image: "node:24",
         install: "npm ci", test: "npm test", update: "npm update", registry: "npm", quiet_retirement: "npm deprecate",

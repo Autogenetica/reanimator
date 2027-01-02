@@ -8,6 +8,7 @@ module Reanimator
 
       STAGES = {prepare: "its dependencies could not be updated", install: "it did not install", test: "it installed, and its tests FAILED",
                 unsteady: "its tests pass, but not every time",
+                moved: "installing changes its lockfile, so what was tested is not what would be proposed",
                 empty: "its test command succeeded and ran NO test, which shows nothing",
                 passed: "it installed, and its tests passed"}.freeze
 
@@ -27,7 +28,7 @@ module Reanimator
       def conclusion
         case @revival.verdict
         when :works then ["It works as it is."]
-        when :remedied then ["Updating its dependencies is enough#{": only #{@revival.changed.join(", ")} would change" if @revival.changed.any?}. No code has to."]
+        when :remedied then [@revival.changed.any? ? "Updating its dependencies is enough: only #{@revival.changed.join(", ")} would change. No code has to." : "It passed the second time, and no file of the project had to change for that."]
         else ["It needs a repair. Where it stopped: #{@revival.reason}"]
         end
       end

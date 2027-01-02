@@ -89,20 +89,32 @@ RSpec.describe Reanimator::FirstLook do
 
   it "says what stands in the way of a proven repair" do
     expect(look.obstacles).to eq([])
-    expect(look(files: %w[Gemfile], licenseInfo: nil).obstacles).to match([/no tests/, /no licence/])
+    expect(look(files: %w[Gemfile], licenseInfo: nil).obstacles).to match([/no tests were seen/, /no licence/])
   end
 
   it "claims nothing that it did not see" do
     expect(screen).to include("nothing was run", "holds no result", "3.9 years ago", "3 issues, 1 pull request").and satisfy { |text| !text.include?("security alert") }
     expect(screen(alerts: 44)).to include("44 security alerts")
     expect(screen(checks: "FAILURE")).to include("FAILING")
-    expect(screen(workflows: [])).to match(/CI: +none/)
+    expect(screen(checks: "PENDING")).to include("still running")
+    expect(screen(workflows: [])).to match(/CI: +none seen/)
+    expect(screen(workflows: [], checks: "SUCCESS")).to include("no GitHub workflow; passing at the newest commit, by another service")
+    expect(screen(workflows: [], files: %w[Cargo.toml .travis.yml])).to include("no GitHub workflow; there is a .travis.yml")
+    expect(screen(files: %w[Gemfile])).to match(/Tests: +none seen in its root folder/)
+  end
+
+  it "says that a registry was not asked, or did not answer, and asks none about a private project" do
+    allow(Reanimator::PublishedPackage).to receive(:get).and_raise(Reanimator::PublishedPackage::Unreachable)
+    render = ->(**about) { Reanimator::Reports::FirstLook.new(described_class.at(Reanimator::GitHubRepository.new(described(**about)))).render }
+    expect(render[isPrivate: false]).to include("its registry could not be asked")
+    expect(render[isPrivate: true]).to include("no registry was asked, as it is private")
+    expect(Reanimator::PublishedPackage).to have_received(:get).once
   end
 
   it "offers every path, and suggests one" do
     expect(screen.scan(/^  \d\. /).size).to eq(Reanimator::CarePath::ALL.size)
     expect(screen).to include("1. Bring it back to active development (suggested)")
-    expect(screen(commits: [commit("2026-12-20T00:00:00Z")])).to include("Help me maintain it (suggested)")
+    expect(screen(commits: [commit("2026-12-20T00:00:00Z")])).to include("(suggested)", "Help me maintain it (not built yet)")
   end
 
   it "lets no description forge a line" do
@@ -120,6 +132,22 @@ RSpec.describe Reanimator::FirstLook do
       end
     end
 
+    it "takes the bytes that were committed, whatever line ends, keywords or filters are asked for" do
+      files = {".gitattributes" => "*.rb text eol=crlf\n*.id ident\n*.f filter=mine\n", "x.rb" => "a\nb\n", "y.id" => "$Id$\n", "q.f" => "data\n"}
+      source = make_repo(files: files)
+      ident = %w[-c user.name=a -c user.email=a@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null]
+      system("git", "init", "--quiet", "--template=", source) && system("git", "-C", source, *ident, "add", "--all") && system("git", "-C", source, *ident, "commit", "--quiet", "--message", "x")
+      settings = File.join(make_repo, "config").tap { |path| File.write(path, "[filter \"mine\"]\n\tsmudge = echo SMUDGED\n[core]\n\tautocrlf = true\n") }
+      stub_const("Reanimator::GitHubRepository::QUIET", {"GIT_CONFIG_GLOBAL" => settings})
+      copy = File.join(make_repo, "copy")
+      system("git", "clone", "--quiet", "--template=", "--no-checkout", source, copy)
+      head = `git -C #{source} rev-parse HEAD`.strip
+      about = ->(oid) { described_class.new({"nameWithOwner" => "a/b", "defaultBranchRef" => {"target" => {"oid" => oid}}}) }
+      about[head].unpack(copy)
+      expect(files.keys.to_h { |name| [name, File.binread(File.join(copy, name))] }).to eq(files)
+      expect { about["other"].unpack(copy) }.to raise_error(Reanimator::RepositoryError, /changed while/)
+    end
+
     it "asks for alerts only where they can be read, and does not take a refusal for none" do
       queries = []
       gh = lambda do |query, **|
@@ -135,8 +163,9 @@ RSpec.describe Reanimator::FirstLook do
   end
 
   it "ends with one line and a status when it cannot go on" do
-    allow($stderr).to receive(:puts)
+    said = nil
+    allow(Reanimator::ActionsSurface).to receive(:print_report) { |text, out:| said = [text, out] }
     expect { Reanimator::Reanimate.start(["widget"]) }.to raise_error(SystemExit) { |error| expect(error.status).to eq(1) }
-    expect($stderr).to have_received(:puts).with(/\Areanimate: "widget" is not a GitHub repository/)
+    expect(said).to match([/\Areanimate: "widget" is not a GitHub repository.*\z/, $stderr])
   end
 end

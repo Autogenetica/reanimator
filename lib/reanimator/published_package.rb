@@ -27,6 +27,9 @@ module Reanimator
     BYTES = 30_000_000
     PACKAGE_NAME = %r{\A(?:@[\w.-]+/)?[\w.-]+\z}
 
+    # The registry did not answer, which says nothing of the package.
+    class Unreachable < Error; end
+
     attr_reader :registry, :version, :published_at
 
     def initialize(registry:, version:, published_at:)
@@ -59,13 +62,14 @@ module Reanimator
         http.request_get(uri.request_uri, "User-Agent" => "reanimator") { |answer| break bounded(answer) }
       end
       JSON.parse(body) if body
-    rescue SystemCallError, SocketError, Timeout::Error, OpenSSL::SSL::SSLError, JSON::ParserError
-      nil
+    rescue SystemCallError, SocketError, Timeout::Error, OpenSSL::SSL::SSLError, Net::ProtocolError, JSON::ParserError
+      raise Unreachable, "#{URI(url).host} did not answer"
     end
 
     # @return [String, nil] what was answered, or nil for no answer or too much
     def self.bounded(answer)
-      return unless answer.is_a?(Net::HTTPOK)
+      return if answer.is_a?(Net::HTTPNotFound)
+      raise Unreachable, "the registry answered #{answer.code}" unless answer.is_a?(Net::HTTPOK)
 
       body = +""
       answer.read_body { |part| (body.bytesize > BYTES) ? break : body << part }

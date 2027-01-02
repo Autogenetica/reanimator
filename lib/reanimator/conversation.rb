@@ -22,14 +22,15 @@ module Reanimator
 
       loop do
         @output.print("Choose 1 to #{choices.size}, or q to stop [#{suggested + 1}]: ")
-        answer = @input.gets&.strip
+        answer = heard
         return if answer.nil? || answer.match?(/\Aq/i)
         return suggested if answer.empty?
         return answer.to_i - 1 if answer.match?(/\A\d+\z/) && answer.to_i.between?(1, choices.size)
       end
     end
 
-    # @param more [Hash{String=>#call}] other answers, which ask again after
+    # @param more [Hash{Array(String, String)=>#call}] other answers, by what
+    #   is typed and what it does; the question is asked again after
     # @param in_person [Boolean] whether only an answer given here counts
     # @return [Boolean]
     def agree?(question, more: {}, in_person: false)
@@ -37,13 +38,17 @@ module Reanimator
       return false unless @input.tty?
 
       loop do
-        @output.print("#{question} [#{["y", "n", *more.keys].join("/")}]: ")
-        answer = @input.gets&.strip&.downcase
+        @output.print("#{question} [y/n#{more.keys.map { |key, meaning| "/#{key} to #{meaning}" }.join}]: ")
+        answer = heard&.downcase
         return false if answer.nil? || answer.start_with?("n")
         return true if answer.start_with?("y")
 
-        more[answer]&.call
+        more.find { |(key, _), _| key == answer }&.last&.call
       end
     end
+
+    private
+
+    def heard = @input.gets&.scrub&.strip
   end
 end

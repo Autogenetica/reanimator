@@ -15,11 +15,17 @@ module Reanimator
 
         --agent claude|codex   whose judgement to use; the first one found
         --look                 only look: ask nothing, run nothing
-        --yes                  take the suggested answer to every question,
-                               which opens a pull request where you can write
+        --yes                  take the suggested answer to every question.
+                               Where you can write, that opens a pull request.
+                               It never sends a private project to an agent.
+
+      A change that was proven and not proposed is kept in
+      ~/.local/state/reanimate (or $XDG_STATE_HOME/reanimate) until it is.
+
+      Exits 0 when there is nothing left to do here, 1 when it could not do its
+      work, and 2 when the project still needs something.
     TEXT
-    # The paths that can be carried out so far.
-    BUILT = %i[revive].freeze
+    NEEDS_MORE = 2
 
     def self.start(arguments)
       return ActionsSurface.print_report(USAGE) if arguments.intersect?(%w[--help -h])
@@ -27,12 +33,12 @@ module Reanimator
       name, options = read(arguments)
       reanimate = nil
       reanimate = new(GitHubRepository.find(name), talk: Conversation.new(yes: options[:yes]), agent: options[:agent])
-      reanimate.run(only_look: options[:look])
+      exit NEEDS_MORE if reanimate.run(only_look: options[:look]) == :needs_more
     rescue Interrupt
-      ActionsSurface.print_report("\n#{reanimate&.proposing? ? "Stopped while proposing. Look at the project's branches: one named #{PullRequest::BRANCH} may be there." : "Stopped. Nothing was proposed."}", out: $stderr)
+      ActionsSurface.print_report("\nStopped. #{reanimate&.where_it_stands || "Nothing was proposed."}", out: $stderr)
       exit 130
     rescue Error => e
-      ActionsSurface.print_report(Printable.line("reanimate: #{e.message}"), out: $stderr)
+      ActionsSurface.print_report([Printable.line("reanimate: #{e.message}"), *(reanimate.where_it_stands if reanimate&.proposing?)].join("\n"), out: $stderr)
       exit 1
     end
 
@@ -54,33 +60,65 @@ module Reanimator
       @changes = changes
     end
 
+    # @return [Symbol] :done or :needs_more
     def run(only_look: false)
       show(Reports::FirstLook.new(@look))
-      return if only_look
-      return say("There is no one to ask here, so this is where it stops; --yes takes the suggested answers.") unless @talk.anyone?
-      return say("Its last change is still open there, on the branch #{PullRequest::BRANCH}: https://github.com/#{@repository.full_name}/pulls. Merge or close it, delete the branch, and run this again.") if @repository.branch?(PullRequest::BRANCH)
-      return if @changes.any? && @repository.writable? && offer_kept
+      return :done if only_look
+      return more("There is no one to ask here, so this is where it stops; --yes takes the suggested answers.") unless @talk.anyone?
+      return more("It is archived, so nothing can be proposed there. Unarchive it first, in its settings on GitHub.") if @repository.archived?
+      return more(last_one) if @repository.branch?(PullRequest::BRANCH)
 
-      path = choose_path or return
-      return say("\"#{path.title}\" is not built yet. So far there is: #{BUILT.map { |key| CarePath.fetch(key).title }.join(", ")}.") unless BUILT.include?(path.key)
+      @changes.ready!
+      kept = offer_kept if @changes.any?
+      return kept if kept
+
+      path = choose_path or return :done
+      return more("\"#{path.title}\" is not built yet. So far there is: #{CarePath::ALL.select(&:built?).map(&:title).join(", ")}.") unless path.built?
 
       revive
-    end
-
-    # It may have been edited since it was kept.
-    def self.refuse_weaker(source, draft)
-      weaker = ProjectPatch.new(source, draft).changes.find { |change| change.path.match?(Mending::TESTS) && Mending.weaker?(*[change.was, change.now].map { |bytes| bytes.to_s.dup.force_encoding("UTF-8").scrub }) }
-      raise RepositoryError, "it changes what #{weaker.path} checks, or skips a test." if weaker
     end
 
     # Whether GitHub has been asked to change something.
     def proposing? = @proposing == true
 
+    # What a person has to know when this ends before its end.
+    def where_it_stands
+      kept = "The change is kept, and the next run offers it." if @changes.any?
+      return ["It was being proposed: a branch named #{PullRequest::BRANCH} may be there, with or without a pull request.", kept].compact.join(" ") if proposing?
+
+      ["Nothing was proposed.", kept].compact.join(" ")
+    end
+
+    # The last look at a change, whoever made it: an agent, or a hand on the
+    # file it was kept in.
+    # @raise [RepositoryError]
+    def self.refuse_forbidden(patch)
+      patch.changes.each do |change|
+        raise RepositoryError, "it changes #{change.path}, which Reanimator does not propose." if change.path.match?(Mending::OFF_LIMITS)
+        next unless change.path.match?(Mending::HOLDS_TESTS)
+
+        raise RepositoryError, "it changes what #{change.path} checks, or skips a test." if Mending.weaker?(*[change.was, change.now].map { |bytes| bytes.to_s.dup.force_encoding("UTF-8").scrub })
+      end
+    end
+
     private
+
+    def more(text)
+      say(text)
+      :needs_more
+    end
+
+    # What became of the last change, where its branch is still there.
+    def last_one
+      state, address = @repository.proposal
+      return "Its last change is still open: #{address}. Merge or close it, and run this again." if state == :open
+
+      "The branch #{PullRequest::BRANCH} is still there#{", though its pull request was #{state}: #{address}" if state}#{", without a pull request" unless state}. Delete the branch, and run this again."
+    end
 
     def show(report) = say("\n#{report.render}\n")
 
-    def say(text) = ActionsSurface.print_report(text)
+    def say(text) = ActionsSurface.print_report(text) && nil
 
     def choose_path = @talk.choose(CarePath::ALL.map(&:title), suggested: CarePath::ALL.index(@look.suggested))&.then { |index| CarePath::ALL[index] }
 
@@ -89,7 +127,7 @@ module Reanimator
     # @yieldparam source [String] the project as it is
     # @yieldparam draft [String] a copy to work on
     def with_copies
-      raise RepositoryError, "it has no tests to run. Writing some comes first, and is not built yet." if @look.suite? == false
+      raise RepositoryError, "no tests were seen in its root folder. Writing some comes first, and is not built yet." if @look.suite? == false
 
       Dir.mktmpdir("reanimate-") do |place|
         source = @repository.fetch(File.join(File.realpath(place), "source"))
@@ -106,19 +144,23 @@ module Reanimator
         say("Finding out whether it works. Installing it can take minutes.")
         revival = Revival.new(Workbench.new(source, ecosystem: ecosystem, test: test), ecosystem).run
         show(Reports::Revival.new(ecosystem, revival))
-        next say(released) if revival.verdict == :works
+        next released if revival.verdict == :works
 
         mending = mend(draft, test, revival, agent)
         patch = ProjectPatch.new(source, draft)
+        next more("It passed with nothing changed, so the first try failed for another reason, such as the network. Run this again to be sure.") if patch.empty? && !mending.reason
+
         show(Reports::Mending.new(mending, patch))
-        propose(source, patch, mending.notes, mending.proof) unless mending.reason
+        next :needs_more if mending.reason
+
+        propose(source, patch, mending.notes, mending.proof, test)
       end
     end
 
     def released
-      return "There is nothing to bring back." if @look.unreleased.zero?
+      return say("There is nothing to bring back.") || :done if @look.unreleased.zero?
 
-      "What it needs is a release: #{Reports.count(@look.unreleased, "change")} never reached its users. Making one is not built yet."
+      more("What it needs is a release: #{Reports.count(@look.unreleased, "change")} never reached its users. Making one is not built yet.")
     end
 
     def mend(draft, test, revival, agent)
@@ -137,56 +179,60 @@ module Reanimator
     # What a public project says is public. A private one's goes to the agent's
     # maker only when its owner says so.
     def ask_to_share(agent)
-      say("Asking #{agent.name}, with your login. It is sent the failure and the files it needs as text, and has no tools.")
+      sent = "the failure, the names of its files, its manifests and test helpers, and any file it then asks for"
+      say("Asking #{agent.name}, with your login. It is sent, as text: #{sent}. It has no tools.")
       return unless @repository.private?
 
-      raise RepositoryError, "nothing was sent to #{agent.name}." unless @talk.agree?("#{@repository.full_name} is private. Send it those parts?", in_person: true)
+      raise RepositoryError, "nothing was sent to #{agent.name}." unless @talk.agree?("#{@repository.full_name} is private. Send #{agent.name} that?", in_person: true)
     end
 
     # The change is kept before anyone is asked, so no answer loses it, and
     # the question comes after all of what would be sent.
     # @param proof [Workbench::Attempt]
-    def propose(source, patch, notes, proof)
+    def propose(source, patch, notes, proof, test)
+      self.class.refuse_forbidden(patch)
       @changes.keep(patch, notes)
-      return say("You cannot write to #{@repository.full_name}, so nothing can be proposed there. The change is kept in #{@changes.file}.") unless @repository.writable?
+      unless @repository.writable?
+        say("You cannot write to #{@repository.full_name}, so nothing can be proposed there. To use the change in a fork: git apply #{@changes.as_patch(patch)}")
+        return :done
+      end
 
-      proposal = Reports::Proposal.new(patch, notes: notes, ecosystem: ecosystem, proof: proof, discovery: Discovery.new(Repository.at(source)).run)
+      proposal = Reports::Proposal.new(patch, notes: notes, ecosystem: ecosystem, proof: proof, test: test, discovery: Discovery.new(Repository.at(source)).run)
       say("\nThe change:\n\n#{patch.text(except: ecosystem.lockfiles)}\nThe pull request would say:\n\n#{proposal.title}\n\n#{proposal.render}\n")
-      agreed = @talk.agree?("Open this as a pull request on #{@repository.full_name}?", more: {"d" => -> { say(patch.text) }})
-      return say("Kept. Run reanimate #{@repository.full_name} again to open it.") unless agreed
+      agreed = @talk.agree?("Open this as a pull request on #{@repository.full_name}?", more: {%w[d see\ every\ line] => -> { say(patch.text) }})
+      return say("Kept. Run reanimate #{@repository.full_name} again to open it.") || :done unless agreed
 
       @proposing = true
       address = PullRequest.new(@repository, patch: patch).open(title: proposal.title, body: proposal.render)
       @proposing = false
       @changes.forget
-      say("Opened: #{address}")
+      say("Opened: #{address}") || :done
     end
 
     # A change proven in an earlier run, proven again against the project as
     # it is now.
-    # @return [Boolean] whether that settled this run
+    # @return [Symbol, nil] how this run ended with it, or nil to go on
     def offer_kept
-      return false unless @talk.agree?("A change proven on #{@changes.kept_at.strftime("%-d %B")} was not proposed yet. Use it?")
+      return unless @talk.agree?("A change proven on #{@changes.kept_at.strftime("%-d %B %Y")} was not proposed yet. Use it?")
 
       with_copies do |source, draft|
-        proof = prove_kept(source, draft) or next false
-
-        propose(source, ProjectPatch.new(source, draft), @changes.notes, proof)
-        true
+        proof = prove_kept(source, draft)
+        propose(source, ProjectPatch.new(source, draft), @changes.notes, proof, suite_command(source)) if proof
       end
     end
 
     # @return [Workbench::Attempt, nil]
     def prove_kept(source, draft)
       @changes.apply(draft)
-      self.class.refuse_weaker(source, draft)
+      self.class.refuse_forbidden(ProjectPatch.new(source, draft))
       say("Proving it once more.")
       proof = Workbench.new(draft, ecosystem: ecosystem, test: suite_command(source)).attempt("the kept change", repeat: true)
       raise RepositoryError, Reports::Revival::STAGES[proof.stage] unless proof.passed?
 
       proof
     rescue RepositoryError => e
-      say("That change does not hold any more: #{e.message}")
+      @changes.forget
+      say("That change does not hold any more, so it was dropped: #{e.message}")
       nil
     end
 

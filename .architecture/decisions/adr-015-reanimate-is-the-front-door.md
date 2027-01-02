@@ -93,7 +93,7 @@ Each brought a case the others would have hidden:
 
 - `mojombo/chronic` (Ruby): 128 open issues, a last RubyGems release in 2013.
 - `ogham/dog` (Rust): tests live inside the source, so none can be seen
-  without a run, and there is no CI.
+  without a run, and its CI is a file for a service that no longer runs it.
 - `rough-stuff/rough-notation` (TypeScript): its test script is npm's
   placeholder. There is nothing to prove a repair with, so the first job is to
   write tests that pin what it does today.
@@ -119,8 +119,8 @@ in their tests' own setup, which must be allowed and always be named: the rule
 is "no less is proven", not "no test file changes".
 
 Installing runs a stranger's code with the network, and testing runs it
-without (`Workbench`). Both are containers with one copy mounted, no
-capability, limits, and nothing else of the machine.
+without (`Workbench`). Both are containers without capabilities, with limits,
+and with nothing else of the machine.
 
 ### What mending showed (2026-12-30)
 
@@ -187,15 +187,25 @@ successor unless the maintainers ask.
 
 ## What the project under repair cannot decide
 
-Two hostile readings of this change, by the agent it uses, found where a
-project could have: a lockfile made into a link, a count kept in a file it can
-write, its suite rewritten while it was installed, and a patch whose text
-named other files than were tested. So:
+Hostile readings of this change found where a project could have: a lockfile
+made into a link, a count kept in a file it can write, its suite rewritten
+while it was installed, and a patch whose text named other files than were
+tested. So:
 
-- Its files are reached only through `ProjectFiles`: by one spelling, without
-  following a link.
-- How often the suite passed is counted by Reanimator. Before each run every
-  file is put back as it would be proposed.
+- It is installed in a Docker volume, never in a directory of the user's
+  machine. An earlier version mounted such a directory and put files back in it
+  before each run; hard links, pipes, modes and large files all got past that,
+  and a project could keep it from being deleted.
+- Each run of the suite gets a container of its own, a fresh copy of what
+  installing left, and over it every file as it would be proposed, made anew.
+  Files that installing added stay, as they would for anyone who installs it.
+  If that cannot be done, or installing changes a lockfile that would be
+  proposed, nothing is proven.
+- The project as it would be proposed is mounted for reading only.
+- Its files are reached by the host only through `ProjectFiles`: by the one
+  spelling the disk has, without following a link.
+- How often the suite passed is counted by Reanimator.
+- A failure of Docker is no verdict on the project, and asks no agent.
 - What is shown, kept and sent is one comparison of two trees
   (`ProjectPatch`). No text is parsed to find it.
 - The question to open a pull request comes after the change and the words
@@ -205,6 +215,15 @@ named other files than were tested. So:
 What stays the project's own word is its test output. A project can claim that
 its suite passed, as it can have a suite that checks nothing. The report says
 what was run and what the suite said, not that the code is right.
+
+## Beside the paused `submit` rung
+
+`reanimator repair` still writes nothing, and `submit` stays paused: it would
+open pull requests unattended, trusting what an earlier process left. Here a
+person sees the change and the words, and answers, in the process that proved
+it. No code of the project has run in that process, nor can it reach it: the
+containers hold neither the login nor the state directory. `--yes` gives that
+answer beforehand, and is the person's to give.
 
 ## Order
 
