@@ -8,6 +8,9 @@ module Reanimator
     class Proposal
       prepend Lines
 
+      LONGEST = 400
+      FILES = 100
+
       def initialize(patch, notes:, ecosystem:, proof:, test:, discovery:)
         @patch = patch
         @notes = notes
@@ -22,16 +25,21 @@ module Reanimator
       def render
         [
           "This project's tests no longer passed with current tools. This change brings them back.", "",
-          "**What changed**", "", *@patch.files.map { |path, added, removed| "- #{plain(path)} (+#{added} -#{removed})" }, "",
+          "**What changed**", "", *files, "",
           *(@notes.any? ? ["**#{Reports.account(@notes)}**", "", *@notes.map { |note| "- #{plain(note)}" }, ""] : []),
           "**How it was proven**", "",
-          "- Its own test suite, `#{@test.tr("`", "'")}`,#{ran} passed #{Reports.count(@proof.runs, "time")} in a row on `#{@ecosystem.image}`, in a container without network, from this change alone.",
+          "- Its own test suite, #{plain(@test)},#{ran} passed #{Reports.count(@proof.runs, "time")} in a row on `#{@ecosystem.image}`, in a container without network, from this change alone.",
           *untried, *tests, "",
           "Opened with [Reanimator](https://github.com/Autogenetica/reanimator). Closing this pull request is a fine answer."
         ].join(BREAK)
       end
 
       private
+
+      def files
+        listed = @patch.files.map { |path, added, removed| "- #{plain(path)} (+#{added} -#{removed})" }
+        (listed.size > FILES) ? [*listed.first(FILES), "- and #{listed.size - FILES} more"] : listed
+      end
 
       # What this proves nothing about.
       def untried
@@ -51,17 +59,26 @@ module Reanimator
       end
 
       def tests
-        own, deciding = [Reanimator::Mending::TESTS, Reanimator::Mending::RUNS_TESTS].map { |pattern| @patch.paths.grep(pattern).map { |path| plain(path) }.join(", ") }
+        own, deciding = [test_code, @patch.paths.grep(Reanimator::Mending::RUNS_TESTS)].map { |paths| paths.first(FILES).map { |path| plain(path) }.join(", ") }
         [
           ("- **Please look first at the tests' own code**, which this also changes: #{own}. #{Reports.count(removed, "line")} of it #{(removed == 1) ? "was" : "were"} removed or replaced. Reanimator refuses edits that remove the common kinds of assertion, and does not know every kind." unless own.empty?),
           ("- This changes files that can decide which tests run: #{deciding}." unless deciding.empty?)
         ].compact
       end
 
-      def removed = @patch.files.sum { |path, _, gone| path.match?(Reanimator::Mending::TESTS) ? gone : 0 }
+      def removed = @patch.files.sum { |path, _, gone| test_code.include?(path) ? gone : 0 }
 
-      # Nothing in it is a link, a mention, an image or HTML.
-      def plain(text) = Printable.line(text).gsub(/[\\`*_\[\]<>#@!|&]/) { |mark| "&##{mark.ord};" }
+      def test_code = @test_code ||= @patch.changes.select { |change| Reanimator::Mending.test_code?(change.path, change.was) }.map(&:path)
+
+      # A code span, since GitHub finds mentions, issues and addresses in text
+      # even where their marks are escaped, and in code it finds none.
+      def plain(text)
+        line = Printable.visible(Printable.line(text)).strip
+        line = "#{line[0, LONGEST]}..." if line.length > LONGEST
+        fence = "`" * (line.scan(/`+/).map(&:length).max.to_i + 1)
+        line = " #{line} " if line.start_with?("`") || line.end_with?("`")
+        line.empty? ? "(nothing)" : "#{fence}#{line}#{fence}"
+      end
     end
   end
 end

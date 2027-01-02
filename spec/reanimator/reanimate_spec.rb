@@ -96,6 +96,19 @@ RSpec.describe Reanimator::Reanimate do
     expect(opened).to eq([])
   end
 
+  it "keeps a change whose next proof fails, as the network or an unlucky order can do that" do
+    run(talk("1", "n"))
+    text = run(talk("y", "q"), steady: false)
+    expect(text).to include("did not pass this time", "It is kept").and satisfy { |said| !said.include?("dropped") }
+    expect(Dir.children(state).grep(/json/).size).to eq(1)
+  end
+
+  it "says before the work that a lockfile marked as a program could not be proposed" do
+    File.write(File.join(project, "Gemfile.lock"), "x")
+    File.chmod(0o755, File.join(project, "Gemfile.lock"))
+    expect { run(talk("1")) }.to raise_error(Reanimator::RepositoryError, /Gemfile.lock is marked as a program/)
+  end
+
   it "stops before the work where a change is still open, and says what else a branch left there is" do
     left = ->(**proposal) { run(talk("1"), branches: ["bring-back"], proposal: proposal.transform_keys(&:to_s).then { |given| given unless given.empty? }) }
     expect(left[state: "OPEN", url: "U"]).to include("still open: U").and satisfy { |text| !text.include?("Finding out") }

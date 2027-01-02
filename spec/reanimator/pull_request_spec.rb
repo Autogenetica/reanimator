@@ -36,6 +36,23 @@ RSpec.describe Reanimator::PullRequest do
     expect(calls).to eq([])
   end
 
+  # GitHub finds mentions, issues and addresses even where their marks are
+  # escaped, but not in code, so all of it is one code span.
+  it "keeps an agent's words and a project's names in code that they cannot end, and short" do
+    report = Reanimator::Reports::Proposal.allocate
+    plain = ->(text) { report.send(:plain, text) }
+    expect(plain["ask @octocat, Fixes GH-1"]).to eq("`ask @octocat, Fixes GH-1`")
+    expect(plain["a ``` @b `"]).to eq("```` a ``` @b ` ````")
+    expect(plain["`@b"]).to eq("`` `@b ``")
+    expect(plain["a\n\n@b\u202Ec"]).to eq("`a @b<U+202E>c`")
+    expect([plain[""], plain[" "], plain["x" * 9_000].length < 500]).to eq(["(nothing)", "(nothing)", true])
+  end
+
+  it "asks GitHub for nothing when what it would say is too long" do
+    expect { propose(repository, body: "x" * 70_000) }.to raise_error(Reanimator::RepositoryError, /longer than GitHub takes/)
+    expect(calls).to eq([])
+  end
+
   describe Reanimator::ProvenChanges do
     let(:kept) { described_class.new(repository, directory: make_repo) }
 
@@ -50,6 +67,11 @@ RSpec.describe Reanimator::PullRequest do
         expect { kept.apply(untouched) }.to raise_error(Reanimator::RepositoryError, /is not what it was/)
         expect(File.read(File.join(untouched, "a.rb"))).to eq(files["a.rb"])
       end
+    end
+
+    it "keeps them in the account's own home where HOME leads nowhere certain" do
+      stub_const("ENV", ENV.to_h.except("XDG_STATE_HOME").merge("HOME" => "rel"))
+      expect(described_class.directory).to eq(File.join(Etc.getpwuid.dir, ".local/state/reanimate"))
     end
 
     it "takes nothing from a file that was tampered with" do
@@ -73,7 +95,6 @@ RSpec.describe Reanimator::PullRequest do
     ruby = Reanimator::Ecosystem::ALL.first
     discovery = Reanimator.discover(make_repo(files: {"Gemfile" => "", ".github/workflows/ci.yml" => "on: push\njobs:\n  t:\n    runs-on: x\n    strategy: {matrix: {ruby: ['2.7', '3.4']}}\n    steps: [{run: rake}]\n"}))
     text = Reanimator::Reports::Proposal.new(patch, notes: ["see [x](http://evil) @someone <img src=x> #12"], ecosystem: ruby, proof: Reanimator::Workbench::Attempt.new("x", :passed, "33 runs, 62 assertions, 0 failures, 0 errors, 2 skips", 60), test: "bundle exec rake test", discovery: discovery).render
-    expect(text).to include("`bundle exec rake test`, of 31 tests, 2 more skipped here, passed 60 times in a row", "- a.rb (+1 -1)", "- new.rb (+1 -0)", "0 lines of it were removed", "Not tried: 2.7, which", "test/a&#95;test.rb")
-    expect(text).not_to match(/\]\(http:\/\/evil|@someone|<img| #12/)
+    expect(text).to include("`bundle exec rake test`, of 31 tests, 2 more skipped here, passed 60 times in a row", "- `a.rb` (+1 -1)", "- `new.rb` (+1 -0)", "0 lines of it were removed", "Not tried: `2.7`, which", "`test/a_test.rb`", "- `see [x](http://evil) @someone <img src=x> #12`")
   end
 end

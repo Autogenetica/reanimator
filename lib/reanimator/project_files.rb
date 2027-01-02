@@ -12,7 +12,7 @@ module Reanimator
 
     attr_reader :root
 
-    def initialize(root) = @root = File.realpath(root)
+    def initialize(root) = @root = File.realpath(root).dup.force_encoding(Encoding::UTF_8)
 
     # @return [Boolean] whether this is how a file of the project is spelled
     def self.name?(path)
@@ -46,7 +46,7 @@ module Reanimator
     # @return [String, nil] the path as the disk has it, nil where it is not
     def spelled(path)
       found = path.split("/").inject([]) do |place, part|
-        names = Dir.children(File.join(root, *place))
+        names = names_in(File.join(root, *place))
         name = names.include?(part) ? part : names.find { |other| folded(other) == folded(part) }
         break unless name
 
@@ -100,15 +100,38 @@ module Reanimator
 
     def delete(path) = (File.unlink(File.join(root, path)) if file?(path))
 
+    def program?(path) = stat(path)&.then { |found| !(found.mode & 0o111).zero? }
+
+    # Whether a new file can be made there: what there is of its directories
+    # are directories, spelled as on the disk, and no part is too long.
+    def room_for?(path)
+      parts = path.split("/")
+      return false if path.bytesize > 1_000 || parts.any? { |part| part.bytesize > 200 }
+
+      (1...parts.size).map { |size| parts.first(size).join("/") }.select { |place| taken?(place) }
+        .all? { |place| exact?(place) && File.lstat(File.join(root, place)).directory? }
+    end
+
     # Every entry that is no directory, links among them, without following any.
     # @return [Array<String>]
-    def all(place = "")
-      Dir.children(File.join(root, place)).sort.flat_map do |name|
+    def all = entries.map(&:first)
+
+    # The plain files among them, under names that can be written down.
+    # @return [Array<String>]
+    def files = entries.select { |path, found| found.file? && self.class.name?(path) }.map(&:first)
+
+    private
+
+    # Read as UTF-8 whatever the locale says, as everything beside them is.
+    def names_in(directory) = Dir.children(directory, encoding: Encoding::UTF_8)
+
+    def entries(place = "")
+      names_in(File.join(root, place)).sort.flat_map do |name|
         next [] if name == ".git"
 
         path = place.empty? ? name : "#{place}/#{name}"
         found = File.lstat(File.join(root, path))
-        found.directory? ? all(path) : [path]
+        found.directory? ? entries(path) : [[path, found]]
       end
     end
   end

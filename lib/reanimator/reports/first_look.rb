@@ -44,8 +44,6 @@ module Reanimator
         (@look.activity == :archived) ? "archived; #{said}" : said
       end
 
-      # Files of CI services that say nothing to GitHub's own.
-      ELSEWHERE = %w[.travis.yml .circleci appveyor.yml .appveyor.yml .gitlab-ci.yml azure-pipelines.yml Jenkinsfile .drone.yml].freeze
       RESULTS = {success: "passing at the newest commit", failure: "FAILING at the newest commit", error: "FAILING at the newest commit",
                  pending: "still running at the newest commit", expected: "waiting to run at the newest commit"}.freeze
 
@@ -53,7 +51,7 @@ module Reanimator
         result = RESULTS[@repository.checks]
         return result || "set up, but GitHub holds no result for the newest commit" if @repository.workflows.any?
 
-        elsewhere = @repository.files & ELSEWHERE
+        elsewhere = @repository.files & Reanimator::Mending::OTHER_CI
         return "no GitHub workflow; #{result}, by another service" if result
 
         elsewhere.any? ? "no GitHub workflow; there is a #{elsewhere.join(" and a ")}" : "none seen"

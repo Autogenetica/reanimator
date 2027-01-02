@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "digest"
+require "etc"
 require "fileutils"
 require "json"
 
@@ -11,8 +12,12 @@ module Reanimator
   class ProvenChanges
     def self.directory
       state = ENV["XDG_STATE_HOME"].to_s
-      File.join(state.start_with?("/") ? state : File.join(Dir.home, ".local/state"), "reanimate")
+      File.join(state.start_with?("/") ? state : File.join(home, ".local/state"), "reanimate")
     end
+
+    # HOME can be empty or lead nowhere certain; the account's own does not.
+    def self.home = ENV["HOME"].to_s.start_with?("/") ? ENV["HOME"] : Etc.getpwuid.dir
+    private_class_method :home
 
     def initialize(repository, directory: self.class.directory)
       @directory = directory

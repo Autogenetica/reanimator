@@ -58,13 +58,23 @@ module Reanimator
     # @raise [RepositoryError] with what GitHub said, when it did not
     def self.mutate(query, **variables)
       out, err = Tool.run(tool, "api", "graphql", "--input", "-", input: JSON.generate(query: query, variables: variables)).to_a
-      answer = JSON.parse(out)
-      raise RepositoryError, "GitHub refused: #{answer["errors"].map { |error| error["message"] }.join("; ")}" if answer["errors"]
+      answer = read(out, err)
+      raise RepositoryError, "GitHub refused: #{complaints(answer)}" if answer["errors"]
+      raise RepositoryError, "GitHub's answer could not be read." unless answer["data"].is_a?(Hash)
 
-      answer.fetch("data")
-    rescue JSON::ParserError, KeyError
+      answer["data"]
+    end
+
+    # @return [Hash]
+    def self.read(out, err)
+      answer = JSON.parse(out)
+      answer.is_a?(Hash) ? answer : raise(JSON::ParserError, "no mapping")
+    rescue JSON::ParserError
       raise RepositoryError, "gh could not reach GitHub: #{err.to_s.lines.first.to_s.strip}"
     end
+
+    def self.complaints(answer) = Array(answer["errors"]).map { |error| error.is_a?(Hash) ? error["message"] : error }.join("; ")
+    private_class_method :read, :complaints
 
     def self.tool
       Git.trusted_path(Dir.pwd).map { |dir| File.join(dir, "gh") }.find { |path| File.file?(path) && File.executable?(path) } ||
@@ -75,10 +85,11 @@ module Reanimator
     # Runs the user's gh, never one that a repository could supply through PATH.
     def self.gh(query, **variables)
       out, err = Tool.run(tool, "api", "graphql", "-f", "query=#{query}", *variables.flat_map { |key, value| ["-f", "#{key}=#{value}"] }).to_a
-      answer = JSON.parse(out)
-      answer.dig("data", "repository")&.then { |found| found unless answer["errors"] } || raise(RepositoryError, "GitHub could not show that repository: #{Array(answer["errors"]).first.to_h["message"] || err.lines.first.to_s.strip}")
-    rescue JSON::ParserError
-      raise RepositoryError, "gh could not reach GitHub: #{err.to_s.lines.first.to_s.strip}"
+      answer = read(out, err)
+      found = answer["data"]["repository"] if answer["data"].is_a?(Hash) && !answer["errors"]
+      return found if found.is_a?(Hash)
+
+      raise RepositoryError, "GitHub could not show that repository: #{complaints(answer)[/.+/] || err.to_s.lines.first.to_s.strip}"
     end
 
     # @param given [String] owner/repo
@@ -143,7 +154,7 @@ module Reanimator
     def open_issues = @data.dig("issues", "totalCount")
     def open_pull_requests = @data.dig("pullRequests", "totalCount")
     def oldest_pull_request = time(@data.dig("pullRequests", "nodes", 0, "createdAt"))
-    def release = @data["latestRelease"]&.then { |release| [release["tagName"], time(release["publishedAt"])] }
+    def release = @data["latestRelease"]&.then { |release| [release["tagName"], time(release["publishedAt"])] if release["publishedAt"] }
     def files = Array(@data.dig("root", "entries")).map { |entry| entry["name"] }
     def workflows = Array(@data.dig("workflows", "entries")).map { |entry| entry["name"] }.grep(/\.ya?ml\z/)
     def package = @data.dig("package", "text")
@@ -166,7 +177,7 @@ module Reanimator
 
     private
 
-    QUIET = {"GIT_TERMINAL_PROMPT" => "0", "GIT_LFS_SKIP_SMUDGE" => "1"}.freeze
+    QUIET = {**Git::NO_REPOSITORY, "GIT_TERMINAL_PROMPT" => "0", "GIT_LFS_SKIP_SMUDGE" => "1"}.freeze
     PLAIN = %w[core.hooksPath=/dev/null protocol.file.allow=never core.autocrlf=false core.attributesFile=/dev/null].flat_map { |setting| ["-c", setting] }.freeze
 
     def git(*arguments)

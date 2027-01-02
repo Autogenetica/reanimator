@@ -7,6 +7,8 @@ module Reanimator
   # where the user's login is.
   class PullRequest
     BRANCH = "reanimate/bring-back"
+    # GitHub takes 65,536 characters, and says so only after the branch is made.
+    LONGEST = 65_000
 
     REFERENCE = "mutation($repository: ID!, $name: String!, $oid: GitObjectID!) { createRef(input: {repositoryId: $repository, name: $name, oid: $oid}) { ref { id } } }"
     COMMIT = "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }"
@@ -26,6 +28,8 @@ module Reanimator
     def open(title:, body:)
       raise RepositoryError, "You cannot write to #{@repository.full_name}, so nothing was proposed." unless @repository.writable?
       raise RepositoryError, "#{@repository.full_name} already has a branch #{BRANCH}. Finish or delete that one first." if @repository.branch?(BRANCH)
+
+      raise RepositoryError, "what the pull request would say is longer than GitHub takes." if body.length > LONGEST
 
       changes = file_changes
       head = @repository.head

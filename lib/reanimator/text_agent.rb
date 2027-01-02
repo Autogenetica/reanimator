@@ -85,7 +85,11 @@ module Reanimator
         (listed.select { |line| line.last == "true" }.map(&:first) | MUST_BE_OFF)
       end
 
-      def read(_out, answer) = File.read(answer, Tool::LIMIT, encoding: "UTF-8").to_s.scrub
+      def read(_out, answer)
+        File.read(answer, Tool::LIMIT, encoding: "UTF-8").to_s.scrub
+      rescue SystemCallError
+        raise Unusable, "#{name} said that it was done and left no answer."
+      end
     end
   end
 end

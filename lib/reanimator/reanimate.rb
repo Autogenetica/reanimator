@@ -95,7 +95,8 @@ module Reanimator
     def self.refuse_forbidden(patch)
       patch.changes.each do |change|
         raise RepositoryError, "it changes #{change.path}, which Reanimator does not propose." if change.path.match?(Mending::OFF_LIMITS)
-        next unless change.path.match?(Mending::HOLDS_TESTS)
+        raise RepositoryError, "it changes #{change.path}, which only its own tool may write." if change.path.match?(Mending::LOCKFILES) && Ecosystem::ALL.none? { |ecosystem| ecosystem.lockfiles.include?(change.path) }
+        next unless Mending.guarded?(change.path, change.was)
 
         raise RepositoryError, "it changes what #{change.path} checks, or skips a test." if Mending.weaker?(*[change.was, change.now].map { |bytes| bytes.to_s.dup.force_encoding("UTF-8").scrub })
       end
@@ -132,6 +133,9 @@ module Reanimator
       Dir.mktmpdir("reanimate-") do |place|
         source = @repository.fetch(File.join(File.realpath(place), "source"))
         draft = File.join(File.dirname(source), "draft")
+        odd = ecosystem.lockfiles.find { |file| ProjectFiles.new(source).program?(file) }
+        raise RepositoryError, "#{odd} is marked as a program, so a change to it could not be proposed. Take that mark away first (chmod -x)." if odd
+
         FileUtils.cp_r(source, draft)
         yield source, draft
       end
@@ -227,9 +231,10 @@ module Reanimator
       self.class.refuse_forbidden(ProjectPatch.new(source, draft))
       say("Proving it once more.")
       proof = Workbench.new(draft, ecosystem: ecosystem, test: suite_command(source)).attempt("the kept change", repeat: true)
-      raise RepositoryError, Reports::Revival::STAGES[proof.stage] unless proof.passed?
+      return proof if proof.passed?
 
-      proof
+      # It may be the network, or an unlucky order, so that alone costs nothing.
+      say("It did not pass this time: #{Reports::Revival::STAGES[proof.stage]}. It is kept, and the next run offers it again.")
     rescue RepositoryError => e
       @changes.forget
       say("That change does not hold any more, so it was dropped: #{e.message}")

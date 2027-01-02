@@ -24,11 +24,12 @@ module Reanimator
     # @return [Array<Array(String, Integer, Integer)>] path, lines added, lines removed
     def files = changes.map { |change| [change.path, *counted(change)] }
 
-    # As git writes it, to be read by a person.
+    # As git writes it, to be read by a person, with what could not be seen
+    # written out.
     # @param except [Array<String>] paths to leave to a line of their own
     def text(except: [])
       brief, full = changes.partition { |change| except.include?(change.path) }
-      [*brief.map { |change| "#{change.path}: +#{counted(change).join(" -")}, made by a tool\n" }, (diff(full) if full.any?)].compact.join("\n")
+      [*brief.map { |change| "#{change.path}: +#{counted(change).join(" -")}, made by a tool\n" }, (Printable.visible(diff(full, "--text")) if full.any?)].compact.join("\n")
     end
 
     # All of it, for `git apply`.
@@ -63,7 +64,7 @@ module Reanimator
     end
 
     def body(change)
-      written([change.with(path: "file")]) { |place| git_diff(place)[/^@@.*/m].to_s }
+      written([change.with(path: "file")]) { |place| git_diff(place, "--text")[/^@@.*/m].to_s }
     end
 
     def diff(changes, *options) = written(changes) { |place| git_diff(place, *options) }
@@ -82,7 +83,7 @@ module Reanimator
 
     def git_diff(place, *options)
       git = Git.executable(Dir.pwd) or raise RepositoryError, "git was not found."
-      shown = Tool.run(git, *Git::SAFE_CONFIG, "-c", "core.quotePath=false", "diff", "--no-index", "--no-prefix", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", *options, "--", "a", "b", chdir: place)
+      shown = Tool.run(git, *Git::SAFE_CONFIG, "-c", "core.quotePath=false", "diff", "--no-index", "--no-prefix", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", *options, "--", "a", "b", chdir: place, env: Git::ALONE)
       raise RepositoryError, "the change could not be shown." unless [0, 1].include?(shown.code)
 
       shown.out

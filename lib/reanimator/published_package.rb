@@ -62,18 +62,18 @@ module Reanimator
         http.request_get(uri.request_uri, "User-Agent" => "reanimator") { |answer| break bounded(answer) }
       end
       JSON.parse(body) if body
-    rescue SystemCallError, SocketError, Timeout::Error, OpenSSL::SSL::SSLError, Net::ProtocolError, JSON::ParserError
-      raise Unreachable, "#{URI(url).host} did not answer"
+    rescue SystemCallError, SocketError, Timeout::Error, OpenSSL::SSL::SSLError, IOError, Net::ProtocolError, Net::HTTPBadResponse, Net::HTTPHeaderSyntaxError, URI::Error, JSON::ParserError
+      raise Unreachable, "#{url} did not answer"
     end
 
-    # @return [String, nil] what was answered, or nil for no answer or too much
+    # @return [String, nil] what was answered, or nil where there is no such package
     def self.bounded(answer)
       return if answer.is_a?(Net::HTTPNotFound)
       raise Unreachable, "the registry answered #{answer.code}" unless answer.is_a?(Net::HTTPOK)
 
       body = +""
       answer.read_body { |part| (body.bytesize > BYTES) ? break : body << part }
-      body if body.bytesize <= BYTES
+      (body.bytesize <= BYTES) ? body : raise(Unreachable, "the registry answered with too much")
     end
     private_class_method :bounded
   end

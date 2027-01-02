@@ -111,6 +111,16 @@ RSpec.describe Reanimator::FirstLook do
     expect(Reanimator::PublishedPackage).to have_received(:get).once
   end
 
+  it "takes a registry that hangs up, or answers with nonsense or too much, for one that did not answer" do
+    [EOFError, Net::HTTPBadResponse, URI::InvalidURIError, SocketError].each do |error|
+      allow(Net::HTTP).to receive(:start).and_raise(error)
+      expect { Reanimator::PublishedPackage.get("https://example.com/x") }.to raise_error(Reanimator::PublishedPackage::Unreachable), error.name
+    end
+    stub_const("Reanimator::PublishedPackage::BYTES", 3)
+    answer = Net::HTTPOK.new("1.1", "200", "OK").tap { |given| given.define_singleton_method(:read_body) { |&part| 3.times { part.call("xx") } } }
+    expect { Reanimator::PublishedPackage.send(:bounded, answer) }.to raise_error(Reanimator::PublishedPackage::Unreachable, /too much/)
+  end
+
   it "offers every path, and suggests one" do
     expect(screen.scan(/^  \d\. /).size).to eq(Reanimator::CarePath::ALL.size)
     expect(screen).to include("1. Bring it back to active development (suggested)")
@@ -146,6 +156,35 @@ RSpec.describe Reanimator::FirstLook do
       about[head].unpack(copy)
       expect(files.keys.to_h { |name| [name, File.binread(File.join(copy, name))] }).to eq(files)
       expect { about["other"].unpack(copy) }.to raise_error(Reanimator::RepositoryError, /changed while/)
+    end
+
+    it "says so when GitHub answers in a shape it never gives" do
+      answers = ["null", "[]", '"x"', "5", '{"data":"x"}', '{"errors":"boom"}', '{"errors":["boom"]}', '{"data":{"repository":[]}}', "", "<html>"]
+      answers.each do |answer|
+        allow(Reanimator::Tool).to receive(:run).and_return(Reanimator::Tool::Result.new(answer, "down", false, false))
+        allow(described_class).to receive(:tool).and_return("gh")
+        expect { described_class.find("me/widget") }.to raise_error(Reanimator::RepositoryError), answer
+        expect { described_class.mutate("mutation") }.to raise_error(Reanimator::RepositoryError), answer unless answer.include?("repository")
+      end
+      expect(described_class.new(described(latestRelease: {"tagName" => "v1", "publishedAt" => nil})).release).to be_nil
+    end
+
+    it "touches no repository that the environment names" do
+      mine = make_repo(files: {"f" => "one"})
+      ident = %w[-c user.name=a -c user.email=a@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null]
+      [%w[init --quiet --template=], %w[add f], [*ident, "commit", "--quiet", "--message", "x"]].each { |command| system("git", "-C", mine, *command) }
+      copy = File.join(make_repo, "copy")
+      system("git", "clone", "--quiet", "--template=", "--no-checkout", mine, copy)
+      head = `git -C #{mine} rev-parse HEAD`.strip
+      File.write(File.join(mine, "f"), "staged")
+      system("git", "-C", mine, "add", "f")
+      names = {"GIT_DIR" => File.join(mine, ".git"), "GIT_INDEX_FILE" => File.join(mine, ".git/index")}
+      names.each { |name, place| ENV[name] = place }
+      described_class.new({"nameWithOwner" => "a/b", "defaultBranchRef" => {"target" => {"oid" => head}}}).unpack(copy)
+      names.each_key { |name| ENV.delete(name) }
+      expect([`git -C #{mine} show :f`, File.read(File.join(copy, "f"))]).to eq(%w[staged one])
+    ensure
+      names&.each_key { |name| ENV.delete(name) }
     end
 
     it "asks for alerts only where they can be read, and does not take a refusal for none" do

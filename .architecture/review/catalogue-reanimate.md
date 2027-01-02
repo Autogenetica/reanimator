@@ -37,6 +37,12 @@ list. Sources name the pull request and round that first found an instance.
   a check in each test library's less common forms, over several lines, and by
   returning before it. Whatever is said of it must hold for the ones missed.
   (#62 r1)
+- **A file is not known for what it is by its name.** Test: put a test, a
+  lockfile and a CI file of every service under the names and in the folders
+  ordinary projects use, and change each. (#62 r2)
+- **An edit that is accepted cannot be proposed.** Test: a file that is a
+  program, a path under a file, a name too long; the agent must be told at
+  once, before the work. (#62 r2)
 
 ## The host
 
@@ -62,5 +68,24 @@ list. Sources name the pull request and round that first found an instance.
   cannot be written, a large file that nobody changed. (#62 r1)
 - **More is sent to the agent than was agreed.** Test: read the first prompt
   for a private project beside the question that was asked. (#62 r1)
+- **The person approves something other than what they see.** Test: NUL, a lone
+  CR, U+2028, zero-width and direction-changing characters in an edit, and git
+  settings of the user's that change a diff. (#62 r2)
+- **Text that is escaped still acts where it is rendered.** Test: put
+  mentions, `GH-1`, addresses and hashes through GitHub's own renderer
+  (`gh api markdown`), not only through a pattern over the source. (#62 r2)
 - **Not seen is reported as not there.** Test: tests in subfolders, another CI
   service, a registry that does not answer, a check still running. (#62 r1)
+
+## What answers
+
+- **An outside program answers in a shape it never gives.** Test: make `gh`,
+  the registry and the agent print nothing, `null`, a list, and far too much,
+  hang up, and succeed without an answer. (#62 r2)
+- **The user's environment points git elsewhere.** Test: export `GIT_DIR` and
+  `GIT_INDEX_FILE` of a repository with staged work, run, and look at it.
+  (#62 r2)
+- **A limit of GitHub's is met halfway.** Test: text longer than it takes; no
+  branch may be made first. (#62 r2)
+- **Project text ends the marks it is quoted in.** Test: print the prompt's
+  own closing mark. (#62 r2)

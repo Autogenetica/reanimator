@@ -9,7 +9,15 @@ module Reanimator
   module Printable
     CONTROL = /[\x00-\x08\x0B-\x1F\x7F\u0080-\u009F]/
 
+    # What a terminal or a browser does not show, or shows in another order
+    # than it is read. CR too, which ends a line for some languages.
+    HIDDEN = /[\r\u00AD\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]|#{CONTROL}/
+
     module_function
+
+    # Text that a person is to judge: what would not be seen is written out.
+    # @return [String]
+    def visible(text) = text.dup.force_encoding(Encoding::UTF_8).scrub("<?>").gsub(HIDDEN) { |char| format("<U+%04X>", char.ord) }
 
     # @param text [String, nil]
     # @return [String, nil]
