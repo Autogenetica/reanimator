@@ -24,10 +24,13 @@ module Reanimator
       readers = [out_read, err_read].map { |io| Thread.new { take(io, limit) } }
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
       status = nil
+      pause = 0.001
       until (status = Process.wait2(pid, Process::WNOHANG)&.last)
         break if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
 
-        sleep 0.05
+        # Most of what is asked ends at once, and some of it takes minutes.
+        sleep pause
+        pause = [pause * 1.5, 0.05].min
       end
       timed_out = status.nil?
       finish(pid, timed_out)
