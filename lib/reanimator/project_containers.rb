@@ -44,24 +44,15 @@ module Reanimator
     # Cleaning up is not interrupted: a signal that comes then waits for it.
     # @yieldparam containers [ProjectContainers] until the block ends
     def self.open(engine, ecosystem)
-      containers = new(engine, ecosystem)
-      cleaning = false
-      held = nil
-      before = SIGNALS.to_h { |name| [name, trap(name) { cleaning ? held = name : raise_signal(name) }] }
-      before.select { |_, action| action == "IGNORE" }.each { |name, action| trap(name, action) }
-      containers.start
-      yield containers
-    ensure
-      cleaning = true
-      containers&.remove
-      before&.each { |name, action| trap(name, action || "DEFAULT") }
-      raise_signal(held) if held
+      HeldSignals.during do |signals|
+        containers = new(engine, ecosystem)
+        containers.start
+        yield containers
+      ensure
+        signals.hold
+        containers&.remove
+      end
     end
-
-    SIGNALS = %w[INT TERM HUP].freeze
-
-    def self.raise_signal(name) = raise((name == "INT") ? Interrupt.new : SignalException.new(name))
-    private_class_method :raise_signal
 
     # @param ecosystem [Ecosystem] for its image, and where its tools keep things
     def initialize(engine, ecosystem)
