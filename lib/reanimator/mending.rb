@@ -10,6 +10,8 @@ module Reanimator
   # and shows it the next failure, until the suite passes or the rounds end.
   class Mending
     ROUNDS = 10
+    # How often it may be told one thing before a person is.
+    SAME = 3
     FILE_BYTES = 40_000
     SHOWN_BYTES = 240_000
     EDITS = 60
@@ -21,12 +23,17 @@ module Reanimator
     OFF_LIMITS = %r{\A(?:\.git/|\.github/|\.reanimator|(?:#{OTHER_CI.map { |name| Regexp.escape(name) }.join("|")})(?:/|\z))|(?:\A|/)(?:CODEOWNERS|\.gitattributes|\.gitmodules)\z}i
     # Made by a tool, in any language and folder.
     LOCKFILES = %r{(?:\A|/)(?:[^/]*gemfile\.lock|gems\.locked|Cargo\.lock|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|deno\.lock|composer\.lock|poetry\.lock|Pipfile\.lock|uv\.lock|go\.sum)\z}i
-    TESTS = %r{(?:\A|/)(?:tests?|specs?|__tests__|e2e|features|cypress)/|(?:\A|/)(?:tests?|specs?)(?:[._-][^/]*)?\z|[._-](?:tests?|specs?)\.\w+\z}i
+    TESTS = %r{(?:\A|/)(?:tests?|specs?|__tests__|e2e|cypress)/|\Afeatures/|\.feature\z|(?:\A|/)(?:tests?|specs?)(?:[._-][^/]*)?\z|[._-](?:tests?|specs?)\.\w+\z}i
     # A test that lives in a file of another name.
-    TEST_CODE = /(?<![.\w])(?:describe|it|test|expect|assert\w*)\(|^\s*assert_\w+/
+    TEST_CODE = /(?<![.\w])(?:(?:describe|it|test)\(\s*["'`]|expect\()|^\s*assert_\w+/
     # The common ways to say what must hold, and to leave a test out. A list,
     # so not all of them: what a person is told of it says as much.
-    CHECKS = /\b(?:assert\w*|refute\w*|expect\w*|is_expected|are_expected|should\w*|must_\w+|wont_\w+|(?:to|not_to|to_not)\s+\w+|debug_assert\w*)\b|\.(?:to|not|resolves|rejects)[A-Z.]|\b(?:it|test|specify|scenario|example)\b\s*[("'{]|\bdef test_|#\[(?:\w+::)?test\b|#\[should_panic|\bt\.\w+\(/
+    CHECKS = /(?<![:\w])(?:assert\w*|refute\w*|expect\w*|is_expected|are_expected|should\w*|must_\w+|wont_\w+|debug_assert\w*)\b|\.(?:to|not_to|to_not)\b|\.(?:to|not|resolves|rejects)[A-Z.]|\b(?:it|test|specify|scenario|example)\b\s*[("'{]|\bdef test_|#\[(?:\w+::)?test\b|#\[should_panic|\bt\.\w+\(/
+    # Source that holds its tests too, as Rust's does: only what nothing but a
+    # test says.
+    SOURCE_CHECKS = /\b(?:debug_)?assert\w*!|#\[(?:\w+::)?test\b|#\[should_panic/
+    SOURCE_SKIPS = /#\[ignore|#\[cfg\(/
+    COMMENT = %r{\A\s*(?:#(?!\[)|//)}
     # Where tests can live beside the code, and what decides which tests run.
     HOLDS_TESTS = /#{TESTS}|\.rs\z/i
     RUNS_TESTS = %r{(?:\A|/)(?:Rakefile|\.rspec|package\.json|(?:jest|vitest|ava|karma|playwright)\.config\.\w+|\.mocharc(?:\.\w+)?|Cargo\.toml)\z}i
@@ -54,7 +61,7 @@ module Reanimator
     #   container, from what would be proposed and nothing else
     def run(failure)
       first_files(failure).each { |path| show(path) }
-      complaint = nil
+      complaint = refused = nil
       while (@rounds += 1) <= ROUNDS
         answer = parse(@agent.ask(prompt(failure, complaint)))
         return stop("The agent asked for a person: #{Printable.line(answer["give_up"])}") if answer["give_up"]
@@ -62,6 +69,8 @@ module Reanimator
         wanted = answer["need"].to_a.select { |path| show(path) }
         complaint = apply(answer["edits"].to_a)
         complaint ||= "You sent no edits and asked for no file that exists." if answer["edits"].to_a.empty? && wanted.empty?
+        refused = (complaint && complaint == refused&.first) ? [complaint, refused.last + 1] : [complaint, 1]
+        return stop("The agent's answers could not be used. The last: #{Printable.line(complaint)}") if complaint && (refused.last == SAME || @rounds == ROUNDS)
         next if complaint || answer["edits"].to_a.empty?
 
         @notes << Printable.line(answer["why"].to_s)[0, NOTE]
@@ -94,11 +103,11 @@ module Reanimator
     # A check can go on for lines, as `eq(` does: until its brackets close, all
     # of it counts.
     # @return [Hash{String=>Integer}]
-    def self.checks_in(text)
+    def self.checks_in(text, pattern = CHECKS)
       open = 0
       text.lines.select { |line|
         inside = open.positive?
-        counts = inside || line.match?(CHECKS)
+        counts = inside || (line.match?(pattern) && !line.match?(COMMENT))
         open = [open + line.count("([{") - line.count(")]}"), 0].max if counts
         counts && !line.strip.empty?
       }.map(&:strip).tally
@@ -106,9 +115,12 @@ module Reanimator
 
     # Whether a line of a test file that checks something is gone or reads
     # otherwise, or more is skipped. New checks are welcome.
-    def self.weaker?(before, after)
-      was, now = [before, after].map { |text| checks_in(text) }
-      was.any? { |line, count| now[line].to_i < count } || after.scan(SKIPS).size > before.scan(SKIPS).size
+    # @param path [String, nil] to tell a test file from source with tests in it
+    def self.weaker?(before, after, path: nil)
+      source = path&.end_with?(".rs") && !path.match?(TESTS)
+      checks, skips = source ? [SOURCE_CHECKS, SOURCE_SKIPS] : [CHECKS, SKIPS]
+      was, now = [before, after].map { |text| checks_in(text, checks) }
+      was.any? { |line, count| now[line].to_i < count } || after.scan(skips).size > before.scan(skips).size
     end
 
     private
@@ -129,7 +141,7 @@ module Reanimator
 
     def first_files(failure)
       mentioned = files.select { |path| failure.output.to_s.include?(path) }
-      (files.reject { |path| path.include?("/") }.select { |path| @ecosystem.manifest_in([path]) } + files.grep(/(?:test|spec)_helper|helper\.rb\z/) + mentioned).uniq.first(12)
+      (files.reject { |path| path.include?("/") }.select { |path| @ecosystem.manifest_in([path]) } + files.select { |path| path.match?(TESTS) && path.match?(/helper\.\w+\z/) } + mentioned).uniq.first(12)
     end
 
     def show(path)
@@ -150,7 +162,7 @@ module Reanimator
 
         changes[edit["path"]] = edit.key?("find") ? (changes[edit["path"]] || @shown[edit["path"]]).sub(edit["find"]) { edit["replace"] } : edit["content"]
       end
-      weaker = changes.find { |path, text| self.class.guarded?(path, @shown[path]) && weaker?(@shown[path].to_s, text) }
+      weaker = changes.find { |path, text| self.class.guarded?(path, @shown[path]) && self.class.weaker?(@shown[path].to_s, text, path: path) }
       return "Nothing was changed. #{weaker.first}: a line that checks something would be changed or gone, or a test skipped." if weaker
       return "Nothing was changed. That is more text than one change may hold." if changes.any? { |_, text| text.bytesize > FILE_BYTES * 2 }
 
@@ -192,8 +204,6 @@ module Reanimator
       wanted = edit.key?("find") ? %w[path find replace] : %w[path content]
       wanted.all? { |key| edit[key].is_a?(String) && edit[key].valid_encoding? }
     end
-
-    def weaker?(before, after) = self.class.weaker?(before, after)
 
     def parse(answer)
       data = JSON.parse(answer[/\{.*\}/m].to_s)

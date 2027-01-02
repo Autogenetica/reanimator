@@ -48,18 +48,29 @@ module Reanimator
 
     # @return [Boolean, nil] whether there is a suite, nil when unseen
     def suite?
+      return if ecosystems.empty?
+
       known = ecosystems.map { |ecosystem| ecosystem.suite?(repository.files, package: repository.package) }
       return true if known.include?(true)
 
       known.include?(nil) ? nil : false
     end
 
+    # Where tests were looked for, when none were seen.
+    def without_tests = "no tests were seen #{searched}"
+
+    def searched = (ecosystems.first&.key == :node) ? "in the scripts of its package.json" : "in its root folder"
+
+    # @return [String, nil] what installs it, where Reanimator cannot use that
+    def other_tool = ecosystems.first&.other_tool(repository.files)
+
     # What stands between this project and a repair that can be proven.
     # @return [Array<String>]
     def obstacles
       [
         ("no language Reanimator knows yet was found in its root folder" if ecosystems.empty?),
-        ("no tests were seen in its root folder; without any, the first job is to write some that pin what it does today" if ecosystems.any? && suite? == false),
+        ("#{without_tests}; without any, the first job is to write some that pin what it does today" if ecosystems.any? && suite? == false),
+        ("it is installed with #{other_tool}, which Reanimator cannot use yet" if other_tool),
         ("it has no licence, so others may not fork and fix it" unless repository.license),
         ("it is archived, and has to be unarchived first" if repository.archived?)
       ].compact

@@ -78,6 +78,15 @@ list. Sources name the pull request and round that first found an instance.
   cannot be written, a large file that nobody changed. (#62 r1)
 - **More is sent to the agent than was agreed.** Test: read the first prompt
   for a private project beside the question that was asked. (#62 r1)
+  Read it with a failure that names files, too. (#62 r3)
+- **A key pressed earlier answers a later question.** Test: in a
+  pseudo-terminal, type `y` during the work. (#62 r3)
+- **The change is not needed.** Test: let the project pass unchanged by the
+  time its change is proposed, minutes or weeks later. (#62 r3)
+- **An ordinary project is taken for a broken one.** Test: the usual layouts of
+  each language: no lockfile, another tool's, tests in other places. (#62 r3)
+- **The reason given is not the reason.** Test: have every edit refused, and
+  read why it stopped. (#62 r3)
 - **The person approves something other than what they see.** Test: NUL, a lone
   CR, U+2028, zero-width and direction-changing characters in an edit, and git
   settings of the user's that change a diff. (#62 r2)

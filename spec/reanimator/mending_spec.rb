@@ -98,6 +98,23 @@ RSpec.describe Reanimator::Mending do
       .each { |before, after| expect(described_class.weaker?(before, after)).to be(false), before }
   end
 
+  it "takes ordinary source for what it is" do
+    {"return y();\n" => ["x();\n", "src/main.rs"], "let a = b.unwrap_or_default();\n" => ["let a = b.expect(\"x\");\n", "src/main.rs"],
+     "c.syntax = [:should, :expect]\n" => ["c.syntax = :should\n", "spec/spec_helper.rb"], "require 'z'\n" => ["# needed to load y\nrequire 'z'\n", "test/a_test.rb"]}
+      .each { |after, (before, path)| expect(described_class.weaker?(before, after, path: path)).to be(false), after }
+    expect(described_class.weaker?("assert!(a);\n", "// assert!(a);\n", path: "src/main.rs")).to be(true)
+    expect(described_class.weaker?("# assert a\n", "", path: "test/a.rb")).to be(false)
+    expect(described_class.test_code?("src/features/cart.ts", "assert(a)\nexport const b = 1\n")).to be(false)
+    expect(described_class.test_code?("features/cart.rb", "")).to be(true)
+  end
+
+  it "stops, and says why, when the agent keeps sending what cannot be used" do
+    answers = Array.new(10) { edit("test/a_test.rb", "assert a", "assert b") }
+    done, mending = mend(answers, [])
+    expect([done, asked.size]).to eq([false, 4]).or eq([false, 3])
+    expect(mending.reason).to include("could not be used", "a line that checks something would be changed")
+  end
+
   it "guards tests that live beside the code" do
     File.write(File.join(draft, "lib/a.rs"), "#[test]\nfn a() { assert!(x); }\n")
     mend([{"need" => ["lib/a.rs"]}, edit("lib/a.rs", "assert!(x)", "assert!(true)"), {"give_up" => "x"}], [])
@@ -198,6 +215,7 @@ RSpec.describe Reanimator::Mending do
       allow(Reanimator::Git).to receive(:trusted_path).and_return([])
       expect { described_class.any }.to raise_error(Reanimator::TextAgent::Unusable, /No agent/)
       expect { described_class.named("gpt") }.to raise_error(Reanimator::TextAgent::Unusable, /knows claude and codex/)
+      expect { described_class.named("claude") }.to raise_error(Reanimator::TextAgent::Unusable, /not found on this machine/)
       install("claude", "echo 'login expired' >&2; exit 1")
       expect { described_class.any.ask("x") }.to raise_error(Reanimator::TextAgent::Unusable, /login expired/)
     end

@@ -30,7 +30,7 @@ module Reanimator
         [
           "  Language:  #{@look.ecosystems.map(&:name).join(", ").then { |names| names.empty? ? "not recognised" : names }}",
           "  Activity:  #{activity}",
-          "  Tests:     #{{true => "present", false => "none seen in its root folder", nil => "cannot tell without running it"}.fetch(@look.suite?)}",
+          "  Tests:     #{{true => "present", false => "none seen #{@look.searched}", nil => "cannot tell without running it"}.fetch(@look.suite?)}",
           "  CI:        #{ci}",
           "  Release:   #{release}",
           "  Waiting:   #{waiting}",
@@ -77,7 +77,7 @@ module Reanimator
         parts.join(", ")
       end
 
-      def obstacles = @look.obstacles.empty? ? [] : ["", "Before a repair can be proven:", *@look.obstacles.map { |obstacle| "  - #{obstacle}" }]
+      def obstacles = @look.obstacles.empty? ? [] : ["", "Good to know first:", *@look.obstacles.map { |obstacle| "  - #{obstacle}" }]
 
       def paths
         ["What do you want for it?", *CarePath::ALL.each_with_index.map { |path, index| "  #{index + 1}. #{path.title}#{note(path)}" }]

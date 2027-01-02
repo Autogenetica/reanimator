@@ -34,7 +34,7 @@ module Reanimator
 
     # The line that says most about why the last attempt stopped.
     def reason
-      lines = Printable.text(attempts.last.output).lines.map(&:strip).reject(&:empty?)
+      lines = Printable.text(attempts.last.output).lines.map(&:strip).reject { |line| line.empty? || line.include?("A complete log of this run") }
       lines.find { |line| line.match?(/\b[A-Z]\w*Error\b|\berror(\[\w+\])?:|cannot load such file/i) } || lines.last
     end
 

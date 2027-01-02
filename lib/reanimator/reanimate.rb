@@ -20,7 +20,8 @@ module Reanimator
                                It never sends a private project to an agent.
 
       A change that was proven and not proposed is kept in
-      ~/.local/state/reanimate (or $XDG_STATE_HOME/reanimate) until it is.
+      ~/.local/state/reanimate (or $XDG_STATE_HOME/reanimate) until it is, or
+      a newer one takes its place, or it no longer fits the project.
 
       Exits 0 when there is nothing left to do here, 1 when it could not do its
       work, and 2 when the project still needs something.
@@ -84,7 +85,8 @@ module Reanimator
     # What a person has to know when this ends before its end.
     def where_it_stands
       kept = "The change is kept, and the next run offers it." if @changes.any?
-      return ["It was being proposed: a branch named #{PullRequest::BRANCH} may be there, with or without a pull request.", kept].compact.join(" ") if proposing?
+      left = "It was being proposed: a branch named #{PullRequest::BRANCH} may be there, with or without a pull request."
+      return [left, ("The change is kept. Without a pull request, delete that branch, and the next run offers it." if kept)].compact.join(" ") if proposing?
 
       ["Nothing was proposed.", kept].compact.join(" ")
     end
@@ -98,7 +100,7 @@ module Reanimator
         raise RepositoryError, "it changes #{change.path}, which only its own tool may write." if change.path.match?(Mending::LOCKFILES) && Ecosystem::ALL.none? { |ecosystem| ecosystem.lockfiles.include?(change.path) }
         next unless Mending.guarded?(change.path, change.was)
 
-        raise RepositoryError, "it changes what #{change.path} checks, or skips a test." if Mending.weaker?(*[change.was, change.now].map { |bytes| bytes.to_s.dup.force_encoding("UTF-8").scrub })
+        raise RepositoryError, "it changes what #{change.path} checks, or skips a test." if Mending.weaker?(*[change.was, change.now].map { |bytes| bytes.to_s.dup.force_encoding("UTF-8").scrub }, path: change.path)
       end
     end
 
@@ -128,7 +130,9 @@ module Reanimator
     # @yieldparam source [String] the project as it is
     # @yieldparam draft [String] a copy to work on
     def with_copies
-      raise RepositoryError, "no tests were seen in its root folder. Writing some comes first, and is not built yet." if @look.suite? == false
+      ecosystem
+      raise RepositoryError, "it is installed with #{@look.other_tool}, which Reanimator cannot use yet." if @look.other_tool
+      raise RepositoryError, "#{@look.without_tests}. Writing some comes first, and is not built yet." if @look.suite? == false
 
       Dir.mktmpdir("reanimate-") do |place|
         source = @repository.fetch(File.join(File.realpath(place), "source"))
@@ -183,7 +187,7 @@ module Reanimator
     # What a public project says is public. A private one's goes to the agent's
     # maker only when its owner says so.
     def ask_to_share(agent)
-      sent = "the failure, the names of its files, its manifests and test helpers, and any file it then asks for"
+      sent = "the failure, the files that the failure names, the names of all its files, its manifests and test helpers, and any file it then asks for"
       say("Asking #{agent.name}, with your login. It is sent, as text: #{sent}. It has no tools.")
       return unless @repository.private?
 
@@ -196,6 +200,8 @@ module Reanimator
     def propose(source, patch, notes, proof, test)
       self.class.refuse_forbidden(patch)
       @changes.keep(patch, notes)
+      return works_without_it if needless?(source, test)
+
       unless @repository.writable?
         say("You cannot write to #{@repository.full_name}, so nothing can be proposed there. To use the change in a fork: git apply #{@changes.as_patch(patch)}")
         return :done
@@ -204,7 +210,7 @@ module Reanimator
       proposal = Reports::Proposal.new(patch, notes: notes, ecosystem: ecosystem, proof: proof, test: test, discovery: Discovery.new(Repository.at(source)).run)
       say("\nThe change:\n\n#{patch.text(except: ecosystem.lockfiles)}\nThe pull request would say:\n\n#{proposal.title}\n\n#{proposal.render}\n")
       agreed = @talk.agree?("Open this as a pull request on #{@repository.full_name}?", more: {%w[d see\ every\ line] => -> { say(patch.text) }})
-      return say("Kept. Run reanimate #{@repository.full_name} again to open it.") || :done unless agreed
+      return not_now unless agreed
 
       @proposing = true
       address = PullRequest.new(@repository, patch: patch).open(title: proposal.title, body: proposal.render)
@@ -213,11 +219,29 @@ module Reanimator
       say("Opened: #{address}") || :done
     end
 
+    # The first failure can have been the network's, or an unlucky order's, and
+    # weeks can lie between a change and its proposal.
+    def needless?(source, test)
+      say("Making sure that it still fails without the change.")
+      Workbench.new(source, ecosystem: ecosystem, test: test).attempt("as it is").passed?
+    end
+
+    def works_without_it
+      @changes.forget
+      more("It passes without the change too, so what failed before was something else, such as the network, or a test that fails now and then. Nothing was proposed, and the change was dropped.")
+    end
+
+    def not_now
+      return more("Nothing was proposed. The change is not kept any more: another run took it.") unless @changes.any?
+
+      say("Kept. Run reanimate #{@repository.full_name} again to open it.") || :done
+    end
+
     # A change proven in an earlier run, proven again against the project as
     # it is now.
     # @return [Symbol, nil] how this run ended with it, or nil to go on
     def offer_kept
-      return unless @talk.agree?("A change proven on #{@changes.kept_at.strftime("%-d %B %Y")} was not proposed yet. Use it?")
+      return unless @talk.agree?("A change proven on #{@changes.kept_at.strftime("%-d %B %Y")} was not proposed yet. Use it? If not, a new one takes its place.")
 
       with_copies do |source, draft|
         proof = prove_kept(source, draft)

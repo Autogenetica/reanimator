@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "net/http"
+
 require "stringio"
 
 RSpec.describe Reanimator::FirstLook do
@@ -81,7 +83,7 @@ RSpec.describe Reanimator::FirstLook do
       {files: %w[package.json], package: "[1]"} => ["TypeScript or JavaScript", nil],
       {files: %w[package.json], package: '{"scripts": "x"}'} => ["TypeScript or JavaScript", false],
       {files: %w[package.json], package: "not json"} => ["TypeScript or JavaScript", nil],
-      {files: %w[main.zig]} => [nil, false]
+      {files: %w[main.zig tests]} => [nil, nil]
     }.each do |data, (name, suite)|
       expect([look(**data).ecosystems.first&.name, look(**data).suite?]).to eq([name, suite]), data.inspect
     end
@@ -119,6 +121,14 @@ RSpec.describe Reanimator::FirstLook do
     stub_const("Reanimator::PublishedPackage::BYTES", 3)
     answer = Net::HTTPOK.new("1.1", "200", "OK").tap { |given| given.define_singleton_method(:read_body) { |&part| 3.times { part.call("xx") } } }
     expect { Reanimator::PublishedPackage.send(:bounded, answer) }.to raise_error(Reanimator::PublishedPackage::Unreachable, /too much/)
+  end
+
+  it "says what it cannot tell, or cannot use" do
+    expect(screen(files: %w[pyproject.toml tests])).to match(/Language: +not recognised.*Tests: +cannot tell/m)
+    expect(screen(files: %w[package.json], package: %({"scripts": {}}))).to include("none seen in the scripts of its package.json")
+    expect(screen(files: %w[package.json yarn.lock], package: %({"scripts": {"test": "jest"}}))).to include("installed with yarn, which Reanimator cannot use yet")
+    expect(look(files: %w[package.json yarn.lock package-lock.json]).other_tool).to be_nil
+    expect(look(files: %w[package.json]).other_tool).to be_nil
   end
 
   it "offers every path, and suggests one" do

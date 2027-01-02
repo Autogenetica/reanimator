@@ -196,7 +196,8 @@ module Reanimator
       result = Tool.run(program, *Git::SAFE_CONFIG, *PLAIN, *arguments, env: QUIET, seconds: 600)
       return result.out if result.success?
 
-      raise RepositoryError, "#{full_name} could not be fetched: #{result.timed_out ? "it took too long" : result.err.lines.last.to_s.strip}"
+      hint = " If you can see it on GitHub, run gh auth setup-git, so that git has your login too." if result.err.match?(/could not read Username|Authentication failed|Repository not found/i)
+      raise RepositoryError, "#{full_name} could not be fetched: #{result.timed_out ? "it took too long" : result.err.lines.last.to_s.strip}.#{hint}"
     end
 
     def commits = Array(@data.dig("defaultBranchRef", "target", "history", "nodes"))

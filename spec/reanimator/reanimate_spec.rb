@@ -29,7 +29,7 @@ RSpec.describe Reanimator::Reanimate do
     Reanimator::GitHubRepository.new(data).tap { |found| found.define_singleton_method(:fetch) { |into| into.tap { FileUtils.cp_r(from, into) } } }
   end
 
-  def stand_in(works: false, steady: true, hiccup: false, github: nil)
+  def stand_in(works: false, steady: true, hiccup: false, github: nil, heals: false)
     tries = 0
     allow(Reanimator::Workbench).to receive(:new) do |place, **|
       bench = Object.new
@@ -37,7 +37,7 @@ RSpec.describe Reanimator::Reanimate do
       bench.define_singleton_method(:attempt) do |name, repeat: false, **, &block|
         tries += 1
         block&.call(place)
-        fixed = works || (hiccup && tries > 1) || (File.read(File.join(place, "widget.gemspec")).include?("new") && (steady || !repeat))
+        fixed = works || (heals && name == "as it is" && tries > 1) || (hiccup && tries > 1) || (File.read(File.join(place, "widget.gemspec")).include?("new") && (steady || !repeat))
         Reanimator::Workbench::Attempt.new(name, fixed ? :passed : :test, "LoadError", repeat ? 60 : 1)
       end
       bench
@@ -51,8 +51,8 @@ RSpec.describe Reanimator::Reanimate do
     end
   end
 
-  def run(talk, published: nil, works: false, steady: true, hiccup: false, github: nil, **about)
-    stand_in(works: works, steady: steady, hiccup: hiccup, github: github)
+  def run(talk, published: nil, works: false, steady: true, hiccup: false, github: nil, heals: false, **about)
+    stand_in(works: works, steady: steady, hiccup: hiccup, github: github, heals: heals)
     said = StringIO.new
     allow(Reanimator::ActionsSurface).to receive(:print_report) { |text, **| said.puts(text) }
     found = repository(**about)
@@ -94,6 +94,35 @@ RSpec.describe Reanimator::Reanimate do
     text = run(talk("y", "q"))
     expect(text).to include("does not hold any more")
     expect(opened).to eq([])
+  end
+
+  it "proposes nothing that the project does not need, whether the change is new or was kept" do
+    expect(run(talk("1", "y"), heals: true)).to include("passes without the change too").and satisfy { |text| !text.include?("The pull request would say") }
+    run(talk("1", "n"))
+    expect(run(talk("y", "y"), works: true)).to include("passes without the change too")
+    expect([opened, outcome, Dir.children(state).grep(/json/)]).to eq([[], :needs_more, []])
+  end
+
+  it "sends the agent at first what the question says, and nothing else" do
+    {"test/test_helper.rb" => "HELPER", "app/helpers/billing_helper.rb" => "BILLING", "config/database.yml" => "DATABASE", "LoadError" => "NAMED"}.each do |path, text|
+      FileUtils.mkdir_p(File.dirname(File.join(project, path))) && File.write(File.join(project, path), text)
+    end
+    expect(run(talk("1", "n"))).to include("It is sent, as text: the failure, the files that the failure names, the names of all its files, its manifests and test helpers, and any file it then asks for")
+    expect(sent.first).to include("HELPER", "NAMED", "config/database.yml", "<<<FILE widget.gemspec").and satisfy { |text| !text.match?(/BILLING|DATABASE/) }
+  end
+
+  it "says that a kept change is gone when another run took it" do
+    gone = talk("1", "n")
+    allow(gone).to receive(:agree?) { FileUtils.rm_f(Dir.glob("#{state}/*")) && false }
+    expect(run(gone)).to include("not kept any more").and satisfy { |text| !text.include?("Kept. Run") }
+  end
+
+  it "stops before the work where the project's tool is not known" do
+    found = repository
+    found.instance_variable_get(:@data)["root"] = {"entries" => [{"name" => "package.json"}, {"name" => "pnpm-lock.yaml"}]}
+    talk = self.talk("1")
+    allow(Reanimator::ActionsSurface).to receive(:print_report)
+    expect { described_class.new(found, talk: talk, look: Reanimator::FirstLook.new(found), changes: Reanimator::ProvenChanges.new(found, directory: state)).run }.to raise_error(Reanimator::RepositoryError, /pnpm, which Reanimator cannot use/)
   end
 
   it "keeps a change whose next proof fails, as the network or an unlucky order can do that" do
@@ -213,6 +242,19 @@ RSpec.describe Reanimator::Reanimate do
   end
 
   describe Reanimator::Conversation do
+    it "takes no key that was pressed during the work for an answer" do
+      require "pty"
+      PTY.open do |theirs, ours|
+        theirs.puts("y")
+        sleep 0.1
+        out = StringIO.new
+        answer = Thread.new { described_class.new(input: ours, output: out).agree?("send it?") }
+        sleep 0.1 until out.string.include?("send it?")
+        theirs.puts("n")
+        expect(answer.value).to be(false)
+      end
+    end
+
     it "asks again for what is no answer, and takes the end of input for a no" do
       expect(talk("9", "x", "3").choose(%w[a b c], suggested: 0)).to eq(2)
       expect(talk("maybe", "y").agree?("ok?")).to be(true)

@@ -62,7 +62,7 @@ agent; at most one Docker- or VM-heavy agent at a time. See
 
 ```bash
 bin/setup                                       # bundle install
-bundle exec rake                                # specs + StandardRB (expect 1498 examples, 45 pending on a Mac with Apple container and alpine:latest, 76 without; 1489, 33 pending on Linux as an ordinary user, 31 of them Apple container's)
+bundle exec rake                                # specs + StandardRB (expect 1507 examples, 45 pending on a Mac with Apple container and alpine:latest, 76 without; 1498, 33 pending on Linux as an ordinary user, 31 of them Apple container's)
 bundle exec exe/reanimator baseline . --execute  # prove this repo on itself (on a Mac its bundle checks need --allow-unconfined)
 bundle exec exe/reanimator contract .            # resolved contract, incl. security posture
 bundle exec exe/reanimator drift .               # compare with the committed snapshot (CI does)
@@ -77,7 +77,7 @@ pushing: it tests HEAD merged into a freshly fetched `origin/main`, like a
 commits tested - quote it in the PR when it stands in for hosted CI. It runs
 the Ruby 3.3/3.4 matrix as an unprivileged Linux user with user namespaces
 allowed, self-stewardship and drift, and TruffleHog over the whole history.
-The specs of `reanimate` that need a real container are pending without Docker and `ruby:3.4` already present, as in `bin/ci` (6 more there).
+The specs of `reanimate` that need a real container are pending without Docker, `ruby:3.4` and `node:24` already present, as in `bin/ci` (7 more there).
 On Linux the pending specs are the case-insensitive filesystem one, the root one, and the Apple container ones, which need a Mac with `container` running and `alpine:latest` already present (they never pull).
 
 Ruby >= 3.3.0. CI exercises 3.3 and 3.4.

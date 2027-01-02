@@ -68,17 +68,20 @@ rest is in [issue 44](https://github.com/Autogenetica/reanimator/issues/44).
    Docker settings. The tests have no network.
 3. **Try what needs no judgement,** which is updating its dependencies.
 4. **Ask your agent for what is left,** `claude` or `codex`, with your own
-   login. It is sent, as text, the failure, the names of the project's files,
-   its manifests and test helpers, and any file it then asks for, and answers
-   with edits as text. It has no tools, because what it reads is a stranger's.
-   Edits that remove an assertion or skip a test are refused, where they are of
+   login. It is sent, as text, the failure, the files that the failure names,
+   the names of all the project's files, its manifests and test helpers, and
+   any file it then asks for, and answers with edits as text. It has no tools, because what it reads is a stranger's.
+   Edits that remove or change an assertion, or skip a test, are refused, where they are of
    a common kind; any change to the tests' own code is pointed out.
 5. **Prove it** by running the suite from the change alone, 60 times or for a
-   minute and a half, whichever comes first, and say how often it passed.
+   minute and a half, whichever comes first, and say how often it passed. Before it proposes
+   anything, it makes sure that the project still fails without the change.
 6. **Propose it,** when you say so, as one pull request. A change you do not
    propose is kept in `~/.local/state/reanimate` and offered the next time.
 
-It needs Docker, `git` and `gh`. Containers share the kernel of the
+It needs Docker, `git` and `gh`, and leaves the image of the language
+(`ruby:3.4`, `rust:1` or `node:24`) in Docker. Node projects that use yarn, pnpm
+or bun are not supported yet. Containers share the kernel of the
 machine or virtual machine that Docker runs in, so this is for projects you
 would consider running, not for malware.
 

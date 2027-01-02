@@ -342,7 +342,7 @@ disclosure timeline.
   kernel is shared with the machine, or virtual machine, that Docker runs in.
 - **Its agent gets text and no tools.** What a project says can still mislead
   its judgement, so its edits are data: applied inside the copy, refused where
-  they remove an assertion of a common kind, and judged by the suite. It does
+  they remove or change an assertion of a common kind, and judged by the suite. It does
   not know every way to check something, so a change to the tests' own code is
   pointed out to the person who decides. The project's file names, source and
   test output are sent to the maker of the agent you choose; a private

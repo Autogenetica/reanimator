@@ -20,6 +20,7 @@ module Reanimator
 
     def self.named(name)
       {"claude" => Claude, "codex" => Codex}.fetch(name.to_s) { raise Unusable, "#{name.inspect} is not an agent Reanimator knows; it knows claude and codex." }.new
+        .tap { |agent| raise Unusable, "#{agent.name} was not found on this machine." unless agent.program }
     end
 
     # @return [TextAgent] the first one this machine has

@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "io/console"
+
 module Reanimator
   # Asks the person at the terminal, and takes no silence for a yes: without
   # one there, every answer is the one that changes nothing.
@@ -38,6 +40,7 @@ module Reanimator
       return false unless @input.tty?
 
       loop do
+        forget_what_was_typed
         @output.print("#{question} [y/n#{more.keys.map { |key, meaning| "/#{key} to #{meaning}" }.join}]: ")
         answer = heard&.downcase
         return false if answer.nil? || answer.start_with?("n")
@@ -48,6 +51,13 @@ module Reanimator
     end
 
     private
+
+    # A key pressed during the work is no answer to what was not asked yet.
+    def forget_what_was_typed
+      @input.iflush if @input.respond_to?(:iflush)
+    rescue SystemCallError
+      nil
+    end
 
     def heard = @input.gets&.scrub&.strip
   end

@@ -75,4 +75,15 @@ RSpec.describe Reanimator::ProjectContainers, "in real containers" do
     left = [%w[ps --all], %w[volume ls]].map { |ask| Reanimator::Tool.run(docker, *ask, "--quiet", "--filter", "name=reanimate-#{names.first}").out }
     expect(left).to eq(["", ""])
   end
+
+  it "installs a Node project with a lockfile and without one" do
+    node = Reanimator::Ecosystem::ALL.find { |ecosystem| ecosystem.key == :node }
+    skip "needs #{node.image} present" unless Reanimator::Tool.run(docker, "image", "inspect", node.image, seconds: 20).success?
+    package = %({"name": "x", "version": "1.0.0", "scripts": {"test": "node test.js"}})
+    lock = %({"name": "x", "version": "1.0.0", "lockfileVersion": 3, "packages": {"": {"name": "x", "version": "1.0.0"}}})
+    [{}, {"package-lock.json" => lock}, {".npmrc" => "package-lock=false"}].each do |more|
+      bench = Reanimator::Workbench.new(make_repo(files: {"package.json" => package, "test.js" => "", **more}), ecosystem: node)
+      expect(bench.attempt("x", repeat: true)).to have_attributes(stage: :passed, runs: 2), more.keys.inspect
+    end
+  end
 end

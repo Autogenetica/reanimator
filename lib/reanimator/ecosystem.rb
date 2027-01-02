@@ -13,10 +13,11 @@ module Reanimator
     # places - variables that say where its tools keep things, and the name
     #   of the directory each gets
     # build - what can be made once for every run of the suite, if anything
+    # others - files that show a project uses a tool not known here
     # quiet_retirement - how its registry tells users that a package is done
     attr_reader :key, :name, :manifests, :tests, :image, :install, :build, :test, :update, :registry, :quiet_retirement, :lockfiles
 
-    def initialize(key:, name:, manifests:, tests:, image:, install:, test:, update:, registry:, quiet_retirement:, lockfiles:, places:, build: nil)
+    def initialize(key:, name:, manifests:, tests:, image:, install:, test:, update:, registry:, quiet_retirement:, lockfiles:, places:, build: nil, others: {})
       @key = key
       @name = name
       @manifests = manifests
@@ -30,6 +31,7 @@ module Reanimator
       @quiet_retirement = quiet_retirement
       @lockfiles = lockfiles
       @places = places
+      @others = others
       freeze
     end
 
@@ -41,8 +43,9 @@ module Reanimator
         install: "cargo fetch", build: "cargo test --workspace --no-run", test: "cargo test --workspace", update: "cargo update", registry: "crates.io", quiet_retirement: "a last release that says so",
         lockfiles: %w[Cargo.lock], places: {"CARGO_HOME" => "cargo", "CARGO_TARGET_DIR" => "target"}),
       new(key: :node, name: "TypeScript or JavaScript", manifests: [/\Apackage\.json\z/], tests: %w[test tests __tests__ spec src], image: "node:24",
-        install: "npm ci", test: "npm test", update: "npm update", registry: "npm", quiet_retirement: "npm deprecate",
-        lockfiles: %w[package-lock.json], places: {"npm_config_cache" => "npm"})
+        install: "if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then npm ci; else npm install; fi", test: "npm test", update: "npm update", registry: "npm", quiet_retirement: "npm deprecate",
+        lockfiles: %w[package-lock.json], places: {"npm_config_cache" => "npm"},
+        others: {"yarn.lock" => "yarn", ".yarnrc.yml" => "yarn", "pnpm-lock.yaml" => "pnpm", "pnpm-workspace.yaml" => "pnpm", "bun.lock" => "bun", "bun.lockb" => "bun"})
     ].freeze
 
     # @param names [Array<String>] the files and directories in the root
@@ -54,6 +57,10 @@ module Reanimator
     # @param home [String]
     # @return [Hash{String=>String}]
     def environment(home) = @places.transform_values { |name| "#{home}/#{name}" }
+
+    # @return [String, nil] the tool it is installed with, where that is none
+    #   Reanimator can use yet
+    def other_tool(names) = (@others.find { |file, _| names.include?(file) }&.last unless names.intersect?(lockfiles))
 
     # The name its package has, as its manifest gives it.
     # @param manifest [String, nil] the text of package.json or Cargo.toml
