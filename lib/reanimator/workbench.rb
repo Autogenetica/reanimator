@@ -20,47 +20,20 @@ module Reanimator
 
     Unavailable = ProjectContainers::Unavailable
 
-    # How each runner says what it ran: the line, and on it, or on lines of its
-    # own, what was left out. The first that speaks counts.
-    # ran - with one group: all tests, those left out among them, or only those
-    #   that ran (`alone`)
-    Runner = Struct.new(:ran, :left_out, :alone)
-    RUNNERS = [
-      Runner.new(/^.*\btest result: \w+\. (\d+) passed; \d+ failed.*$/, /(\d+) ignored/, true),
-      Runner.new(/^(\d+) examples?, .*$/, /(\d+) pending/, false),
-      Runner.new(/^(\d+) (?:runs|tests), .*$/, /(\d+) (?:skips|pendings|omissions)/, false),
-      Runner.new(/^Tests: .*?(\d+) total.*$/, /(\d+) (?:skipped|todo)/, false),
-      Runner.new(/^ *Tests  .*\((\d+)\).*$/, /(\d+) (?:skipped|todo)/, false),
-      Runner.new(/^(?:#|ℹ) tests (\d+)$/, /^(?:#|ℹ) (?:skipped|todo) (\d+)$/, false),
-      Runner.new(/^ *(\d+) passing\b.*$/, /^ *(\d+) pending$/, true)
-    ].freeze
-    COLOUR = /\e\[[\d;]*m/
-
     # One attempt: how far it came, and what was printed where it stopped.
     # runs - how often the suite passed, one after another.
     # lockfiles - the project's, by name, as installing left them.
     Attempt = Struct.new(:name, :stage, :output, :runs, :lockfiles) do
       def passed? = stage == :passed
 
-      # How many tests it says it ran, those left out aside; nil when that
-      # could not be read. The project's own word, as all of its output is.
-      def tests = counted&.first
+      # How many tests it says it ran, and how many it left out.
+      def tests = said.ran
 
-      # How many it says it left out. A suite that leaves tests out where it
-      # runs here has shown that much less.
-      def skipped = counted&.last.to_i
+      def skipped = said.left_out
 
       private
 
-      def counted
-        text = output.to_s.gsub(COLOUR, "")
-        runner = RUNNERS.find { |candidate| text.match?(candidate.ran) } or return
-        lines = text.to_enum(:scan, runner.ran).map { Regexp.last_match }
-        total = lines.sum { |line| line[1].to_i }
-        own_lines = runner.left_out.source.start_with?("^")
-        left = (own_lines ? [text] : lines.map(&:to_s)).sum { |said| said.scan(runner.left_out).flatten.sum(&:to_i) }
-        [runner.alone ? total : [total - left, 0].max, left]
-      end
+      def said = SuiteOutput.new(output)
     end
 
     # Many suites run in another order each time, and one that fails in one
