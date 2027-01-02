@@ -175,15 +175,15 @@ RSpec.describe Reanimator::Mending do
 
   it "points to every changed file but source in its place and what names dependencies" do
     look = ->(path, was = "a", now = "b") { Reanimator::ChangeRules.look(path, was, now) }
-    expect(%w[scripts/suites.json scripts/all.mjs settings.json tsconfig.json bin/suite config/unit.json lib/tasks/a.rake list .rspec package.json Cargo.toml index.js].map { |path| look[path] }.uniq).to eq([:runs])
-    expect(%w[lib/a.rb src/a.ts app/models/a.rb crates/x/src/lib.rs widget.gemspec Gemfile Gemfile.lock sub/Cargo.lock README.md].map { |path| look[path] }.uniq).to eq([nil])
+    expect(%w[scripts/suites.json scripts/all.mjs settings.json tsconfig.json bin/suite config/unit.json lib/tasks/a.rake list .rspec package.json Cargo.toml index.js README.md suites.txt lib/widget/tasks.rb].map { |path| look[path] }.uniq).to eq([:runs])
+    expect(%w[lib/a.rb src/a.ts app/models/a.rb crates/x/src/lib.rs widget.gemspec Gemfile Gemfile.lock sub/Cargo.lock CHANGELOG.md].map { |path| look[path] }.uniq).to eq([nil])
     expect([look["test/helper.rb"], look["lib/http.mjs", nil, "test('a', () => {})\n"], look["lib/http.mjs", "test('a', () => {})\n", nil]]).to eq([:tests] * 3)
   end
 
   it "says how many tests ran, or that this could not be read" do
     patch = Reanimator::ProjectPatch.new(make_repo(files: {"a" => "1"}), make_repo(files: {"a" => "2"}))
     said = ->(output) { Reanimator::Reports::Mending.new(instance_double(described_class, reason: nil, notes: [], proof: Reanimator::Workbench::Attempt.new("x", :passed, output, 9)), patch).render }
-    expect(said["9 examples, 0 failures, 2 pending"]).to include("At least 7 tests ran each time, and 2 more were SKIPPED.")
+    expect(said["9 examples, 0 failures, 2 pending"]).to include("At least 7 tests ran each time, and 2 more were SKIPPED.", "Any file of a change can decide which tests run")
     expect(said["fine"]).to include("How many tests ran could not be read: make sure that some did.")
   end
 

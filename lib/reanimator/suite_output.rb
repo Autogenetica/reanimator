@@ -54,6 +54,15 @@ module Reanimator
       one.merge(other) { |_, mine, theirs| Array.new([mine.size, theirs.size].max) { |place| [mine[place].to_i, theirs[place].to_i].max } }
     end
 
+    # The fewest that were seen in each place, where a place that one run did
+    # not reach counts as none.
+    def self.least(one, other)
+      (one.keys | other.keys).to_h do |runner|
+        mine, theirs = one[runner].to_a, other[runner].to_a
+        [runner, Array.new([mine.size, theirs.size].max) { |place| [mine[place].to_i, theirs[place].to_i].min }]
+      end
+    end
+
     private
 
     # @return [Array<Array(Integer, Integer, Integer)>] the runner, tests run

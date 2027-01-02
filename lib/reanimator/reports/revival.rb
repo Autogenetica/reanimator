@@ -24,7 +24,13 @@ module Reanimator
 
       def attempts = @revival.attempts.map { |attempt| "  #{Reports.glyph(attempt.passed? ? :verified : :failed)} #{attempt.name}: #{STAGES.fetch(attempt.stage)}#{left_out(attempt)}" }
 
-      def left_out(attempt) = (attempt.passed? && attempt.skipped.positive?) ? ", but #{attempt.skipped} more were SKIPPED here" : ""
+      def left_out(attempt)
+        return ", but how many ran could not be read: make sure that some did" if attempt.passed? && attempt.tests.nil?
+
+        skipped(attempt)
+      end
+
+      def skipped(attempt) = (attempt.passed? && attempt.skipped.positive?) ? ", but #{attempt.skipped} more were SKIPPED here" : ""
 
       def conclusion
         case @revival.verdict

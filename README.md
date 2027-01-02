@@ -76,8 +76,8 @@ rest is in [issue 44](https://github.com/Autogenetica/reanimator/issues/44).
    the names of all the project's files, its manifests and test helpers, and
    any file it then asks for, and answers with edits as text. It has no tools, because what it reads is a stranger's.
    Edits that remove or change an assertion, or skip a test, are refused, where they are of
-   a common kind; any change to a file that holds tests, or could decide which
-   tests run, is pointed out.
+   a common kind; files that hold tests, or are likely to decide which
+   tests run, are marked. No list of those is complete, so look at each file.
 5. **Prove it** by running the suite from the change alone, 60 times or for a
    minute and a half, whichever comes first, and say how often it passed. Fewer tests
    than ran before are no proof. Before it proposes anything, it makes sure that the project still fails without the change.

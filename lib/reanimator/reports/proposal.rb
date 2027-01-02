@@ -64,7 +64,8 @@ module Reanimator
         own, deciding = [test_code, looked(:runs)].map { |paths| paths.first(FILES).map { |path| plain(path) }.join(", ") }
         [
           ("- **Please look first at the files that hold tests**, which this also changes: #{own}. #{Reports.count(removed, "line")} of them #{(removed == 1) ? "was" : "were"} removed or replaced. Reanimator refuses edits that remove or change the common kinds of assertion, and does not know every kind." unless own.empty?),
-          ("- Please look at these too, which can decide which tests run: #{deciding}." unless deciding.empty?)
+          ("- These are likely to decide which tests run, so look at them too: #{deciding}." unless deciding.empty?),
+          "- #{EVERY_FILE}"
         ].compact
       end
 
@@ -77,10 +78,11 @@ module Reanimator
       # A suite can be several sets of tests, and a number does not say which.
       def sets
         before, after = [@unchanged, @proof].map { |attempt| attempt ? attempt.counts.values.flatten : [] }
-        return [] if before.empty? || [before, after].all?(&:one?)
-
-        ["- Without the change the suite stopped after sets of #{before.join(", ")} tests; with it, they are #{after.join(", ")}. Numbers do not tell one set from another: if the change touches what is run, make sure that the same sets still are."]
+        said = before.empty? ? "Without the change, no number of tests was seen" : "Without the change, the failing run showed #{tests_in(before)}"
+        ["- #{said}; with it, #{after.empty? ? "none could be read either" : "it runs #{tests_in(after)}"}. A number does not say which tests: make sure that those that failed are still among them."]
       end
+
+      def tests_in(sets) = sets.one? ? Reports.count(sets.first, "test") : "sets of #{sets.join(", ")} tests"
 
       # A code span, since GitHub finds mentions, issues and addresses in text
       # even where their marks are escaped, and in code it finds none.

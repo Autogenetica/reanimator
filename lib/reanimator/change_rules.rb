@@ -35,11 +35,11 @@ module Reanimator
     IMPORT = /\A\s*(?:import\b(?!\s*\()[^;]*;?|(?:const|let|var)\s[^=]*=\s*require\([^()]*\)(?:\.\w+)*;?|require(?:_relative)?[ (]\s*['"][^'"]*['"]\s*\)?;?|(?:pub\s+)?use\s[^;]*;)\s*\z/
     # Where tests can live beside the code.
     HOLDS_TESTS = /#{TESTS}|\.rs\z/i
-    # What a person need not be pointed to: source where source usually is, and
-    # what names or fixes dependencies. Anything else can decide which tests
-    # run - a script, a setting, a list of files - and no list of those ends.
-    ORDINARY = %r{\A(?:(?:crates|packages|gems|apps)/[^/]+/)?(?:lib|src|app)/(?!tasks/).*\.(?:rb|rs|[cm]?[jt]sx?|c|h|cc|cpp|hpp)\z|(?:\A|/)(?:[^/]+\.gemspec|Gemfile)\z|\.(?:md|txt)\z|(?:\A|/)LICEN[CS]E\z}i
-    RUNS_TESTS = %r{(?:\A|/)(?:[^/]*\.(?:conf(?:ig)?|setup)\.\w+|setupTests\.\w+|[^/]+\.rake)\z}i
+    # Source where source usually is, and what names dependencies. Every file
+    # can decide which tests run, and the person is told so; this is only what
+    # does not need a mark of its own to say where to look first.
+    ORDINARY = %r{\A(?:(?:crates|packages|gems|apps)/[^/]+/)?(?:lib|src|app)/.*\.(?:rb|rs|[cm]?[jt]sx?|c|h|cc|cpp|hpp)\z|(?:\A|/)(?:[^/]+\.gemspec|Gemfile|(?:CHANGELOG|LICEN[CS]E)(?:\.\w+)?)\z}i
+    RUNS_TESTS = %r{(?:\A|/)(?:[^/]*\.(?:conf(?:ig)?|setup)\.\w+|setupTests\.\w+|[^/]+\.rake|tasks?\.\w+|tasks/.*)\z}i
     SKIPS = /\b(?:skip\w*|xit|xdescribe|xcontext|xtest|pending|omit)\b|\.(?:skip|only|todo)\b|#\[ignore|#\[cfg\(/
     # Leaves early, which skips what follows where there are checks.
     LEAVES = /^\s*(?:return|next|exit)\b/

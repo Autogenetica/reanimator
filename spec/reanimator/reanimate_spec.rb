@@ -171,7 +171,7 @@ RSpec.describe Reanimator::Reanimate do
     copy = make_repo(files: {"widget.gemspec" => "old"})
     expect(system("git", "-C", copy, "apply", text[/git apply (\S+)/, 1])).to be(true)
     expect(File.read(File.join(copy, "widget.gemspec"))).to eq("new")
-    expect(run(talk("y"), permission: "READ")).to satisfy { |again| !again.include?("Asking claude") }
+    expect(run(talk("y"), permission: "READ")).to include("+new", "Any file of a change can decide", "Without the change").and satisfy { |again| !again.include?("Asking claude") }
     stub_const("Reanimator::Mending::ROUNDS", 1)
     expect(run(talk("n", "1", "y"), steady: false)).not_to include("Opened")
     expect([opened, outcome]).to eq([[], :needs_more])

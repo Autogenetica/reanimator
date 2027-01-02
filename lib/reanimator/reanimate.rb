@@ -214,13 +214,13 @@ module Reanimator
       return works_without_it if unchanged.passed?
       return loses_tests(proof, unchanged) if SuiteOutput.lost(unchanged.counts, proof.counts)
 
+      proposal = Reports::Proposal.new(patch, notes: notes, ecosystem: ecosystem, proof: proof, test: test, discovery: Discovery.new(Repository.at(source)).run, beside: beside, unchanged: unchanged)
+      say("\nThe change:\n\n#{patch.text(except: ecosystem.lockfiles)}\nThe pull request would say:\n\n#{proposal.title}\n\n#{proposal.render}\n")
       unless @repository.writable?
         say("You cannot write to #{@repository.full_name}, so nothing can be proposed there. To use the change in a fork: git apply #{@changes.as_patch(patch)}")
         return :done
       end
 
-      proposal = Reports::Proposal.new(patch, notes: notes, ecosystem: ecosystem, proof: proof, test: test, discovery: Discovery.new(Repository.at(source)).run, beside: beside, unchanged: unchanged)
-      say("\nThe change:\n\n#{patch.text(except: ecosystem.lockfiles)}\nThe pull request would say:\n\n#{proposal.title}\n\n#{proposal.render}\n")
       agreed = @talk.agree?("Open this as a pull request on #{@repository.full_name}?", more: {%w[d see\ every\ line] => -> { say(patch.text) }})
       return not_now unless agreed
 

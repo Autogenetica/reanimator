@@ -46,6 +46,9 @@ module Reanimator
       "#{size} #{(size == 1) ? singular : plural}"
     end
 
+    # Said with every change, as no list of such files is complete.
+    EVERY_FILE = "Any file of a change can decide which tests run, and what they check: look at each. The marks only say where to begin."
+
     # The heading over an agent's own account. With more than one step, what
     # an early one says may be undone by the end.
     def account(notes) = (notes.size > 1) ? "Its steps, in the words of what made it; a later one can undo an earlier one" : "Why, in the words of what made it"

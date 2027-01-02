@@ -42,9 +42,10 @@ RSpec.describe Reanimator::PullRequest do
       Reanimator::Reports::Proposal.new(Reanimator::ProjectPatch.new(make_repo(files: {"scripts/suites.json" => "1"}), make_repo(files: {"scripts/suites.json" => "2"})), notes: [], ecosystem: Reanimator::Ecosystem::ALL.last,
         proof: after, test: "npm test", discovery: nil, unchanged: before).render
     end
-    expect(about[attempt[2, 3], attempt[2, 3]]).to include("stopped after sets of 2, 3 tests; with it, they are 2, 3.", "can decide which tests run: `scripts/suites.json`")
-    expect(about[attempt[3], attempt[3]]).not_to include("sets of")
-    expect(about[attempt[], attempt[3, 4]]).not_to include("sets of")
+    expect(about[attempt[2, 3], attempt[2, 3]]).to include("the failing run showed sets of 2, 3 tests; with it, it runs sets of 2, 3 tests.", "likely to decide which tests run, so look at them too: `scripts/suites.json`", "Any file of a change can decide which tests run")
+    expect(about[attempt[3], attempt[3]]).to include("the failing run showed 3 tests; with it, it runs 3 tests.")
+    expect(about[attempt[], attempt[3, 4]]).to include("no number of tests was seen; with it, it runs sets of 3, 4 tests.")
+    expect(about[attempt[], attempt[]]).to include("no number of tests was seen; with it, none could be read either.")
   end
 
   # GitHub finds mentions, issues and addresses even where their marks are

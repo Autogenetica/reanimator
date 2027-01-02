@@ -112,6 +112,13 @@ RSpec.describe Reanimator::Revival do
     path, = engine(%([ "$last" = suite ] || exit 0; echo x >> ../../n; if [ $(wc -l < ../../n) -eq 2 ]; then echo '1 examples, 0 failures'; else echo '4 examples, 0 failures'; fi))
     attempt = Reanimator::Workbench.new(make_repo(files: {"Gemfile" => ""}), ecosystem: ruby, test: "suite", engine: path).attempt("x", repeat: true)
     expect([attempt.stage, attempt.runs, attempt.tests]).to eq([:passed, 3, 1])
+
+    output = Reanimator::SuiteOutput
+    expect(output.least({1 => [5, 2]}, {1 => [4, 9], 2 => [1]})).to eq({1 => [4, 2], 2 => [0]})
+    path, = engine(%([ "$last" = suite ] || exit 0; echo x >> ../../n; [ $(wc -l < ../../n) -eq 2 ] && echo fine || echo '4 examples, 0 failures'))
+    silent = Reanimator::Workbench.new(make_repo(files: {"Gemfile" => ""}), ecosystem: ruby, test: "suite", engine: path).attempt("x", repeat: true)
+    expect([silent.stage, silent.tests.to_i]).to eq([:passed, 0])
+    expect(Reanimator::Reports::Revival.new(ruby, run_with("exit 0").first).render).to include("how many ran could not be read")
   end
 
   it "takes a suite that ran no test for no proof" do

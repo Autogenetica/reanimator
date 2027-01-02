@@ -23,16 +23,18 @@ module Reanimator
     # One attempt: how far it came, and what was printed where it stopped.
     # runs - how often the suite passed, one after another.
     # lockfiles - the project's, by name, as installing left them.
-    Attempt = Struct.new(:name, :stage, :output, :runs, :lockfiles) do
+    # least - of many runs, the fewest tests seen in each place, as
+    #   {SuiteOutput#counts}; empty where one of them did not say
+    Attempt = Struct.new(:name, :stage, :output, :runs, :lockfiles, :least) do
       def passed? = stage == :passed
 
       # How many tests it says it ran, and how many it left out.
-      def tests = said.ran
+      def tests = least ? (least.values.flatten.sum if least.any?) : said.ran
 
       def skipped = said.left_out
 
       # @return [Hash] as {SuiteOutput#counts}
-      def counts = said.counts
+      def counts = least || said.counts
 
       private
 
@@ -128,11 +130,13 @@ module Reanimator
       last = least = nil
       (repeat ? REPEATS : 1).times do |before|
         last = judged(name, containers.run(:test, @test, draft: draft, seconds: TEST_SECONDS), before, locked)
-        least = last if least.nil? || SuiteOutput.lost(least.counts, last.counts) || last.tests.to_i < least.tests.to_i
-        break if !last.passed? || Process.clock_gettime(Process::CLOCK_MONOTONIC) > stop
+        break unless last.passed?
+
+        least = least ? SuiteOutput.least(least, last.counts) : last.counts
+        break if Process.clock_gettime(Process::CLOCK_MONOTONIC) > stop
       end
-      # What can be said of all of them is what the one that ran least shows.
-      last.passed? ? least.tap { |said| said.runs = last.runs } : last
+      last.least = least if last.passed?
+      last
     end
 
     # @param before [Integer] how often it had passed already
