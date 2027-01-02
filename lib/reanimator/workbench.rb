@@ -60,8 +60,10 @@ module Reanimator
     # @param repeat [Boolean] whether to run the suite again and again, up to
     #   REPEATS times or REPEAT_SECONDS, and stop at the first failure. The
     #   lockfiles then have to be what they would be proposed as.
+    # @param changed [Array<String>] the files of the change. Whoever installs
+    #   it gets what installing leaves of them, so that has to be the same
     # @return [Attempt]
-    def attempt(name, prepare: nil, repeat: false)
+    def attempt(name, prepare: nil, repeat: false, changed: [])
       ProjectContainers.open(@engine, @ecosystem) do |containers|
         containers.fill(@source)
         stopped = install(containers, name, prepare, repeat)
@@ -69,6 +71,9 @@ module Reanimator
 
         locked = lockfiles(containers)
         next Attempt.new(name, :moved, "", 0, locked) if repeat && moved?(locked)
+
+        replaced = containers.replaced(@source, changed)
+        next Attempt.new(name, :moved, "Installing it writes #{replaced} anew, so a change to that file is lost. Change what it is made from.\n", 0, locked) if replaced
 
         as_proposed(locked) { |draft| judge(containers, name, draft, repeat, locked) }
       end

@@ -105,4 +105,17 @@ RSpec.describe Reanimator::ProjectContainers, "in real containers" do
     attempt = Reanimator::Workbench.new(make_repo(files: files), ecosystem: node).attempt("x", prepare: node.update)
     expect([attempt.stage, attempt.output[/^reanimate$/], attempt.lockfiles.keys]).to eq([:passed, "reanimate", %w[npm-shrinkwrap.json]])
   end
+
+  it "proves nothing by a file of the change that installing writes anew" do
+    node = present(docker, :node)
+    package = %({"name": "x", "version": "1.0.0", "scripts": {"prepare": "cp src/i.js dist/i.js", "test": "node test.js"}})
+    files = {"package.json" => package, "src/i.js" => "module.exports=1\n", "dist/i.js" => "module.exports=2\n", "test.js" => "require('assert').equal(require('./dist/i.js'), 2)\n", "-odd 'name" => "x"}
+    source = make_repo(files: files)
+    prove = ->(changed) { Reanimator::Workbench.new(source, ecosystem: node).attempt("x", repeat: true, changed: changed) }
+    expect(prove[["-odd 'name", "src/i.js", "dist/i.js"]]).to have_attributes(stage: :moved, output: /writes dist\/i.js anew/)
+    expect(prove[["-odd 'name", "src/i.js", "gone.js"]]).to have_attributes(stage: :passed, runs: 2)
+    File.unlink(File.join(source, "dist/i.js"))
+    FileUtils.touch(File.join(source, "dist/keep"))
+    expect(prove[["dist/i.js"]].stage).to eq(:moved)
+  end
 end

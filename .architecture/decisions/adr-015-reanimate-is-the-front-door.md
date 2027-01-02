@@ -209,6 +209,11 @@ tested. So:
   into its log.
 - Its files are reached by the host only through `ProjectFiles`: by the one
   spelling the disk has, without following a link.
+- A file of the change that installing writes anew (something built, or in
+  `node_modules`) proves nothing: whoever installs the project gets the other.
+- A suite that passes with fewer tests than were seen to run, in the failing
+  run or a later one, proves nothing, whichever file took them out. Where the
+  failing run never got as far as running any, only the rules about files help.
 - How often the suite passed is counted by Reanimator.
 - A failure of Docker is no verdict on the project, and asks no agent.
 - What is shown, kept and sent is one comparison of two trees

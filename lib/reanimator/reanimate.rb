@@ -184,7 +184,7 @@ module Reanimator
     def mend(draft, test, revival, agent)
       revival.lockfiles.each { |file, content| ProjectFiles.new(draft).write(file, content) }
       agent ||= TextAgent.any if revival.verdict == :broken
-      mending = Mending.new(agent, draft: draft, ecosystem: ecosystem, test: test, prepare: ecosystem.update)
+      mending = Mending.new(agent, draft: draft, ecosystem: ecosystem, test: test, prepare: ecosystem.update, seen: revival.attempts.map { |attempt| attempt.tests.to_i }.max)
       if revival.verdict == :remedied
         mending.confirm
       else
@@ -264,7 +264,7 @@ module Reanimator
       @changes.apply(draft)
       self.class.refuse_forbidden(ProjectPatch.new(source, draft))
       say("Proving it once more.")
-      proof = Workbench.new(draft, ecosystem: ecosystem, test: suite_command(source)).attempt("the kept change", repeat: true)
+      proof = Workbench.new(draft, ecosystem: ecosystem, test: suite_command(source)).attempt("the kept change", repeat: true, changed: ProjectPatch.new(source, draft).paths - ecosystem.lockfiles)
       return proof if proof.passed?
 
       # It may be the network, or an unlucky order, so that alone costs nothing.

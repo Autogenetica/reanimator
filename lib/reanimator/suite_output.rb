@@ -4,20 +4,24 @@ module Reanimator
   # What a suite's output says of how much it ran. The project's own word, as
   # all of its output is.
   class SuiteOutput
-    # How each runner says what it ran: the line, and on it, or on lines of its
-    # own, what was left out. The first that speaks counts.
-    # ran - with one group: all tests, those left out among them, or only those
-    #   that ran (`alone`)
-    Runner = Struct.new(:ran, :left_out, :alone)
+    # How each runner says what it ran: the line, and what was left out or, where
+    # those are not in the number, failed; on that line, or on one of its own.
+    # The first that speaks counts.
+    # alone - whether the number leaves out what was left out
+    Runner = Struct.new(:ran, :left_out, :alone, :failed)
     RUNNERS = [
-      Runner.new(/^.*\btest result: \w+\. (\d+) passed; \d+ failed.*$/, /(\d+) ignored/, true),
-      Runner.new(/^(\d+) examples?, .*$/, /(\d+) pending/, false),
+      Runner.new(/^.*\btest result: \w+\. (\d+) passed; \d+ failed.*$/, /(\d+) ignored/, true, /(\d+) failed/),
+      Runner.new(/^ *Summary .*?(\d+) tests? run:.*$/, /(\d+) skipped/, true),
+      Runner.new(/^(\d+) (?:examples?|specs?), .*$/, /(\d+) pending/, false),
       Runner.new(/^(\d+) (?:runs|tests), .*$/, /(\d+) (?:skips|pendings|omissions)/, false),
       Runner.new(/^Tests: .*?(\d+) total.*$/, /(\d+) (?:skipped|todo)/, false),
       Runner.new(/^ *Tests  .*\((\d+)\).*$/, /(\d+) (?:skipped|todo)/, false),
       Runner.new(/^(?:#|ℹ) tests (\d+)$/, /^(?:#|ℹ) (?:skipped|todo) (\d+)$/, false),
-      Runner.new(/^ *(\d+) passing\b.*$/, /^ *(\d+) pending$/, true)
+      Runner.new(/^ *(\d+) passing\b.*$/, /^ *(\d+) pending$/, true, /^ *(\d+) failing$/),
+      Runner.new(/^(\d+) scenarios?\b.*$/, /(\d+) (?:skipped|pending|undefined)/, false)
     ].freeze
+    # What they say, some with success, when there was nothing to run.
+    NOTHING = /^ *No tests? (?:files )?found\b|^ *No specs found\b|^make(?:\[\d+\])?: (?:['`][^']*' is up to date|Nothing to be done for)/
     COLOUR = /\e\[[\d;]*m/
 
     def initialize(text) = @text = text.to_s.gsub(COLOUR, "")
@@ -33,12 +37,19 @@ module Reanimator
     private
 
     def counted
-      runner = RUNNERS.find { |candidate| @text.match?(candidate.ran) } or return
+      runner = RUNNERS.find { |candidate| @text.match?(candidate.ran) }
+      return ([0, 0] if @text.match?(NOTHING)) unless runner
+
       lines = @text.to_enum(:scan, runner.ran).map { Regexp.last_match }
-      total = lines.sum { |line| line[1].to_i }
-      own_lines = runner.left_out.source.start_with?("^")
-      left = (own_lines ? [@text] : lines.map(&:to_s)).sum { |said| said.scan(runner.left_out).flatten.sum(&:to_i) }
+      total = lines.sum { |line| line[1].to_i } + sum(runner.failed, lines)
+      left = sum(runner.left_out, lines)
       [runner.alone ? total : [total - left, 0].max, left]
+    end
+
+    def sum(pattern, lines)
+      return 0 unless pattern
+
+      (pattern.source.start_with?("^") ? [@text] : lines.map(&:to_s)).sum { |said| said.scan(pattern).flatten.sum(&:to_i) }
     end
   end
 end

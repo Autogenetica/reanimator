@@ -160,7 +160,10 @@ RSpec.describe Reanimator::Revival do
       "\e[2m      Tests \e[22m \e[1m\e[32m1 passed\e[39m\e[22m\e[2m | \e[22m\e[33m2 skipped\e[39m\e[90m (3)\e[39m" => [1, 2],
       "  3 passing (5ms)\n  1 pending" => [3, 1], "\n  0 passing (1ms)\n  1 pending\n" => [0, 1],
       "3 tests, 1 assertions, 0 failures, 0 errors, 1 pendings, 1 omissions, 0 notifications" => [1, 2],
-      "9 examples, 0 failures" => [9, 0], "all good" => [nil, 0]
+      "9 examples, 0 failures" => [9, 0], "all good" => [nil, 0], "No tests found, exiting with code 0" => [0, 0], "No test files found, exiting with code 0" => [0, 0],
+      "No specs found" => [0, 0], "make: 'test' is up to date." => [0, 0], "0 scenarios\n0 steps" => [0, 0], "5 specs, 0 failures" => [5, 0],
+      "     Summary [   0.010s] 3 tests run: 3 passed, 1 skipped" => [3, 1], "test result: FAILED. 1 passed; 1 failed; 0 ignored" => [2, 0],
+      "No tests found, exiting with code 0\n3 passing (1ms)" => [3, 0]
     }.each { |output, counts| expect(Reanimator::Workbench::Attempt.new("x", :passed, output, 1).then { |attempt| [attempt.tests, attempt.skipped] }).to eq(counts), output }
   end
 

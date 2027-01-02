@@ -98,6 +98,18 @@ module Reanimator
       outcome.out if outcome.success? && outcome.out.bytesize <= limit
     end
 
+    # @param files [Array<String>] of the project at `draft`
+    # @return [String, nil] the first that is not the same in the volume
+    def replaced(draft, files)
+      return if files.empty?
+
+      script = 'for f; do if [ -e "/draft/$f" ]; then [ -f "./$f" ] && ! [ -L "./$f" ] && cmp -s "/draft/$f" "./$f"; else ! [ -e "./$f" ]; fi || { printf %s "$f"; exit 3; }; done'
+      outcome = run(:compare, script, "sh", *files, draft: draft, seconds: 60)
+      return if outcome.success?
+
+      (outcome.code == 3) ? Printable.line(outcome.out) : raise(Unavailable, "What installing left could not be compared, so nothing was found out: #{last_line(outcome.out)}")
+    end
+
     # One command in a container of its own.
     # @param stage [Symbol] :test gets a fresh copy of the volume and what is
     #   proposed over it; the others work on the volume

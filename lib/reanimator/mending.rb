@@ -21,7 +21,8 @@ module Reanimator
 
     # @param draft [String] a copy of the project, which this changes
     # @param prepare [String, nil] what each run does to its copy first
-    def initialize(agent, draft:, ecosystem:, test:, prepare: nil, bench: Workbench)
+    # @param seen [Integer, nil] how many tests were seen to run already
+    def initialize(agent, draft:, ecosystem:, test:, prepare: nil, bench: Workbench, seen: nil)
       @agent = agent
       @draft = draft
       @tree = ProjectFiles.new(draft)
@@ -29,6 +30,8 @@ module Reanimator
       @test = test
       @prepare = prepare
       @bench = bench
+      @seen = seen.to_i
+      @changed = []
       @shown = {}
       @notes = []
       @rounds = 0
@@ -38,6 +41,7 @@ module Reanimator
     # @return [Boolean] whether the suite passes, again and again, in a fresh
     #   container, from what would be proposed and nothing else
     def run(failure)
+      @seen = [@seen, failure.tests.to_i].max
       first_files(failure).each { |path| show(path) }
       complaint = refused = nil
       while (@rounds += 1) <= ROUNDS
@@ -59,14 +63,14 @@ module Reanimator
         failure = steady
         return true if failure.passed?
       end
-      stop((failure.stage == :unsteady) ? "The suite passes, but not every time, and #{ROUNDS} rounds did not change that." : "The suite still fails after #{ROUNDS} rounds.")
+      stop(ended(failure, "#{ROUNDS} rounds did not change that", "The suite still fails after #{ROUNDS} rounds."))
     end
 
     # For a project that updated dependencies alone brought back.
     def confirm
       @notes << "Updated its dependencies."
       result = steady
-      result.passed? || stop((result.stage == :unsteady) ? "The suite passes, but not every time." : "The suite passed once and not a second time, from the patch alone.")
+      result.passed? || stop(ended(result, "updating its dependencies did that", "The suite passed once and not a second time, from the patch alone."))
     end
 
     # @return [Workbench::Attempt, nil] the runs that the change stands on
@@ -75,11 +79,33 @@ module Reanimator
     private
 
     def steady
-      @bench.new(@draft, ecosystem: @ecosystem, test: @test).attempt("again and again, from the patch alone", repeat: true)
+      whole(@bench.new(@draft, ecosystem: @ecosystem, test: @test).attempt("again and again, from the patch alone", repeat: true, changed: @changed))
         .tap { |result| @proof = result if result.passed? }
     end
 
-    def attempt(name, prepare) = @bench.new(@draft, ecosystem: @ecosystem, test: @test).attempt(name, prepare: prepare)
+    def attempt(name, prepare) = whole(@bench.new(@draft, ecosystem: @ecosystem, test: @test).attempt(name, prepare: prepare))
+
+    # A suite that passes with fewer tests than were seen to run has lost
+    # some, by whatever file that was done.
+    def whole(attempt)
+      ran = attempt.tests
+      if attempt.passed? && ran.to_i < @seen
+        said = ran ? "only #{Reports.count(ran, "test")} ran" : "it no longer says how many tests ran"
+        attempt.output = "It passes, but #{said}, where #{@seen} ran before. The others must run too.\n\n#{attempt.output}"
+        attempt.stage = :fewer
+      end
+      @seen = [@seen, ran.to_i].max
+      attempt
+    end
+
+    def ended(attempt, more, otherwise)
+      case attempt.stage
+      when :unsteady then "The suite passes, but not every time, and #{more}."
+      when :fewer then "#{attempt.output.lines.first.strip} #{more[0].upcase}#{more[1..]}."
+      when :moved then "#{Reports::Revival::STAGES[:moved].capitalize}."
+      else otherwise
+      end
+    end
 
     def stop(why)
       @reason = why
@@ -119,6 +145,7 @@ module Reanimator
 
       changes.each do |path, text|
         @tree.write(path, text)
+        @changed |= [path]
         @shown[path] = text
       end
       @files = nil

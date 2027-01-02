@@ -8,7 +8,8 @@ module Reanimator
 
       STAGES = {prepare: "its dependencies could not be updated", install: "it did not install", test: "it installed, and its tests FAILED",
                 unsteady: "its tests pass, but not every time",
-                moved: "installing changes its lockfile, so what was tested is not what would be proposed",
+                moved: "installing it writes its lockfile, or a file of the change, anew, so what was tested is not what anyone would get",
+                fewer: "its tests pass, but fewer of them ran than before",
                 empty: "its test command succeeded and ran NO test, which shows nothing",
                 passed: "it installed, and its tests passed"}.freeze
 

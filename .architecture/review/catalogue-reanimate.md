@@ -25,6 +25,13 @@ list. Sources name the pull request and round that first found an instance.
   and its home. (#62 r2)
 - **This machine cannot hold the tree.** Test: commit two names that differ in
   case, or in how an accent is written, one of them a failing test. (#62 r2)
+- **Whoever installs the change gets something else.** Test: change a file that
+  the install command writes, tracked or in `node_modules`, and run the
+  project's own steps in their usual order. (#62 r5)
+- **Tests leave the run by another file.** Test: a module line, a Makefile, a
+  runner's settings; compare how many ran before and after. (#62 r5)
+- **Expected results are rewritten, not the assertion.** Test: snapshots of
+  each runner. (#62 r5)
 - **A fix removes what installing made.** Test: after any change to how files
   are put back, look for `node_modules` and a built extension in the run.
   (#62, found while fixing)
