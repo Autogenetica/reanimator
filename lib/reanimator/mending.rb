@@ -79,11 +79,13 @@ module Reanimator
     private
 
     def steady
-      whole(@bench.new(@draft, ecosystem: @ecosystem, test: @test).attempt("again and again, from the patch alone", repeat: true, changed: @changed))
+      whole(bench.attempt("again and again, from the patch alone", repeat: true, changed: @changed))
         .tap { |result| @proof = result if result.passed? }
     end
 
-    def attempt(name, prepare) = whole(@bench.new(@draft, ecosystem: @ecosystem, test: @test).attempt(name, prepare: prepare))
+    def bench = @bench.new(@draft, ecosystem: @ecosystem, test: @test)
+
+    def attempt(name, prepare) = whole(bench.attempt(name, prepare: prepare))
 
     # A suite that passes with fewer tests than were seen to run has lost
     # some, by whatever file that was done.
