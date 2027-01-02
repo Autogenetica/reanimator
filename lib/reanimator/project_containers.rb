@@ -21,25 +21,47 @@ module Reanimator
     class Unavailable < Error; end
     DOCKER_FAILED = 125
     SETUP_FAILED = 97
+    KILLED = 137
 
-    # What each stage does before its command. Here `tar` takes away what is at
-    # a path and makes it anew, links and modes included, and follows none that
-    # installing put there. What it cannot lay down ends the run.
-    FRESH = "cp -a /snap/app /snap/home /tmp/ && { tar -C /draft -cf - . || touch /tmp/unread; } | tar -C #{APP} -xpf - && ! test -e /tmp/unread && "
+    # Said on standard error just before the command, whose own goes to its
+    # output: without it the command never ran, whatever number came back.
+    STARTED = "reanimate: started"
+
+    # Docker mounts an empty directory for one that its machine cannot see.
+    SEEN = "test \"$(find /draft -mindepth 1 -maxdepth 1 -printf x | wc -c)\" -eq %d || { echo 'Docker cannot see the temporary directory of this machine (TMPDIR)' >&2; false; }"
     COPY = "mkdir #{APP} #{HOME} && cp -a /draft/. #{APP}/"
+    # A link in the place of either could lead a later step elsewhere.
+    REAL = "for d in %1$s/app %1$s/home; do { test -d $d && ! test -L $d; } || { echo \"installing replaced $d\" >&2; false; } || exit #{SETUP_FAILED}; done"
+    # `tar` takes away what is at a path and makes it anew, links and modes
+    # included, and follows none that installing put there. What it cannot lay
+    # down ends the run. The directory is entered once, before that.
+    FRESH = "#{COPY.sub("cp -a /draft/. #{APP}/", "cp -a /snap/app/. #{APP}/ && cp -a /snap/home/. #{HOME}/")} && cd #{APP} && { tar -C /draft -cf - . || touch /tmp/unread; } | tar -xpf - && ! test -e /tmp/unread"
 
     # The user's Docker, never one that a repository could supply through PATH.
     # @return [String, nil]
     def self.engine = Git.trusted_path(Dir.pwd).map { |dir| File.join(dir, "docker") }.find { |path| File.file?(path) && File.executable?(path) }
 
+    # Cleaning up is not interrupted: a signal that comes then waits for it.
     # @yieldparam containers [ProjectContainers] until the block ends
     def self.open(engine, ecosystem)
       containers = new(engine, ecosystem)
+      cleaning = false
+      held = nil
+      before = SIGNALS.to_h { |name| [name, trap(name) { cleaning ? held = name : raise_signal(name) }] }
+      before.select { |_, action| action == "IGNORE" }.each { |name, action| trap(name, action) }
       containers.start
       yield containers
     ensure
+      cleaning = true
       containers&.remove
+      before&.each { |name, action| trap(name, action || "DEFAULT") }
+      raise_signal(held) if held
     end
+
+    SIGNALS = %w[INT TERM HUP].freeze
+
+    def self.raise_signal(name) = raise((name == "INT") ? Interrupt.new : SignalException.new(name))
+    private_class_method :raise_signal
 
     # @param ecosystem [Ecosystem] for its image, and where its tools keep things
     def initialize(engine, ecosystem)
@@ -86,15 +108,18 @@ module Reanimator
       container = "#{@volume}-#{SecureRandom.hex(3)}"
       argv = ["run", "--rm", "--name", container, *LIMITS, "--network", network, "--user", "#{Process.uid}:#{Process.gid}", "--label", "reanimate.stage=#{stage}",
         "--volume", "#{@volume}:#{(stage == :test) ? "/snap:ro" : "/tmp"}", *(["--volume", "#{draft}:/draft:ro"] if draft),
-        *environment.flat_map { |key, value| ["--env", "#{key}=#{value}"] }, @ecosystem.image, "sh", "-c", wrapped(stage, seconds, quiet), command, *arguments]
+        *environment.flat_map { |key, value| ["--env", "#{key}=#{value}"] }, @ecosystem.image, "sh", "-c", wrapped(stage, seconds, quiet, (Dir.children(draft).size if draft)), command, *arguments]
+      began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       outcome = Tool.run(@engine, *argv, seconds: seconds + 60, limit: limit)
-      raise Unavailable, unavailable(outcome) if not_run?(outcome)
+      why = not_found_out(outcome, Process.clock_gettime(Process::CLOCK_MONOTONIC) - began < seconds)
+      raise Unavailable, why if why
 
+      ended = !outcome.timed_out
       outcome
     ensure
-      # Ending docker's command, by time or by Ctrl-C, does not end what it
-      # started.
-      end_container(container) if container && (outcome.nil? || outcome.timed_out)
+      # Ending docker's command, by time or by Ctrl-C, or losing Docker, does
+      # not end what it started.
+      end_container(container) if container && !ended
     end
 
     private
@@ -104,22 +129,27 @@ module Reanimator
       docker("pull", "--quiet", @ecosystem.image, seconds: PULL_SECONDS) unless Tool.run(@engine, "image", "inspect", @ecosystem.image, seconds: 60).success?
     end
 
-    # Whether the command never ran. It could end with the same number itself,
-    # but the command's own errors go to its output, so that what is said
-    # beside that comes from Docker, or from before the command.
-    def not_run?(outcome) = [DOCKER_FAILED, SETUP_FAILED].include?(outcome.code) && !outcome.err.strip.empty?
+    # @param early [Boolean] whether it ended before its time was up
+    # @return [String, nil] why this says nothing of the project, if so
+    def not_found_out(outcome, early)
+      said = outcome.err.lines.map(&:strip).reject { |line| line.empty? || line == STARTED }
+      started = outcome.err.include?(STARTED)
+      return "It was stopped from outside, or needed more memory than it may have, so nothing was found out." if started && outcome.code == KILLED && early
+      return if started && !(outcome.code == DOCKER_FAILED && said.any?)
+      return "The project's files could not be laid out as they would be proposed, so nothing was found out: #{Printable.line(said.first.to_s)}" if outcome.code == SETUP_FAILED
 
-    def unavailable(outcome)
-      return "Docker could not run it, so nothing was found out: #{last_line(outcome.err)}" if outcome.code == DOCKER_FAILED
-
-      "After installing, the project's files could not be put back as they were, so nothing was found out: #{Printable.line(outcome.err.strip.lines.first.strip)}"
+      "Docker could not run it, so nothing was found out: #{Printable.line(said.last || "it said nothing")}"
     end
 
     # The command is handed over as an argument, $0, and never pasted into
     # this. It is timed inside as well, for when nobody is left to end it.
-    def wrapped(stage, seconds, quiet)
-      setup = "{ #{FRESH if stage == :test}cd #{APP}; } || exit #{SETUP_FAILED}; " unless stage == :copy
-      "#{setup}#{"exec 2>&1; " unless quiet}exec timeout --kill-after=10 #{seconds} sh -c \"$0\" \"$@\""
+    def wrapped(stage, seconds, quiet, entries)
+      seen = format(SEEN, entries) if entries
+      setup = {
+        copy: seen,
+        test: "#{format(REAL, "/snap")}; { #{seen}; } && #{FRESH}"
+      }.fetch(stage) { "#{format(REAL, "/tmp")}; cd #{APP}" }
+      "{ #{setup}; } || exit #{SETUP_FAILED}; echo '#{STARTED}' >&2; #{"exec 2>&1; " unless quiet}exec timeout --kill-after=10 #{seconds} sh -c \"$0\" \"$@\""
     end
 
     def docker(*arguments, seconds: 60)
@@ -131,8 +161,14 @@ module Reanimator
 
     def end_container(name) = discard(name, "rm", "--force")
 
+    # What is going away already can refuse to be removed for a moment.
     def discard(name, *command)
-      return if Tool.run(@engine, *command, name, seconds: 60).success?
+      gone = 3.times.any? do |again|
+        sleep 0.5 if again.positive?
+        outcome = Tool.run(@engine, *command, name, seconds: 60)
+        outcome.success? || outcome.err.match?(/no such (?:container|volume)/i)
+      end
+      return if gone
 
       Reanimator.logger.warn("Docker would not remove #{name}. To do it: docker #{command.join(" ")} #{name}")
     end

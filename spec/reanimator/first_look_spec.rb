@@ -169,6 +169,36 @@ RSpec.describe Reanimator::FirstLook do
       expect(described_class.new(described(latestRelease: {"tagName" => "v1", "publishedAt" => nil})).release).to be_nil
     end
 
+    it "refuses a tree that this disk cannot hold, where it would prove less than is there" do
+      mine = make_repo
+      git = ->(*command, **options) { system("git", "-C", mine, *command, **options) }
+      git["init", "--quiet", "--template="]
+      File.write(File.join(mine, "x"), "x")
+      blob = `git -C #{mine} hash-object -w x`.strip
+      heads = [%w[A_spec a_spec], ["e\u0301_spec", "\u00E9_spec"], %w[one two]].map do |names|
+        git["read-tree", "--empty"]
+        # Given as arguments, git on a Mac would write both accents one way.
+        IO.popen(["git", "-C", mine, "update-index", "-z", "--index-info"], "w") { |io| names.each { |name| io.write("100644 #{blob}\t#{name}\0") } }
+        tree = `git -C #{mine} write-tree`.strip
+        `git -C #{mine} -c user.name=a -c user.email=a@example.com -c commit.gpgsign=false commit-tree #{tree} -m x`.strip
+      end
+      results = heads.map do |head|
+        git["update-ref", "refs/heads/main", head] && git["symbolic-ref", "HEAD", "refs/heads/main"]
+        copy = File.join(make_repo, "copy")
+        system("git", "clone", "--quiet", "--template=", "--no-checkout", mine, copy)
+        found = described_class.new({"nameWithOwner" => "a/b", "defaultBranchRef" => {"target" => {"oid" => head}}})
+        begin
+          Dir.children(found.unpack(copy)).size - 1
+        rescue Reanimator::RepositoryError => e
+          e.message[/cannot hold/]
+        end
+      end
+      expect(results[0..1]).to all(eq("cannot hold").or(eq(2)))
+      expect(results.last).to eq(2)
+      folds = File.exist?(File.join(mine, ".GIT"))
+      expect(results.first).to eq(folds ? "cannot hold" : 2)
+    end
+
     it "touches no repository that the environment names" do
       mine = make_repo(files: {"f" => "one"})
       ident = %w[-c user.name=a -c user.email=a@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null]

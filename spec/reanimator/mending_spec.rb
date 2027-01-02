@@ -305,6 +305,8 @@ RSpec.describe Reanimator::Mending do
       sleep 2
       expect(File.exist?(mark)).to be(false)
       expect(described_class.run("/no/such/program").success?).to be(false)
+      long = described_class.run("sh", "-c", "echo first; head -c 300000 /dev/zero | tr '\\0' x; echo; echo last", limit: 1_000).out
+      expect([long.start_with?("first\n"), long.end_with?("x\nlast\n"), long.include?("left out"), long.size < 1_100]).to eq([true] * 4)
     end
   end
 end

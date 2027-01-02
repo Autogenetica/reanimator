@@ -20,6 +20,11 @@ list. Sources name the pull request and round that first found an instance.
 - **What the suite wrote is taken for what was resolved.** Test: rewrite the
   lockfile from the install command, and from the suite, and compare what was
   tested with what is proposed. (#62 r1)
+- **A path is resolved twice, and the project changes what is between.** Test:
+  put chains of links, not only one, in the place of the project's directory
+  and its home. (#62 r2)
+- **This machine cannot hold the tree.** Test: commit two names that differ in
+  case, or in how an accent is written, one of them a failing test. (#62 r2)
 - **A fix removes what installing made.** Test: after any change to how files
   are put back, look for `node_modules` and a built extension in the run.
   (#62, found while fixing)
@@ -53,7 +58,12 @@ list. Sources name the pull request and round that first found an instance.
 - **Docker's own failure reads as the project's.** Test: stop each `docker`
   command in turn, with the daemon away and with no space left, and see that
   no agent is asked. Then end the project's command with Docker's number.
-  (#62 r1)
+  (#62 r1) Fail only the start of a container, kill one from outside, close
+  the connection in the middle, and mount a directory that Docker cannot see.
+  (#62 r2)
+- **Cleaning up is itself interrupted.** Test: send Ctrl-C every few hundredths
+  of a second across the end of an attempt, once and twice; look for volumes
+  and containers. (#62 r2)
 
 ## What a person is told, and agrees to
 

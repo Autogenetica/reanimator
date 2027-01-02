@@ -62,13 +62,19 @@ module Reanimator
       io.close unless io.closed?
     end
 
+    # Of more than the limit, the beginning and the end: what a program says
+    # last is often what it is about.
     def take(io, limit)
-      text = +""
+      head = +"".b
+      tail = +"".b
       while (chunk = io.readpartial(65_536))
-        text << chunk if text.bytesize < limit
+        room = [limit / 2 - head.bytesize, 0].max
+        head << chunk.byteslice(0, room)
+        tail << chunk.byteslice(room..).to_s
+        (tail = tail.byteslice(-limit / 2, limit / 2)) && (cut = true) if tail.bytesize > limit
       end
     rescue IOError # its end, or this one's
-      text.force_encoding(Encoding::UTF_8).scrub
+      (cut ? "#{head}\n[... left out ...]\n#{tail}" : head + tail).force_encoding(Encoding::UTF_8).scrub
     end
     private_class_method :finish, :feed, :take
   end

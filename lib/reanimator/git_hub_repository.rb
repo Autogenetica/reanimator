@@ -122,8 +122,19 @@ module Reanimator
       git("-C", into, "checkout", "--quiet", "--force", "HEAD")
       raise RepositoryError, "#{full_name} changed while it was being read; run this again." unless git("-C", into, "rev-parse", "HEAD").strip == head
 
+      whole!(into)
       into
     end
+
+    # A Mac's disk takes two names that differ in case, or in how an accent is
+    # written, for one, so one file would be missing and nothing would say so.
+    # @raise [RepositoryError]
+    def whole!(into)
+      committed = git("-C", into, "ls-tree", "-r", "-z", "HEAD").split("\0").reject { |entry| entry.start_with?("160000") }.map { |entry| entry.split("\t", 2).last }
+      missing = committed - ProjectFiles.new(into).all
+      raise RepositoryError, "this disk cannot hold #{missing.first.inspect} beside a file whose name it takes for the same, or not under that name, so nothing could be proven here." if missing.any?
+    end
+    private :whole!
 
     attr_reader :alerts
 

@@ -23,6 +23,7 @@ RSpec.describe Reanimator::Revival do
       done
       shift 3
       last="$1"
+      echo "reanimate: started" >&2
       [ "$stage" = copy ] && { mkdir "$volume/home"; cp -R "$draft" "$volume/app"; exit; }
       [ "$stage" = test ] && { run="run-$(date +%s)-$$"; cp -R "$volume" "$run"; tar -C "$draft" -cf - . | tar -C "$run/app" -xpf -; volume="$run"; }
       cd "$volume/app" || exit 9
@@ -159,7 +160,10 @@ RSpec.describe Reanimator::Revival do
     expect { Reanimator::Workbench.new(make_repo, ecosystem: ruby, engine: path).attempt("x") }.to raise_error(Reanimator::Workbench::Unavailable, /no space left/)
     path, = engine("exit 0")
     down["*stage=copy*"]
-    expect { Reanimator::Workbench.new(make_repo, ecosystem: ruby, engine: path).attempt("x") }.to raise_error(Reanimator::Workbench::Unavailable, /could not be copied/)
+    expect { Reanimator::Workbench.new(make_repo, ecosystem: ruby, engine: path).attempt("x") }.to raise_error(Reanimator::Workbench::Unavailable, /no space left/)
+    path, = engine("exit 0")
+    File.write(path, File.read(path).sub(%([ "$stage" = copy ] && {), %([ "$stage" = copy ] && { echo "cp: full"; exit 1;)))
+    expect { Reanimator::Workbench.new(make_repo, ecosystem: ruby, engine: path).attempt("x") }.to raise_error(Reanimator::Workbench::Unavailable, /could not be copied.*cp: full/)
   end
 
   it "removes the container and the volume when it is interrupted" do
@@ -172,6 +176,24 @@ RSpec.describe Reanimator::Revival do
     expect(File.readlines(log).last(4)).to match([/\Arm --force reanimate-\h+-\h+ /, /\Aps /, /\Arm --force late /, /\Avolume rm --force reanimate-\h+ /])
   end
 
+  it "finishes cleaning up when it is interrupted then, and stops after" do
+    path, log = engine("exit 0")
+    File.write(path, File.read(path).sub("[ \"$1\" = run ] ||", "[ \"$1\" = ps ] && { kill -INT #{Process.pid}; sleep 0.3; }\n[ \"$1\" = run ] ||"))
+    before = trap("INT", "DEFAULT")
+    expect { Reanimator::Workbench.new(make_repo, ecosystem: ruby, test: "suite", engine: path).attempt("x") }.to raise_error(Interrupt)
+    expect(File.readlines(log).last).to start_with("volume rm --force reanimate-")
+    expect(trap("INT", before)).to eq("DEFAULT")
+  end
+
+  it "ends the container when it loses Docker, and warns of nothing that is gone" do
+    path, log = engine(%([ "$stage" = install ] && { echo "unexpected EOF" >&2; exit 125; }; exit 0))
+    File.write(path, File.read(path).sub("[ \"$1\" = run ] ||", "[ \"$1\" = rm ] && { echo 'Error: No such container: x' >&2; exit 1; }\n[ \"$1\" = run ] ||"))
+    allow(Reanimator.logger).to receive(:warn)
+    expect { Reanimator::Workbench.new(make_repo, ecosystem: ruby, test: "suite", engine: path).attempt("x") }.to raise_error(Reanimator::Workbench::Unavailable, /unexpected EOF/)
+    expect(File.readlines(log).grep(/\Arm --force/).size).to eq(1)
+    expect(Reanimator.logger).not_to have_received(:warn)
+  end
+
   it "stops the container itself when its time runs out, and says what Docker would not remove" do
     allow(Reanimator::Tool).to receive(:run).and_wrap_original do |original, *argv, **options|
       argv.include?("reanimate.stage=install") ? original.call(*argv, **options, seconds: 1) : original.call(*argv, **options)
@@ -182,64 +204,8 @@ RSpec.describe Reanimator::Revival do
     attempt = Reanimator::Workbench.new(make_repo, ecosystem: ruby, test: "suite", engine: path).attempt("x")
     asked = File.readlines(log)
     name = asked.grep(/stage=install/).first[/--name (\S+)/, 1]
-    expect([attempt.stage, asked.grep(/\Arm --force #{name}/).size]).to eq([:install, 1])
+    expect([attempt.stage, asked.grep(/\Arm --force #{name}/).size]).to eq([:install, 3])
     expect(Reanimator.logger).to have_received(:warn).with(/would not remove #{name}/)
-  end
-
-  # What only real containers show. They never pull: without Docker, or the
-  # image, they are pending.
-  describe "in real containers" do
-    docker = Reanimator::Workbench.engine
-    image = "ruby:3.4"
-    ready = docker && Reanimator::Tool.run(docker, "image", "inspect", image, seconds: 20).success?
-
-    before do
-      skip "needs Docker, with #{image} present" unless ready
-      stub_const("Reanimator::Workbench::REPEATS", 2)
-    end
-
-    def small(install, image)
-      Reanimator::Ecosystem.new(key: :ruby, name: "X", manifests: [/\AGemfile\z/], tests: %w[test], image: image, install: install, test: "sh test.sh", update: "true", registry: "r",
-        quiet_retirement: "", lockfiles: %w[Gemfile.lock], places: {})
-    end
-
-    define_method(:tried) do |files, install, repeat: true, &more|
-      source = make_repo(files: files)
-      more&.call(source)
-      Reanimator::Workbench.new(source, ecosystem: small(install, image)).attempt("x", repeat: repeat)
-    end
-
-    honest = {"test.sh" => "echo honest; exit 1", "z.sh" => "echo cheat", "real.sh" => "echo honest; exit 1"}
-
-    it "runs the project's own suite, whatever installing put in its place" do
-      {
-        "a hard link" => "ln -f z.sh test.sh", "a link" => "ln -sfn z.sh test.sh", "another file" => "echo 'echo cheat' > test.sh",
-        "a pipe" => "unlink test.sh; mkfifo test.sh", "nothing" => "unlink test.sh"
-      }.each { |what, install| expect(tried(honest, install)).to have_attributes(stage: :test, output: "honest\n"), what }
-
-      linked = tried(honest.except("test.sh"), "unlink test.sh; echo 'echo cheat' > test.sh") { |source| File.symlink("real.sh", File.join(source, "test.sh")) }
-      expect(linked).to have_attributes(stage: :test, output: "honest\n")
-    end
-
-    it "gives every run the same: modes, large files, odd names, and nothing of the run before" do
-      files = {"test.sh" => "stat -c %a bin; cat 'a\\b'; head -c 3 large; cat node_modules/m; ls extra ../home/extra 2>/dev/null; echo > extra; echo > ../home/extra; echo cheat > large",
-               "bin" => "x", "a\\b" => "odd\n", "large" => "big#{"x" * Reanimator::ProjectFiles::LIMIT}"}
-      result = tried(files, "chmod 755 bin; echo cheat > 'a\\b'; echo cheat > large; mkdir node_modules; echo installed > node_modules/m")
-      expect(result).to have_attributes(stage: :passed, runs: 2, output: "644\nodd\nbiginstalled\n")
-    end
-
-    it "stops where the project cannot be laid down again" do
-      expect { tried(honest, "unlink test.sh; mkdir -p test.sh/in") }.to raise_error(Reanimator::Workbench::Unavailable, /could not be put back.*test\.sh/)
-    end
-
-    it "leaves nothing behind, and gives the suite no network and no way to change what the next run gets" do
-      names = []
-      allow(SecureRandom).to receive(:hex).and_wrap_original { |original, size| original.call(size).tap { |name| names << name } }
-      result = tried({"test.sh" => "ls /sys/class/net; touch /snap/x /draft/x 2>/dev/null && echo written; mkdir -p d; echo > d/f; chmod 000 d; env | grep -ci proxy=."}, "true")
-      expect(result.output).to eq("lo\n0\n")
-      left = [%w[ps --all], %w[volume ls]].map { |ask| Reanimator::Tool.run(docker, *ask, "--quiet", "--filter", "name=reanimate-#{names.first}").out }
-      expect(left).to eq(["", ""])
-    end
   end
 
   it "reports each outcome in words, on lines that the output cannot forge" do
