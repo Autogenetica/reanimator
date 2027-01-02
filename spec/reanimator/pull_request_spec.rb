@@ -36,6 +36,17 @@ RSpec.describe Reanimator::PullRequest do
     expect(calls).to eq([])
   end
 
+  it "says the numbers of each set before and after, where there is more than one" do
+    attempt = ->(*counts) { Reanimator::Workbench::Attempt.new("x", :passed, counts.map { |count| "ℹ tests #{count}\n" }.join, 9) }
+    about = lambda do |before, after|
+      Reanimator::Reports::Proposal.new(Reanimator::ProjectPatch.new(make_repo(files: {"scripts/suites.json" => "1"}), make_repo(files: {"scripts/suites.json" => "2"})), notes: [], ecosystem: Reanimator::Ecosystem::ALL.last,
+        proof: after, test: "npm test", discovery: nil, unchanged: before).render
+    end
+    expect(about[attempt[2, 3], attempt[2, 3]]).to include("stopped after sets of 2, 3 tests; with it, they are 2, 3.", "can decide which tests run: `scripts/suites.json`")
+    expect(about[attempt[3], attempt[3]]).not_to include("sets of")
+    expect(about[attempt[], attempt[3, 4]]).not_to include("sets of")
+  end
+
   # GitHub finds mentions, issues and addresses even where their marks are
   # escaped, but not in code, so all of it is one code span.
   it "keeps an agent's words and a project's names in code that they cannot end, and short" do

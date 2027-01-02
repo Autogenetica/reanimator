@@ -11,7 +11,7 @@ module Reanimator
       LONGEST = 400
       FILES = 100
 
-      def initialize(patch, notes:, ecosystem:, proof:, test:, discovery:, beside: [])
+      def initialize(patch, notes:, ecosystem:, proof:, test:, discovery:, beside: [], unchanged: nil)
         @patch = patch
         @notes = notes
         @ecosystem = ecosystem
@@ -19,6 +19,7 @@ module Reanimator
         @test = test
         @discovery = discovery
         @beside = beside
+        @unchanged = unchanged
       end
 
       def title = "Make it work on current #{@ecosystem.name} again"
@@ -30,7 +31,7 @@ module Reanimator
           *(@notes.any? ? ["**#{Reports.account(@notes)}**", "", *@notes.map { |note| "- #{plain(note)}" }, ""] : []),
           "**How it was proven**", "",
           "- Its own test suite, #{plain(@test)},#{ran} passed #{Reports.count(@proof.runs, "time")} in a row on `#{@ecosystem.image}`, in a container without network, from this change alone.",
-          *untried, *(["- It holds #{@beside.join(" and ")} too, whose tests were not run."] if @beside.any?), *tests, "",
+          *sets, *untried, *(["- It holds #{@beside.join(" and ")} too, whose tests were not run."] if @beside.any?), *tests, "",
           "Opened with [Reanimator](https://github.com/Autogenetica/reanimator). Closing this pull request is a fine answer."
         ].join(BREAK)
       end
@@ -60,16 +61,26 @@ module Reanimator
       end
 
       def tests
-        own, deciding = [test_code, @patch.paths.grep(Reanimator::ChangeRules::RUNS_TESTS)].map { |paths| paths.first(FILES).map { |path| plain(path) }.join(", ") }
+        own, deciding = [test_code, looked(:runs)].map { |paths| paths.first(FILES).map { |path| plain(path) }.join(", ") }
         [
           ("- **Please look first at the files that hold tests**, which this also changes: #{own}. #{Reports.count(removed, "line")} of them #{(removed == 1) ? "was" : "were"} removed or replaced. Reanimator refuses edits that remove or change the common kinds of assertion, and does not know every kind." unless own.empty?),
-          ("- This changes settings, which can decide what runs: #{deciding}." unless deciding.empty?)
+          ("- Please look at these too, which can decide which tests run: #{deciding}." unless deciding.empty?)
         ].compact
       end
 
       def removed = @patch.files.sum { |path, _, gone| test_code.include?(path) ? gone : 0 }
 
-      def test_code = @test_code ||= @patch.changes.select { |change| Reanimator::ChangeRules.test_code?(change.path, change.was) }.map(&:path)
+      def test_code = @test_code ||= looked(:tests)
+
+      def looked(what) = @patch.changes.select { |change| ChangeRules.look(change.path, change.was, change.now) == what }.map(&:path)
+
+      # A suite can be several sets of tests, and a number does not say which.
+      def sets
+        before, after = [@unchanged, @proof].map { |attempt| attempt ? attempt.counts.values.flatten : [] }
+        return [] if before.empty? || [before, after].all?(&:one?)
+
+        ["- Without the change the suite stopped after sets of #{before.join(", ")} tests; with it, they are #{after.join(", ")}. Numbers do not tell one set from another: if the change touches what is run, make sure that the same sets still are."]
+      end
 
       # A code span, since GitHub finds mentions, issues and addresses in text
       # even where their marks are escaped, and in code it finds none.

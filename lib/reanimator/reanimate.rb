@@ -219,7 +219,7 @@ module Reanimator
         return :done
       end
 
-      proposal = Reports::Proposal.new(patch, notes: notes, ecosystem: ecosystem, proof: proof, test: test, discovery: Discovery.new(Repository.at(source)).run, beside: beside)
+      proposal = Reports::Proposal.new(patch, notes: notes, ecosystem: ecosystem, proof: proof, test: test, discovery: Discovery.new(Repository.at(source)).run, beside: beside, unchanged: unchanged)
       say("\nThe change:\n\n#{patch.text(except: ecosystem.lockfiles)}\nThe pull request would say:\n\n#{proposal.title}\n\n#{proposal.render}\n")
       agreed = @talk.agree?("Open this as a pull request on #{@repository.full_name}?", more: {%w[d see\ every\ line] => -> { say(patch.text) }})
       return not_now unless agreed

@@ -31,9 +31,8 @@ module Reanimator
       end
 
       def look(path)
-        return "  <- holds tests: look at this one" if @patch.changes.any? { |change| change.path == path && Reanimator::ChangeRules.test_code?(path, change.was) }
-
-        path.match?(Reanimator::ChangeRules::RUNS_TESTS) ? "  <- can decide what runs: look at this one" : ""
+        change = @patch.changes.find { |candidate| candidate.path == path }
+        {tests: "  <- holds tests: look at this one", runs: "  <- can decide which tests run: look at this one"}[ChangeRules.look(path, change.was, change.now)]
       end
     end
   end

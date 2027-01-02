@@ -216,7 +216,12 @@ tested. So:
   compared for each time a runner said what it ran, not as a sum: the tests of
   a runner that is reached only now would stand in for lost ones. Tests that no
   run has shown cannot be missed: where the failing run stopped before any, or
-  before a later runner, only the rules about files help.
+  before a later runner, only the rules about files help. Nor does a number say
+  which set it counts: where a failing set is taken out, the next can have as
+  many. So the person is told the numbers before and after, and is pointed to
+  every changed file that is not source in its usual place, or a name for a
+  dependency. That list is short on purpose: what is missing from it is pointed
+  out once too often, not once too little.
 - How often the suite passed is counted by Reanimator.
 - A failure of Docker is no verdict on the project, and asks no agent.
 - What is shown, kept and sent is one comparison of two trees

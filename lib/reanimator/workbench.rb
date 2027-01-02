@@ -128,7 +128,7 @@ module Reanimator
       last = least = nil
       (repeat ? REPEATS : 1).times do |before|
         last = judged(name, containers.run(:test, @test, draft: draft, seconds: TEST_SECONDS), before, locked)
-        least = last if least.nil? || last.tests.to_i < least.tests.to_i
+        least = last if least.nil? || SuiteOutput.lost(least.counts, last.counts) || last.tests.to_i < least.tests.to_i
         break if !last.passed? || Process.clock_gettime(Process::CLOCK_MONOTONIC) > stop
       end
       # What can be said of all of them is what the one that ran least shows.

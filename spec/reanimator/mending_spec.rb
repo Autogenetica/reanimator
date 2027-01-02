@@ -126,7 +126,7 @@ RSpec.describe Reanimator::Mending do
       .each { |before, after| expect(rules.weaker?(before, after, path: "test/setup.js")).to be(false), before }
     {"import('./a').then(() => expect(1).toBe(1))\n" => "", "const a = require('assert').equal(1, 2)\n" => "", "require 'x'; assert a\n" => "require 'x'\n", "assert a\n" => "return\nassert a\n"}
       .each { |before, after| expect(rules.weaker?(before, after, path: "test/a.js")).to be(true), before }
-    expect(%w[karma.conf.js vite.config.ts]).to all(match(rules::RUNS_TESTS))
+    expect(%w[karma.conf.js vite.config.ts]).to all(satisfy { |path| rules.look(path, "", "") == :runs })
   end
 
   it "takes fewer tests than were seen to run for no proof, whatever took them out" do
@@ -154,7 +154,7 @@ RSpec.describe Reanimator::Mending do
     expect(rules.weaker?("mod parser;\n", "pub mod parser;\n", path: "src/lib.rs")).to be(false)
     expect(rules.test_code?("src/snapshots/index.js", "a = 1\n")).to be(false)
     expect(rules.test_code?("src/checks.rs", "#[rstest]\nfn a() {}\n")).to be(true)
-    expect(%w[Makefile Gruntfile.js gulpfile.js justfile tasks/rspec.rake jest.setup.js src/setupTests.js]).to all(match(rules::RUNS_TESTS))
+    expect(%w[Makefile Gruntfile.js gulpfile.js justfile tasks/rspec.rake jest.setup.js src/setupTests.js]).to all(satisfy { |path| rules.look(path, "", "") == :runs })
     expect("node_modules/ms/index.js").to match(rules::OFF_LIMITS)
   end
 
@@ -171,6 +171,13 @@ RSpec.describe Reanimator::Mending do
     agent = Object.new.tap { |object| object.define_singleton_method(:ask) { |_| JSON.generate(answers.shift) } }
     described_class.new(agent, draft: draft, ecosystem: ruby, test: "suite", bench: bench).run(failed.call)
     expect(asked_of).to eq([%w[dist.js widget.gemspec], %w[dist.js new.js]])
+  end
+
+  it "points to every changed file but source in its place and what names dependencies" do
+    look = ->(path, was = "a", now = "b") { Reanimator::ChangeRules.look(path, was, now) }
+    expect(%w[scripts/suites.json scripts/all.mjs settings.json tsconfig.json bin/suite config/unit.json lib/tasks/a.rake list .rspec package.json Cargo.toml index.js].map { |path| look[path] }.uniq).to eq([:runs])
+    expect(%w[lib/a.rb src/a.ts app/models/a.rb crates/x/src/lib.rs widget.gemspec Gemfile Gemfile.lock sub/Cargo.lock README.md].map { |path| look[path] }.uniq).to eq([nil])
+    expect([look["test/helper.rb"], look["lib/http.mjs", nil, "test('a', () => {})\n"], look["lib/http.mjs", "test('a', () => {})\n", nil]]).to eq([:tests] * 3)
   end
 
   it "says how many tests ran, or that this could not be read" do
@@ -222,7 +229,7 @@ RSpec.describe Reanimator::Mending do
     %w[.taskcluster.yml .builds/a.yml .travis.yaml .gitlab-ci.yaml .azure-pipelines/ci.yml .drone.jsonnet .cirrus.star bitrise.yml .tekton/x.yaml .readthedocs.yaml netlify.toml .husky/pre-commit .envrc .claude/settings.json .vscode/tasks.json .pre-commit-config.yaml]
       .each { |path| expect(path).to match(Reanimator::ChangeRules::OFF_LIMITS) }
     %w[lib/travis.rb build.rs circle.rb .rspec .rubocop.yml src/appveyor.yml builder.yml].each { |path| expect(path).not_to match(Reanimator::ChangeRules::OFF_LIMITS) }
-    expect(".rubocop.yml").to match(Reanimator::ChangeRules::RUNS_TESTS)
+    expect(Reanimator::ChangeRules.look(".rubocop.yml", "", "")).to eq(:runs)
   end
 
   it "takes no empty or false give_up for one" do

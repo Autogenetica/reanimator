@@ -33,9 +33,13 @@ module Reanimator
     COMMENT = %r{\A\s*(?:#(?!\[)|//(?![/!]))}
     # What only brings a library in, whatever it is called.
     IMPORT = /\A\s*(?:import\b(?!\s*\()[^;]*;?|(?:const|let|var)\s[^=]*=\s*require\([^()]*\)(?:\.\w+)*;?|require(?:_relative)?[ (]\s*['"][^'"]*['"]\s*\)?;?|(?:pub\s+)?use\s[^;]*;)\s*\z/
-    # Where tests can live beside the code, and what decides which tests run.
+    # Where tests can live beside the code.
     HOLDS_TESTS = /#{TESTS}|\.rs\z/i
-    RUNS_TESTS = %r{(?:\A|/)(?:Rakefile|\.rspec|package\.json|(?:jest|vitest|vite|ava|karma|playwright)\.conf(?:ig)?\.\w+|\.mocharc(?:\.\w+)?|Cargo\.toml|(?:GNU)?makefile|[^/]+\.(?:mk|rake)|justfile|tsconfig[^/]*\.json|(?:Grunt|gulp)file\.\w+|(?:jest|vitest)\.setup\.\w+|setupTests\.\w+)\z|\A\.[^/]+}i
+    # What a person need not be pointed to: source where source usually is, and
+    # what names or fixes dependencies. Anything else can decide which tests
+    # run - a script, a setting, a list of files - and no list of those ends.
+    ORDINARY = %r{\A(?:(?:crates|packages|gems|apps)/[^/]+/)?(?:lib|src|app)/(?!tasks/).*\.(?:rb|rs|[cm]?[jt]sx?|c|h|cc|cpp|hpp)\z|(?:\A|/)(?:[^/]+\.gemspec|Gemfile)\z|\.(?:md|txt)\z|(?:\A|/)LICEN[CS]E\z}i
+    RUNS_TESTS = %r{(?:\A|/)(?:[^/]*\.(?:conf(?:ig)?|setup)\.\w+|setupTests\.\w+|[^/]+\.rake)\z}i
     SKIPS = /\b(?:skip\w*|xit|xdescribe|xcontext|xtest|pending|omit)\b|\.(?:skip|only|todo)\b|#\[ignore|#\[cfg\(/
     # Leaves early, which skips what follows where there are checks.
     LEAVES = /^\s*(?:return|next|exit)\b/
@@ -45,6 +49,15 @@ module Reanimator
       return true if path.match?(TESTS)
 
       was.to_s.dup.force_encoding(Encoding::UTF_8).scrub.match?(path.end_with?(".rs") ? SOURCE_TESTS : TEST_CODE)
+    end
+
+    # What a person has to be told of a changed file.
+    # @return [Symbol, nil] :tests where it holds or held tests, :runs where it
+    #   can decide which tests run
+    def self.look(path, was, now)
+      return :tests if test_code?(path, was) || test_code?(path, now)
+
+      :runs if !(path.match?(ORDINARY) || path.match?(LOCKFILES)) || path.match?(RUNS_TESTS)
     end
 
     # Whether a change to this file is held against what it checked.
