@@ -24,9 +24,9 @@ module Reanimator
       private
 
       def look(path)
-        return "  <- the tests' own code: look at this one" if @patch.changes.any? { |change| change.path == path && Reanimator::Mending.test_code?(path, change.was) }
+        return "  <- the tests' own code: look at this one" if @patch.changes.any? { |change| change.path == path && Reanimator::ChangeRules.test_code?(path, change.was) }
 
-        path.match?(Reanimator::Mending::RUNS_TESTS) ? "  <- can decide what runs: look at this one" : ""
+        path.match?(Reanimator::ChangeRules::RUNS_TESTS) ? "  <- can decide what runs: look at this one" : ""
       end
     end
   end

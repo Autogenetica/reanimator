@@ -62,7 +62,7 @@ module Reanimator
       files = data.fetch("files")
       files.each do |file|
         path = file["path"]
-        raise RepositoryError, "it changes #{path.inspect}, which Reanimator does not propose." if !ProjectFiles.name?(path) || path.match?(Mending::OFF_LIMITS)
+        raise RepositoryError, "it changes #{path.inspect}, which Reanimator does not propose." if !ProjectFiles.name?(path) || path.match?(ChangeRules::OFF_LIMITS)
         raise RepositoryError, "#{path} is not what it was." unless file["was"] ? tree.read(path)&.then { |now| digest(now) } == file["was"] : !tree.taken?(path)
       end
       files.each { |file| file["now"] ? tree.write(file["path"], file["now"].unpack1("m0")) : tree.delete(file["path"]) }

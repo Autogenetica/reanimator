@@ -51,7 +51,7 @@ module Reanimator
         result = RESULTS[@repository.checks]
         return result || "set up, but GitHub holds no result for the newest commit" if @repository.workflows.any?
 
-        elsewhere = @repository.files.grep(Reanimator::Mending::OTHER_CI)
+        elsewhere = @repository.files.grep(Reanimator::ChangeRules::OTHER_CI)
         return "no GitHub workflow; #{result}, by another service" if result
 
         elsewhere.any? ? "no GitHub workflow; there is a #{elsewhere.join(" and a ")}" : "none seen"

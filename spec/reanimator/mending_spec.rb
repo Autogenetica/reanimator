@@ -96,19 +96,19 @@ RSpec.describe Reanimator::Mending do
   it "knows the common ways to check something, over several lines too" do
     {"  is_expected.to eq 1\n" => "", "expect(x).to eq(\n  5\n)\n" => "expect(x).to eq(\n  6\n)\n", "is_expected.to eq(\n 5\n )\n" => "is_expected.to be_truthy\n", "#[should_panic]\nfn a(){}\n" => "fn a(){}\n",
      "t.is(f(1), 2)\n" => "", "assert a\n" => "return\nassert a\n", "expect(a).toBe(1)\n" => "expect(a).toBe(2)\n", "#[tokio::test]\n" => "", "it 'a' do\n" => "xit 'a' do\n", "a.must_equal 1\n" => ""}
-      .each { |before, after| expect(described_class.weaker?(before, after)).to be(true), before }
+      .each { |before, after| expect(Reanimator::ChangeRules.weaker?(before, after)).to be(true), before }
     {"class TestCase < MiniTest::Test\n" => "class TestCase < Minitest::Test\n", "assert a\n" => "assert a\nassert b\n", "require 'x'\nassert a\n" => "require 'y'\nassert a\n"}
-      .each { |before, after| expect(described_class.weaker?(before, after)).to be(false), before }
+      .each { |before, after| expect(Reanimator::ChangeRules.weaker?(before, after)).to be(false), before }
   end
 
   it "takes ordinary source for what it is" do
     {"return y();\n" => ["x();\n", "src/main.rs"], "let a = b.unwrap_or_default();\n" => ["let a = b.expect(\"x\");\n", "src/main.rs"],
      "c.syntax = [:should, :expect]\n" => ["c.syntax = :should\n", "spec/spec_helper.rb"], "require 'z'\n" => ["# needed to load y\nrequire 'z'\n", "test/a_test.rb"]}
-      .each { |after, (before, path)| expect(described_class.weaker?(before, after, path: path)).to be(false), after }
-    expect(described_class.weaker?("assert!(a);\n", "// assert!(a);\n", path: "src/main.rs")).to be(true)
-    expect(described_class.weaker?("# assert a\n", "", path: "test/a.rb")).to be(false)
-    expect(described_class.test_code?("src/features/cart.ts", "assert(a)\nexport const b = 1\n")).to be(false)
-    expect(described_class.test_code?("features/cart.rb", "")).to be(true)
+      .each { |after, (before, path)| expect(Reanimator::ChangeRules.weaker?(before, after, path: path)).to be(false), after }
+    expect(Reanimator::ChangeRules.weaker?("assert!(a);\n", "// assert!(a);\n", path: "src/main.rs")).to be(true)
+    expect(Reanimator::ChangeRules.weaker?("# assert a\n", "", path: "test/a.rb")).to be(false)
+    expect(Reanimator::ChangeRules.test_code?("src/features/cart.ts", "assert(a)\nexport const b = 1\n")).to be(false)
+    expect(Reanimator::ChangeRules.test_code?("features/cart.rb", "")).to be(true)
   end
 
   it "stops, and says why, when the agent keeps sending what cannot be used" do
@@ -132,8 +132,8 @@ RSpec.describe Reanimator::Mending do
       expect { Reanimator::Reanimate.refuse_forbidden(patch) }.to raise_error(Reanimator::RepositoryError, /checks, or skips/), path
       expect(Reanimator::Reports::Mending.new(instance_double(described_class, reason: nil, notes: [], proof: passed.call), patch).render).to include("the tests' own code"), path
     end
-    expect(described_class.test_code?("widget.gemspec", "s.test_files = x\n")).to be(false)
-    expect(described_class.test_code?("lib/a.js", "if (pattern.test(x)) return\n")).to be(false)
+    expect(Reanimator::ChangeRules.test_code?("widget.gemspec", "s.test_files = x\n")).to be(false)
+    expect(Reanimator::ChangeRules.test_code?("lib/a.js", "if (pattern.test(x)) return\n")).to be(false)
   end
 
   it "leaves every service's CI files and every tool's lockfiles alone" do
@@ -149,9 +149,9 @@ RSpec.describe Reanimator::Mending do
 
   it "knows CI services' files in each spelling, and what runs where someone opens the project" do
     %w[.taskcluster.yml .builds/a.yml .travis.yaml .gitlab-ci.yaml .azure-pipelines/ci.yml .drone.jsonnet .cirrus.star bitrise.yml .tekton/x.yaml .readthedocs.yaml netlify.toml .husky/pre-commit .envrc .claude/settings.json .vscode/tasks.json .pre-commit-config.yaml]
-      .each { |path| expect(path).to match(described_class::OFF_LIMITS) }
-    %w[lib/travis.rb build.rs circle.rb .rspec .rubocop.yml src/appveyor.yml builder.yml].each { |path| expect(path).not_to match(described_class::OFF_LIMITS) }
-    expect(".rubocop.yml").to match(described_class::RUNS_TESTS)
+      .each { |path| expect(path).to match(Reanimator::ChangeRules::OFF_LIMITS) }
+    %w[lib/travis.rb build.rs circle.rb .rspec .rubocop.yml src/appveyor.yml builder.yml].each { |path| expect(path).not_to match(Reanimator::ChangeRules::OFF_LIMITS) }
+    expect(".rubocop.yml").to match(Reanimator::ChangeRules::RUNS_TESTS)
   end
 
   it "takes no empty or false give_up for one" do

@@ -96,11 +96,11 @@ module Reanimator
     # @raise [RepositoryError]
     def self.refuse_forbidden(patch)
       patch.changes.each do |change|
-        raise RepositoryError, "it changes #{change.path}, which Reanimator does not propose." if change.path.match?(Mending::OFF_LIMITS)
-        raise RepositoryError, "it changes #{change.path}, which only its own tool may write." if change.path.match?(Mending::LOCKFILES) && Ecosystem::ALL.none? { |ecosystem| ecosystem.lockfiles.include?(change.path) }
-        next unless Mending.guarded?(change.path, change.was)
+        raise RepositoryError, "it changes #{change.path}, which Reanimator does not propose." if change.path.match?(ChangeRules::OFF_LIMITS)
+        raise RepositoryError, "it changes #{change.path}, which only its own tool may write." if change.path.match?(ChangeRules::LOCKFILES) && Ecosystem::ALL.none? { |ecosystem| ecosystem.lockfiles.include?(change.path) }
+        next unless ChangeRules.guarded?(change.path, change.was)
 
-        raise RepositoryError, "it changes what #{change.path} checks, or skips a test." if Mending.weaker?(*[change.was, change.now].map { |bytes| bytes.to_s.dup.force_encoding("UTF-8").scrub }, path: change.path)
+        raise RepositoryError, "it changes what #{change.path} checks, or skips a test." if ChangeRules.weaker?(*[change.was, change.now].map { |bytes| bytes.to_s.dup.force_encoding("UTF-8").scrub }, path: change.path)
       end
     end
 

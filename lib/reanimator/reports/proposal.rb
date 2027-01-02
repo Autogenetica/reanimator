@@ -59,7 +59,7 @@ module Reanimator
       end
 
       def tests
-        own, deciding = [test_code, @patch.paths.grep(Reanimator::Mending::RUNS_TESTS)].map { |paths| paths.first(FILES).map { |path| plain(path) }.join(", ") }
+        own, deciding = [test_code, @patch.paths.grep(Reanimator::ChangeRules::RUNS_TESTS)].map { |paths| paths.first(FILES).map { |path| plain(path) }.join(", ") }
         [
           ("- **Please look first at the tests' own code**, which this also changes: #{own}. #{Reports.count(removed, "line")} of it #{(removed == 1) ? "was" : "were"} removed or replaced. Reanimator refuses edits that remove or change the common kinds of assertion, and does not know every kind." unless own.empty?),
           ("- This changes settings, which can decide what runs: #{deciding}." unless deciding.empty?)
@@ -68,7 +68,7 @@ module Reanimator
 
       def removed = @patch.files.sum { |path, _, gone| test_code.include?(path) ? gone : 0 }
 
-      def test_code = @test_code ||= @patch.changes.select { |change| Reanimator::Mending.test_code?(change.path, change.was) }.map(&:path)
+      def test_code = @test_code ||= @patch.changes.select { |change| Reanimator::ChangeRules.test_code?(change.path, change.was) }.map(&:path)
 
       # A code span, since GitHub finds mentions, issues and addresses in text
       # even where their marks are escaped, and in code it finds none.
