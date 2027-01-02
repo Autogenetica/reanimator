@@ -106,7 +106,7 @@ module Reanimator
 
     def moved?(locked)
       kept = ProjectFiles.new(@source)
-      @ecosystem.lockfiles.any? { |file| kept.file?(file) && kept.text(file) != locked[file] }
+      @ecosystem.lockfiles.any? { |file| kept.file?(file) && (locked[file].nil? || kept.text(file) != locked[file]) }
     end
 
     # The project as it is, but for its lockfiles.

@@ -201,7 +201,12 @@ tested. So:
   Files that installing added stay, as they would for anyone who installs it.
   If that cannot be done, or installing changes a lockfile that would be
   proposed, nothing is proven.
-- The project as it would be proposed is mounted for reading only.
+- For Rust, what can be built is built once before the runs, without the
+  network. So a build script of the project decides what is compiled, as it
+  does for anyone who builds it.
+- The project as it would be proposed is mounted for reading only. The clone
+  says nothing of who made it: git would write the user's name and address
+  into its log.
 - Its files are reached by the host only through `ProjectFiles`: by the one
   spelling the disk has, without following a link.
 - How often the suite passed is counted by Reanimator.

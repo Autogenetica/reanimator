@@ -130,6 +130,20 @@ RSpec.describe Reanimator::Revival do
     expect([attempt.stage, attempt.runs, stages(File.readlines(log))]).to eq([:moved, 0, %i[copy install lockfile]])
   end
 
+  it "proves nothing with a lockfile too large to compare" do
+    stub_const("Reanimator::ProjectFiles::LIMIT", 10)
+    path, = engine("exit 0")
+    attempt = Reanimator::Workbench.new(make_repo(files: {"Gemfile" => "", "Gemfile.lock" => "x" * 20}), ecosystem: ruby, test: "suite", engine: path).attempt("x", repeat: true)
+    expect(attempt.stage).to eq(:moved)
+  end
+
+  it "takes the end of Docker's own command, or a file named like its first word, for no verdict" do
+    expect { run_with(%([ "$last" = suite ] && kill -9 $$; exit 0)) }.to raise_error(Reanimator::Workbench::Unavailable, /command was ended/)
+    path, = engine("exit 0")
+    File.write(path, File.read(path).sub('echo "reanimate: started" >&2', %(echo "cp: cannot open 'reanimate: started'" >&2; exit 97)))
+    expect { Reanimator::Workbench.new(make_repo, ecosystem: ruby, test: "suite", engine: path).attempt("x") }.to raise_error(Reanimator::Workbench::Unavailable, /could not be laid out/)
+  end
+
   it "builds once, without the network, where a language can, before many runs" do
     stub_const("Reanimator::Workbench::REPEATS", 2)
     rust = Reanimator::Ecosystem::ALL.find { |ecosystem| ecosystem.key == :rust }

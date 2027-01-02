@@ -137,7 +137,11 @@ module Reanimator
       Dir.mktmpdir("reanimate-") do |place|
         source = @repository.fetch(File.join(File.realpath(place), "source"))
         draft = File.join(File.dirname(source), "draft")
-        odd = ecosystem.lockfiles.find { |file| ProjectFiles.new(source).program?(file) }
+        tree = ProjectFiles.new(source)
+        unread = ecosystem.lockfiles.find { |file| tree.file?(file) && tree.text(file).nil? }
+        raise RepositoryError, "#{unread} is too large, or no text, so what is installed could not be compared with it." if unread
+
+        odd = ecosystem.lockfiles.find { |file| tree.program?(file) }
         raise RepositoryError, "#{odd} is marked as a program, so a change to it could not be proposed. Take that mark away first (chmod -x)." if odd
 
         FileUtils.cp_r(source, draft)

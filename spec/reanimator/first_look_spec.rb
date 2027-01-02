@@ -179,6 +179,23 @@ RSpec.describe Reanimator::FirstLook do
       expect(described_class.new(described(latestRelease: {"tagName" => "v1", "publishedAt" => nil})).release).to be_nil
     end
 
+    it "leaves nothing in the clone that says who made it" do
+      mine = make_repo(files: {"f" => "x"})
+      ident = %w[-c user.name=Someone -c user.email=someone@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null]
+      [%w[init --quiet --template=], %w[add f], [*ident, "commit", "--quiet", "--message", "x", "--author", "A <a@example.com>"]].each { |command| system("git", "-C", mine, *command) }
+      tree = `git -C #{mine} write-tree`.strip
+      head = IO.popen({"GIT_AUTHOR_NAME" => "P", "GIT_AUTHOR_EMAIL" => "p@example.com", "GIT_COMMITTER_NAME" => "P", "GIT_COMMITTER_EMAIL" => "p@example.com"}, ["git", "-C", mine, "commit-tree", tree, "-m", "x"], &:read).strip
+      system("git", "-C", mine, *ident, "update-ref", "HEAD", head)
+      settings = File.join(make_repo, "config").tap { |path| File.write(path, "[user]\n\tname = Secret Name\n\temail = secret@example.com\n[url \"file://#{mine}\"]\n\tinsteadOf = https://github.com/a/b.git\n") }
+      stub_const("#{described_class}::QUIET", described_class::QUIET.merge("GIT_CONFIG_GLOBAL" => settings))
+      stub_const("#{described_class}::PLAIN", described_class::PLAIN.map { |setting| setting.sub("file.allow=never", "file.allow=always") })
+      copy = described_class.new({"nameWithOwner" => "a/b", "defaultBranchRef" => {"target" => {"oid" => head}}}).fetch(File.join(make_repo, "copy"))
+      expect(File.read(File.join(copy, "f"))).to eq("x")
+      expect(Dir.exist?(File.join(copy, ".git/logs"))).to be(false)
+      held = Dir.glob("**/*", File::FNM_DOTMATCH, base: copy).map { |path| File.join(copy, path) }.select { |path| File.file?(path) }.map { |path| File.binread(path) }
+      expect(held.grep(/secret/i)).to eq([])
+    end
+
     it "refuses a tree that this disk cannot hold, where it would prove less than is there" do
       mine = make_repo
       git = ->(*command, **options) { system("git", "-C", mine, *command, **options) }

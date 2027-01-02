@@ -16,8 +16,11 @@ module Reanimator
     end
 
     # HOME can be empty or lead nowhere certain; the account's own does not.
-    def self.home = ENV["HOME"].to_s.start_with?("/") ? ENV["HOME"] : Etc.getpwuid.dir
-    private_class_method :home
+    def self.home = ENV["HOME"].to_s.start_with?("/") ? ENV["HOME"] : account_home
+
+    # An account can be missing from the system's list, as in a container.
+    def self.account_home = Etc.getpwuid&.dir || raise(RepositoryError, "HOME does not say where your files are. Set it, or XDG_STATE_HOME, where a proven change is kept.")
+    private_class_method :home, :account_home
 
     def initialize(repository, directory: self.class.directory)
       @directory = directory

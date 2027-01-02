@@ -19,6 +19,19 @@ module Reanimator
       path.is_a?(String) && path.valid_encoding? && !path.match?(/[\0\r\n\\]/) && path.split("/", -1).none? { |part| NOT_A_NAME.include?(part.downcase) }
     end
 
+    # A name as a disk that tells neither case nor accents apart has it.
+    def self.folded(name) = name.dup.force_encoding(Encoding::UTF_8).scrub.unicode_normalize(:nfd).downcase(:fold)
+
+    # Whether two paths cannot both be made, wherever the disk: they are one
+    # name to some, or one is a directory of the other.
+    def self.clash?(one, other)
+      pairs = one.split("/").zip(other.split("/"))
+      shared = pairs.take_while { |mine, theirs| mine && theirs && folded(mine) == folded(theirs) }
+      return true if shared.any? { |mine, theirs| mine != theirs }
+
+      [one.count("/"), other.count("/")].min + 1 == shared.size
+    end
+
     # @return [File::Stat, nil] of a plain file, reached without a link
     def stat(path)
       return unless self.class.name?(path)
@@ -47,7 +60,7 @@ module Reanimator
     def spelled(path)
       found = path.split("/").inject([]) do |place, part|
         names = names_in(File.join(root, *place))
-        name = names.include?(part) ? part : names.find { |other| folded(other) == folded(part) }
+        name = names.include?(part) ? part : names.find { |other| self.class.folded(other) == self.class.folded(part) }
         break unless name
 
         [*place, name]
@@ -56,8 +69,6 @@ module Reanimator
     rescue SystemCallError
       nil
     end
-
-    def folded(name) = name.dup.force_encoding(Encoding::UTF_8).scrub.unicode_normalize(:nfd).downcase(:fold)
 
     # @return [String, nil] its bytes, or nil for what is no plain file of the
     #   project, or larger than the limit

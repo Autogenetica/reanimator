@@ -62,7 +62,7 @@ module Reanimator
         http.request_get(uri.request_uri, "User-Agent" => "reanimator") { |answer| break bounded(answer) }
       end
       JSON.parse(body) if body
-    rescue SystemCallError, SocketError, Timeout::Error, OpenSSL::SSL::SSLError, IOError, Net::ProtocolError, Net::HTTPBadResponse, Net::HTTPHeaderSyntaxError, URI::Error, JSON::ParserError
+    rescue SystemCallError, SocketError, Timeout::Error, OpenSSL::SSL::SSLError, IOError, Zlib::Error, Net::ProtocolError, Net::HTTPBadResponse, Net::HTTPHeaderSyntaxError, URI::Error, JSON::ParserError
       raise Unreachable, "#{url} did not answer"
     end
 

@@ -123,8 +123,12 @@ module Reanimator
     # @param early [Boolean] whether it ended before its time was up
     # @return [String, nil] why this says nothing of the project, if so
     def not_found_out(outcome, early)
-      said = outcome.err.lines.map(&:strip).reject { |line| line.empty? || line == STARTED }
-      started = outcome.err.include?(STARTED)
+      return if outcome.timed_out
+
+      lines = outcome.err.lines.map(&:strip).reject(&:empty?)
+      started = lines.include?(STARTED)
+      said = lines - [STARTED]
+      return "Docker's own command was ended, so nothing was found out." if outcome.code.nil? && started
       return "It was stopped from outside, or needed more memory than it may have, so nothing was found out." if started && outcome.code == KILLED && early
       return if started && !(outcome.code == DOCKER_FAILED && said.any?)
       return "The project's files could not be laid out as they would be proposed, so nothing was found out: #{Printable.line(said.first.to_s)}" if outcome.code == SETUP_FAILED

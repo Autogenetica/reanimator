@@ -11,7 +11,9 @@ module Reanimator
 
     # What a terminal or a browser does not show, or shows in another order
     # than it is read. CR too, which ends a line for some languages.
-    HIDDEN = /[\r\u00AD\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]|#{CONTROL}/
+    HIDDEN = /[\p{Default_Ignorable_Code_Point}\r\u2028\u2029\u202A-\u202E\u2800\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]|#{CONTROL}/
+    # What makes one picture of several characters.
+    EMOJI = /(?<=\p{Extended_Pictographic})\uFE0F|(?<=[\p{Extended_Pictographic}\uFE0F\p{Emoji_Modifier}])\u200D(?=\p{Extended_Pictographic})/
 
     module_function
 

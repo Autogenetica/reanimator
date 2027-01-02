@@ -17,10 +17,13 @@ module Reanimator
     EDITS = 60
     NOTE = 400
     # What CI services other than GitHub's are told by, in the root folder.
-    OTHER_CI = %w[.travis.yml .circleci circle.yml .gitlab-ci.yml .gitlab appveyor.yml .appveyor.yml azure-pipelines.yml bitbucket-pipelines.yml Jenkinsfile
-      .drone.yml .buildkite .cirrus.yml .semaphore .woodpecker .woodpecker.yml .teamcity .gitea .forgejo wercker.yml codefresh.yml].freeze
+    # Any ending counts, as most read more than one.
+    OTHER_CI = %r{\A(?:\.(?:travis|gitlab-ci|appveyor|drone|cirrus|woodpecker|taskcluster|zuul|scrutinizer|build|semaphore|teamcity|buildkite|circleci|builds|tekton|azuredevops|azure-pipelines|gitlab|gitea|forgejo)
+      |appveyor|azure-pipelines|bitbucket-pipelines|circle|wercker|codefresh|bitrise|buddy|cloudbuild|buildspec|Jenkinsfile)(?:\.(?:ya?ml|star|jsonnet|json|groovy))?(?:/|\z)}xi
+    # What deploys it, or runs where someone opens it.
+    ELSEWHERE = %r{\A(?:netlify\.toml|vercel\.json|render\.ya?ml|fly\.toml|\.readthedocs\.ya?ml|\.pre-commit-config\.ya?ml|lefthook\.ya?ml|\.(?:husky|envrc|claude|cursor|vscode|idea|devcontainer|devcontainer\.json|mcp\.json))(?:/|\z)}i
     # Files whose change would change what is proven, or run elsewhere.
-    OFF_LIMITS = %r{\A(?:\.git/|\.github/|\.reanimator|(?:#{OTHER_CI.map { |name| Regexp.escape(name) }.join("|")})(?:/|\z))|(?:\A|/)(?:CODEOWNERS|\.gitattributes|\.gitmodules)\z}i
+    OFF_LIMITS = Regexp.union(%r{\A(?:\.git/|\.github/|\.reanimator)|(?:\A|/)(?:CODEOWNERS|\.gitattributes|\.gitmodules)\z}i, OTHER_CI, ELSEWHERE)
     # Made by a tool, in any language and folder.
     LOCKFILES = %r{(?:\A|/)(?:[^/]*gemfile\.lock|gems\.locked|Cargo\.lock|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|deno\.lock|composer\.lock|poetry\.lock|Pipfile\.lock|uv\.lock|go\.sum)\z}i
     TESTS = %r{(?:\A|/)(?:tests?|specs?|__tests__|e2e|cypress)/|\Afeatures/|\.feature\z|(?:\A|/)(?:tests?|specs?)(?:[._-][^/]*)?\z|[._-](?:tests?|specs?)\.\w+\z}i
@@ -36,7 +39,7 @@ module Reanimator
     COMMENT = %r{\A\s*(?:#(?!\[)|//)}
     # Where tests can live beside the code, and what decides which tests run.
     HOLDS_TESTS = /#{TESTS}|\.rs\z/i
-    RUNS_TESTS = %r{(?:\A|/)(?:Rakefile|\.rspec|package\.json|(?:jest|vitest|ava|karma|playwright)\.config\.\w+|\.mocharc(?:\.\w+)?|Cargo\.toml)\z}i
+    RUNS_TESTS = %r{(?:\A|/)(?:Rakefile|\.rspec|package\.json|(?:jest|vitest|ava|karma|playwright)\.config\.\w+|\.mocharc(?:\.\w+)?|Cargo\.toml)\z|\A\.[^/]+}i
     SKIPS = /\b(?:skip\w*|xit|xdescribe|xcontext|xtest|pending|omit)\b|\.(?:skip|only|todo)\b|#\[ignore|#\[cfg\(|^\s*(?:return|next|exit)\b/
 
     attr_reader :rounds, :notes, :reason, :draft
@@ -190,12 +193,12 @@ module Reanimator
       "\"find\" must match exactly once, and matches #{count} times." unless count == 1 && !edit["find"].empty?
     end
 
-    def hidden(text) = text.gsub("\r\n", "\n").scan(Printable::HIDDEN).size
+    def hidden(text) = text.gsub("\r\n", "\n").gsub(Printable::EMOJI, "").scan(Printable::HIDDEN).size
 
     # @return [String, nil] why no new file can be there
     def refused_place(path, changes)
       return "it exists; use find and replace." if @tree.taken?(path) || changes.key?(path)
-      return if @tree.room_for?(path) && changes.keys.none? { |other| other.start_with?("#{path}/") || path.start_with?("#{other}/") }
+      return if @tree.room_for?(path) && changes.keys.none? { |other| ProjectFiles.clash?(path, other) }
 
       "no file can be made there."
     end
@@ -209,7 +212,7 @@ module Reanimator
       data = JSON.parse(answer[/\{.*\}/m].to_s)
       return {} unless data.is_a?(Hash)
 
-      {"why" => data["why"].to_s, "give_up" => data["give_up"]&.to_s, "need" => Array(data["need"]).grep(String).first(40), "edits" => Array(data["edits"]).grep(Hash)}
+      {"why" => data["why"].to_s, "give_up" => (data["give_up"] if data["give_up"].is_a?(String) && !data["give_up"].strip.empty?), "need" => Array(data["need"]).grep(String).first(40), "edits" => Array(data["edits"]).grep(Hash)}
     rescue JSON::ParserError
       {}
     end

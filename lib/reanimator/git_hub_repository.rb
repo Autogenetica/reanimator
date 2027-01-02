@@ -42,6 +42,8 @@ module Reanimator
       raise RepositoryError, "#{given.inspect} is not a GitHub repository; write owner/repo." unless owner
 
       data = gh.call(QUERY, owner: owner, name: name)
+      raise RepositoryError, "GitHub's answer could not be read." unless data["nameWithOwner"].is_a?(String)
+
       writable = %w[ADMIN MAINTAIN WRITE].include?(data["viewerPermission"])
       new(data, alerts: writable ? alerts(gh, owner, name) : nil)
     end
@@ -188,8 +190,11 @@ module Reanimator
 
     private
 
-    QUIET = {**Git::NO_REPOSITORY, "GIT_TERMINAL_PROMPT" => "0", "GIT_LFS_SKIP_SMUDGE" => "1"}.freeze
-    PLAIN = %w[core.hooksPath=/dev/null protocol.file.allow=never core.autocrlf=false core.attributesFile=/dev/null].flat_map { |setting| ["-c", setting] }.freeze
+    # Git writes who cloned into the clone, and the project's own code gets to
+    # read that: so there is no such log, and the name in it would be this one.
+    QUIET = {**Git::NO_REPOSITORY, "GIT_TERMINAL_PROMPT" => "0", "GIT_LFS_SKIP_SMUDGE" => "1",
+             "GIT_COMMITTER_NAME" => "reanimate", "GIT_COMMITTER_EMAIL" => "reanimate@localhost", "GIT_AUTHOR_NAME" => "reanimate", "GIT_AUTHOR_EMAIL" => "reanimate@localhost"}.freeze
+    PLAIN = %w[core.hooksPath=/dev/null protocol.file.allow=never core.autocrlf=false core.attributesFile=/dev/null core.logAllRefUpdates=false].flat_map { |setting| ["-c", setting] }.freeze
 
     def git(*arguments)
       program = Git.executable(Dir.pwd) or raise RepositoryError, "git was not found."

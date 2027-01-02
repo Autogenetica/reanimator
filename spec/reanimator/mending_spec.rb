@@ -75,6 +75,9 @@ RSpec.describe Reanimator::Mending do
       {"edits" => [{"path" => "out/x", "content" => "x"}]} => "no file can be made there",
       {"edits" => [{"path" => "widget.gemspec/x", "content" => "x"}]} => "no file can be made there",
       {"edits" => [{"path" => "q", "content" => "x"}, {"path" => "q/b", "content" => "x"}]} => "no file can be made there",
+      {"edits" => [{"path" => "lib/Foo.rb", "content" => "x"}, {"path" => "lib/foo.rb", "content" => "x"}]} => "no file can be made there",
+      {"edits" => [{"path" => "lib/New/a.rb", "content" => "x"}, {"path" => "lib/new/b.rb", "content" => "x"}]} => "no file can be made there",
+      {"edits" => [{"path" => "\u00E9", "content" => "x"}, {"path" => "e\u0301", "content" => "x"}]} => "no file can be made there",
       {"edits" => [{"path" => "n" * 300, "content" => "x"}]} => "no file can be made there",
       {"edits" => [{"path" => "new.rb", "content" => "a\n# \0\n"}]} => "cannot be seen",
       {"edits" => [{"path" => "new.js", "content" => "ok // a\rcall()"}]} => "cannot be seen",
@@ -142,6 +145,32 @@ RSpec.describe Reanimator::Mending do
       expect { Reanimator::Reanimate.refuse_forbidden(patch) }.to raise_error(Reanimator::RepositoryError), path
     end
     expect { Reanimator::Reanimate.refuse_forbidden(Reanimator::ProjectPatch.new(make_repo, make_repo(files: {"Gemfile.lock" => "x", "circle.rb" => "x"}))) }.not_to raise_error
+  end
+
+  it "knows CI services' files in each spelling, and what runs where someone opens the project" do
+    %w[.taskcluster.yml .builds/a.yml .travis.yaml .gitlab-ci.yaml .azure-pipelines/ci.yml .drone.jsonnet .cirrus.star bitrise.yml .tekton/x.yaml .readthedocs.yaml netlify.toml .husky/pre-commit .envrc .claude/settings.json .vscode/tasks.json .pre-commit-config.yaml]
+      .each { |path| expect(path).to match(described_class::OFF_LIMITS) }
+    %w[lib/travis.rb build.rs circle.rb .rspec .rubocop.yml src/appveyor.yml builder.yml].each { |path| expect(path).not_to match(described_class::OFF_LIMITS) }
+    expect(".rubocop.yml").to match(described_class::RUNS_TESTS)
+  end
+
+  it "takes no empty or false give_up for one" do
+    [false, "", " ", nil].each do |value|
+      File.write(File.join(draft, "widget.gemspec"), "x")
+      done, = mend([edit("widget.gemspec", "x", "y").merge("give_up" => value)], [passed.call, passed.call(9)])
+      expect(done).to be(true), value.inspect
+    end
+  end
+
+  it "writes out every character that shows nothing, and lets an emoji be" do
+    unseen = [0x3164, 0xFFA0, 0x115F, 0x34F, 0xFE01, 0xE0141, 0xE0041, 0x180B, 0x2800, 0x200B, 0xA0]
+    unseen.each do |code|
+      mend([edit("widget.gemspec", "x", "x#{[code].pack("U")}"), {"give_up" => "x"}], [])
+      expect(asked.last).to include("cannot be seen"), code.to_s(16)
+      expect(Reanimator::ProjectPatch.new(make_repo(files: {"a" => "1\n"}), make_repo(files: {"a" => "1#{[code].pack("U")}\n"})).text).to include(format("<U+%04X>", code))
+    end
+    done, = mend([edit("widget.gemspec", "x", "y \u2764\uFE0F \u{1F469}\u200D\u{1F4BB}")], [passed.call, passed.call(9)])
+    expect(done).to be(true)
   end
 
   it "has the agent repair a program elsewhere, since a change to one could not be proposed" do

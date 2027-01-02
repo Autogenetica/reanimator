@@ -62,7 +62,7 @@ module Reanimator
         own, deciding = [test_code, @patch.paths.grep(Reanimator::Mending::RUNS_TESTS)].map { |paths| paths.first(FILES).map { |path| plain(path) }.join(", ") }
         [
           ("- **Please look first at the tests' own code**, which this also changes: #{own}. #{Reports.count(removed, "line")} of it #{(removed == 1) ? "was" : "were"} removed or replaced. Reanimator refuses edits that remove or change the common kinds of assertion, and does not know every kind." unless own.empty?),
-          ("- This changes files that can decide which tests run: #{deciding}." unless deciding.empty?)
+          ("- This changes settings, which can decide what runs: #{deciding}." unless deciding.empty?)
         ].compact
       end
 

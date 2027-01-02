@@ -71,7 +71,9 @@ RSpec.describe Reanimator::PullRequest do
 
     it "keeps them in the account's own home where HOME leads nowhere certain" do
       stub_const("ENV", ENV.to_h.except("XDG_STATE_HOME").merge("HOME" => "rel"))
-      expect(described_class.directory).to eq(File.join(Etc.getpwuid.dir, ".local/state/reanimate"))
+      allow(Etc).to receive(:getpwuid).and_return(Struct.new(:dir).new("/home/me"), nil)
+      expect(described_class.directory).to eq("/home/me/.local/state/reanimate")
+      expect { described_class.directory }.to raise_error(Reanimator::RepositoryError, /Set it/)
     end
 
     it "takes nothing from a file that was tampered with" do

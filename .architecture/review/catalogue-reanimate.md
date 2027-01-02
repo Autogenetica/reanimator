@@ -51,6 +51,9 @@ list. Sources name the pull request and round that first found an instance.
 
 ## The host
 
+- **A tool of the user's leaves their name where the project can read.** Test:
+  set an identity in git's settings, fetch, and search every file the
+  containers get, `.git` included. (#62 r3)
 - **Reading or writing the copy waits, or never ends.** Test: pipes, sockets
   and endless files wherever the host opens one. (#62 r1)
 - **The project decides whether its copy can be deleted.** Test: directories
