@@ -34,7 +34,11 @@ $ gem install reanimator
 
 Requires Ruby >= 3.3.
 
-## Bring a project back: `reanimate owner/repo`
+## Bring a project back: `reanimate owner/repo` (experimental)
+
+> **Experimental.** It does not know every way to lay out a project, and can
+> take a healthy one for broken. Read what it shows before you agree to it. If
+> it got a project wrong, please open an issue with its name.
 
 ```console
 $ reanimate me/widget
@@ -72,7 +76,7 @@ rest is in [issue 44](https://github.com/Autogenetica/reanimator/issues/44).
    the names of all the project's files, its manifests and test helpers, and
    any file it then asks for, and answers with edits as text. It has no tools, because what it reads is a stranger's.
    Edits that remove or change an assertion, or skip a test, are refused, where they are of
-   a common kind; any change to the tests' own code is pointed out.
+   a common kind; any change to a file that holds tests is pointed out.
 5. **Prove it** by running the suite from the change alone, 60 times or for a
    minute and a half, whichever comes first, and say how often it passed. Before it proposes
    anything, it makes sure that the project still fails without the change.
@@ -81,7 +85,8 @@ rest is in [issue 44](https://github.com/Autogenetica/reanimator/issues/44).
 
 It needs Docker, `git` and `gh`, and leaves the image of the language
 (`ruby:3.4`, `rust:1` or `node:24`) in Docker. Node projects that use yarn, pnpm
-or bun are not supported yet. Containers share the kernel of the
+or bun, and projects with submodules, are not supported yet. Rust projects are
+tried on the toolchain of the image, not on one that they pin. Containers share the kernel of the
 machine or virtual machine that Docker runs in, so this is for projects you
 would consider running, not for malware.
 

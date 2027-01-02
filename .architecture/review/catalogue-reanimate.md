@@ -44,7 +44,8 @@ list. Sources name the pull request and round that first found an instance.
   (#62 r1)
 - **A file is not known for what it is by its name.** Test: put a test, a
   lockfile and a CI file of every service under the names and in the folders
-  ordinary projects use, and change each. (#62 r2)
+  ordinary projects use, and change each. (#62 r2) Then tests inside source
+  files, and examples in comments that are run. (#62 r4)
 - **An edit that is accepted cannot be proposed.** Test: a file that is a
   program, a path under a file, a name too long; the agent must be told at
   once, before the work. (#62 r2)
@@ -88,6 +89,10 @@ list. Sources name the pull request and round that first found an instance.
   time its change is proposed, minutes or weeks later. (#62 r3)
 - **An ordinary project is taken for a broken one.** Test: the usual layouts of
   each language: no lockfile, another tool's, tests in other places. (#62 r3)
+  A pinned toolchain, a second language beside it, submodules, a program that
+  asks for the user's name. (#62 r4)
+- **A runner's own words are misread.** Test: the real output of each runner,
+  in colour, with tests skipped, suites skipped, and none run. (#62 r4)
 - **The reason given is not the reason.** Test: have every edit refused, and
   read why it stopped. (#62 r3)
 - **The person approves something other than what they see.** Test: NUL, a lone

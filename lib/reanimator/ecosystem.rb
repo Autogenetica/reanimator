@@ -14,10 +14,13 @@ module Reanimator
     #   of the directory each gets
     # build - what can be made once for every run of the suite, if anything
     # others - files that show a project uses a tool not known here
+    # setup - what the shell is told before each command. Rust's names the
+    #   image's own toolchain, where a project that pins one would have it
+    #   fetched, and lose it again with the container
     # quiet_retirement - how its registry tells users that a package is done
-    attr_reader :key, :name, :manifests, :tests, :image, :install, :build, :test, :update, :registry, :quiet_retirement, :lockfiles
+    attr_reader :key, :name, :manifests, :tests, :image, :install, :build, :setup, :test, :update, :registry, :quiet_retirement, :lockfiles
 
-    def initialize(key:, name:, manifests:, tests:, image:, install:, test:, update:, registry:, quiet_retirement:, lockfiles:, places:, build: nil, others: {})
+    def initialize(key:, name:, manifests:, tests:, image:, install:, test:, update:, registry:, quiet_retirement:, lockfiles:, places:, build: nil, others: {}, setup: nil)
       @key = key
       @name = name
       @manifests = manifests
@@ -32,6 +35,7 @@ module Reanimator
       @lockfiles = lockfiles
       @places = places
       @others = others
+      @setup = setup
       freeze
     end
 
@@ -41,16 +45,27 @@ module Reanimator
         lockfiles: %w[Gemfile.lock], places: {"BUNDLE_PATH" => "bundle", "BUNDLE_APP_CONFIG" => "bundle-config"}),
       new(key: :rust, name: "Rust", manifests: [/\ACargo\.toml\z/], tests: %w[tests src], image: "rust:1",
         install: "cargo fetch", build: "cargo test --workspace --no-run", test: "cargo test --workspace", update: "cargo update", registry: "crates.io", quiet_retirement: "a last release that says so",
-        lockfiles: %w[Cargo.lock], places: {"CARGO_HOME" => "cargo", "CARGO_TARGET_DIR" => "target"}),
+        lockfiles: %w[Cargo.lock], places: {"CARGO_HOME" => "cargo", "CARGO_TARGET_DIR" => "target"},
+        setup: 'export RUSTUP_TOOLCHAIN="$(cd / && rustup default | cut -d" " -f1)"'),
       new(key: :node, name: "TypeScript or JavaScript", manifests: [/\Apackage\.json\z/], tests: %w[test tests __tests__ spec src], image: "node:24",
         install: "if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then npm ci; else npm install; fi", test: "npm test", update: "npm update", registry: "npm", quiet_retirement: "npm deprecate",
-        lockfiles: %w[package-lock.json], places: {"npm_config_cache" => "npm"},
+        lockfiles: %w[package-lock.json npm-shrinkwrap.json], places: {"npm_config_cache" => "npm"},
         others: {"yarn.lock" => "yarn", ".yarnrc.yml" => "yarn", "pnpm-lock.yaml" => "pnpm", "pnpm-workspace.yaml" => "pnpm", "bun.lock" => "bun", "bun.lockb" => "bun"})
     ].freeze
 
     # @param names [Array<String>] the files and directories in the root
     # @return [Array<Ecosystem>] every one that applies, as a project can mix them
     def self.in(names) = ALL.select { |ecosystem| ecosystem.manifest_in(names) }
+
+    # The one a project is looked after in. A Gemfile alone can be for its site
+    # or its release tools; what has a package or a suite comes before that.
+    # @return [Ecosystem, nil]
+    def self.main(names, package: nil)
+      found = self.in(names)
+      return found.first if found.size < 2 || names.any? { |name| name.match?(/\.gemspec\z|\A(?:Rakefile|\.rspec|config\.ru)\z/) }
+
+      found.reject { |ecosystem| ecosystem.key == :ruby }.find { |ecosystem| ecosystem.suite?(names, package: package) != false } || found.first
+    end
 
     def manifest_in(names) = names.find { |name| manifests.any? { |pattern| pattern.match?(name) } }
 

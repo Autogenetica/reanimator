@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
+require "fileutils"
 require "securerandom"
+require "tmpdir"
 
 module Reanimator
   # A Docker volume that holds one project, and the containers that work on
@@ -45,23 +47,29 @@ module Reanimator
     # @yieldparam containers [ProjectContainers] until the block ends
     def self.open(engine, ecosystem)
       HeldSignals.during do |signals|
-        containers = new(engine, ecosystem)
+        place = Dir.mktmpdir("reanimate-")
+        containers = new(engine, ecosystem, File.join(File.realpath(place), "passwd"))
         containers.start
         yield containers
       ensure
         signals.hold
         containers&.remove
+        FileUtils.remove_entry(place) if place
       end
     end
 
     # @param ecosystem [Ecosystem] for its image, and where its tools keep things
-    def initialize(engine, ecosystem)
+    # @param accounts [String] where to write who the user is in there
+    def initialize(engine, ecosystem, accounts)
       @engine = engine
       @ecosystem = ecosystem
+      @accounts = accounts
       @volume = "reanimate-#{SecureRandom.hex(8)}"
     end
 
     def start
+      # Some programs ask who runs them, and fail where the number has no name.
+      File.write(@accounts, "#{"reanimate:x:#{Process.uid}:#{Process.gid}::#{HOME}:/bin/sh\n" unless Process.uid.zero?}root:x:0:0:root:/root:/bin/sh\n")
       have_image
       @made = true
       docker("volume", "create", @volume)
@@ -98,7 +106,7 @@ module Reanimator
     def run(stage, command, *arguments, seconds:, draft: nil, network: "none", limit: OUTPUT, quiet: false)
       container = "#{@volume}-#{SecureRandom.hex(3)}"
       argv = ["run", "--rm", "--name", container, *LIMITS, "--network", network, "--user", "#{Process.uid}:#{Process.gid}", "--label", "reanimate.stage=#{stage}",
-        "--volume", "#{@volume}:#{(stage == :test) ? "/snap:ro" : "/tmp"}", *(["--volume", "#{draft}:/draft:ro"] if draft),
+        "--volume", "#{@volume}:#{(stage == :test) ? "/snap:ro" : "/tmp"}", *(["--volume", "#{draft}:/draft:ro"] if draft), "--volume", "#{@accounts}:/etc/passwd:ro",
         *environment.flat_map { |key, value| ["--env", "#{key}=#{value}"] }, @ecosystem.image, "sh", "-c", wrapped(stage, seconds, quiet, (Dir.children(draft).size if draft)), command, *arguments]
       began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       outcome = Tool.run(@engine, *argv, seconds: seconds + 60, limit: limit)
@@ -144,6 +152,7 @@ module Reanimator
         copy: seen,
         test: "#{format(REAL, "/snap")}; { #{seen}; } && #{FRESH}"
       }.fetch(stage) { "#{format(REAL, "/tmp")}; cd #{APP}" }
+      setup = "#{setup} && #{@ecosystem.setup}" if @ecosystem.setup && stage != :copy
       "{ #{setup}; } || exit #{SETUP_FAILED}; echo '#{STARTED}' >&2; #{"exec 2>&1; " unless quiet}exec timeout --kill-after=10 #{seconds} sh -c \"$0\" \"$@\""
     end
 

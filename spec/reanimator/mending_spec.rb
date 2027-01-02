@@ -111,6 +111,24 @@ RSpec.describe Reanimator::Mending do
     expect(Reanimator::ChangeRules.test_code?("features/cart.rb", "")).to be(true)
   end
 
+  it "knows Rust's tests inside the source, and its examples that are run" do
+    rules = Reanimator::ChangeRules
+    source = "/// ```\n/// assert_eq!(w::add(1, 2), 3);\n/// ```\npub fn add() {}\n"
+    expect(rules.weaker?(source, source.sub("assert_eq!(w::add(1, 2), 3)", "w::add(1, 2)"), path: "src/lib.rs")).to be(true)
+    expect(rules.weaker?(source, source.sub("/// ```", "/// ```ignore"), path: "src/lib.rs")).to be(true)
+    expect([source, "#[cfg(test)]\nmod tests {}\n", "#[test]\n", "fn a() { assert!(b); }\n"].map { |was| rules.test_code?("src/lib.rs", was) }).to eq([true, true, true, false])
+  end
+
+  it "lets what brings a test library in be changed, and a helper leave early" do
+    rules = Reanimator::ChangeRules
+    {"import a from './a.json' assert { type: 'json' };\n" => "import a from './a.json' with { type: 'json' };\n", "const { expect } = require('chai')\n" => "import { expect } from 'chai'\n",
+     "require 'shoulda'\n" => "require 'shoulda-context'\n", "" => "function load(name) {\n  return require(name);\n}\n"}
+      .each { |before, after| expect(rules.weaker?(before, after, path: "test/setup.js")).to be(false), before }
+    {"import('./a').then(() => expect(1).toBe(1))\n" => "", "const a = require('assert').equal(1, 2)\n" => "", "require 'x'; assert a\n" => "require 'x'\n", "assert a\n" => "return\nassert a\n"}
+      .each { |before, after| expect(rules.weaker?(before, after, path: "test/a.js")).to be(true), before }
+    expect(%w[karma.conf.js vite.config.ts]).to all(match(rules::RUNS_TESTS))
+  end
+
   it "stops, and says why, when the agent keeps sending what cannot be used" do
     answers = Array.new(10) { edit("test/a_test.rb", "assert a", "assert b") }
     done, mending = mend(answers, [])
@@ -130,7 +148,7 @@ RSpec.describe Reanimator::Mending do
       mine, theirs = [was, was.sub(/^  t.is.*\n/, "")].map { |text| make_repo(files: {path => text}) }
       patch = Reanimator::ProjectPatch.new(mine, theirs)
       expect { Reanimator::Reanimate.refuse_forbidden(patch) }.to raise_error(Reanimator::RepositoryError, /checks, or skips/), path
-      expect(Reanimator::Reports::Mending.new(instance_double(described_class, reason: nil, notes: [], proof: passed.call), patch).render).to include("the tests' own code"), path
+      expect(Reanimator::Reports::Mending.new(instance_double(described_class, reason: nil, notes: [], proof: passed.call), patch).render).to include("holds tests: look at this one"), path
     end
     expect(Reanimator::ChangeRules.test_code?("widget.gemspec", "s.test_files = x\n")).to be(false)
     expect(Reanimator::ChangeRules.test_code?("lib/a.js", "if (pattern.test(x)) return\n")).to be(false)
@@ -142,6 +160,8 @@ RSpec.describe Reanimator::Mending do
       mend([{"edits" => [{"path" => path, "content" => "x"}]}, {"give_up" => "x"}], [])
       expect(asked.last).to include("may not be changed"), path
       patch = Reanimator::ProjectPatch.new(make_repo, make_repo(files: {path => "x"}))
+      next if path == "npm-shrinkwrap.json" # npm's own, which an update changes
+
       expect { Reanimator::Reanimate.refuse_forbidden(patch) }.to raise_error(Reanimator::RepositoryError), path
     end
     expect { Reanimator::Reanimate.refuse_forbidden(Reanimator::ProjectPatch.new(make_repo, make_repo(files: {"Gemfile.lock" => "x", "circle.rb" => "x"}))) }.not_to raise_error

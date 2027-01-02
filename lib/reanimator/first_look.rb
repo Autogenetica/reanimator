@@ -26,7 +26,7 @@ module Reanimator
     def self.at(repository)
       return new(repository, registry: :private) if repository.private?
 
-      ecosystem = Ecosystem.in(repository.files).first or return new(repository)
+      ecosystem = Ecosystem.main(repository.files, package: repository.package) or return new(repository)
       name = ecosystem.package_name(repository.files, manifest: (ecosystem.key == :rust) ? repository.crate : repository.package)
       new(repository, published: PublishedPackage.of(ecosystem, name, same: ->(other) { GitHubRepository.same?(other, repository.full_name) }))
     rescue PublishedPackage::Unreachable
@@ -38,6 +38,9 @@ module Reanimator
 
     def ecosystems = Ecosystem.in(repository.files)
 
+    # @return [Ecosystem, nil] the one whose suite is run
+    def ecosystem = Ecosystem.main(repository.files, package: repository.package)
+
     # @return [Symbol] :active, :quiet, :archived, or :unknown
     def activity
       return :archived if repository.archived?
@@ -48,21 +51,18 @@ module Reanimator
 
     # @return [Boolean, nil] whether there is a suite, nil when unseen
     def suite?
-      return if ecosystems.empty?
-
-      known = ecosystems.map { |ecosystem| ecosystem.suite?(repository.files, package: repository.package) }
-      return true if known.include?(true)
-
-      known.include?(nil) ? nil : false
+      ecosystem&.suite?(repository.files, package: repository.package)
     end
 
     # Where tests were looked for, when none were seen.
     def without_tests = "no tests were seen #{searched}"
 
-    def searched = (ecosystems.first&.key == :node) ? "in the scripts of its package.json" : "in its root folder"
+    def searched = (ecosystem&.key == :node) ? "in the scripts of its package.json" : "in its root folder"
 
     # @return [String, nil] what installs it, where Reanimator cannot use that
-    def other_tool = ecosystems.first&.other_tool(repository.files)
+    def other_tool = ecosystem&.other_tool(repository.files)
+
+    def submodules? = repository.files.include?(".gitmodules")
 
     # What stands between this project and a repair that can be proven.
     # @return [Array<String>]
@@ -71,6 +71,7 @@ module Reanimator
         ("no language Reanimator knows yet was found in its root folder" if ecosystems.empty?),
         ("#{without_tests}; without any, the first job is to write some that pin what it does today" if ecosystems.any? && suite? == false),
         ("it is installed with #{other_tool}, which Reanimator cannot use yet" if other_tool),
+        ("it has submodules, which are not fetched yet" if submodules?),
         ("it has no licence, so others may not fork and fix it" unless repository.license),
         ("it is archived, and has to be unarchived first" if repository.archived?)
       ].compact

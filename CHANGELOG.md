@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **`reanimate owner/repo`**, a second command (ADR-015). It looks at a GitHub
+- **`reanimate owner/repo`**, a second command (ADR-015), experimental. It looks at a GitHub
   project, asks what you want for it, and can bring a Ruby, Rust or Node
   project back to passing its own tests, up to a pull request that you confirm.
   It runs the project in Docker containers, and asks `claude` or `codex` only

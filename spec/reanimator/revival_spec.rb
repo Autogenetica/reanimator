@@ -18,7 +18,7 @@ RSpec.describe Reanimator::Revival do
       [ "$1" = run ] || exit 0
       while [ "$1" != sh ]; do
         [ "$1" = --label ] && stage="${2#*=}"
-        [ "$1" = --volume ] && case "$2" in *:/draft:ro) draft="${2%%:/draft:ro}";; *) volume="${2%%:*}";; esac
+        [ "$1" = --volume ] && case "$2" in *:/draft:ro) draft="${2%%:/draft:ro}";; *:/etc/passwd:ro) ;; *) volume="${2%%:*}";; esac
         shift
       done
       shift 3
@@ -74,7 +74,7 @@ RSpec.describe Reanimator::Revival do
     expect(runs.to_h { |line| [line[/stage=(\w+)/, 1].to_sym, line[/--network (\w+)/, 1]] }).to eq({copy: "none", install: "bridge", lockfile: "none", test: "none"})
     runs.each do |line|
       expect(line).to include("--cap-drop ALL", "--security-opt no-new-privileges", "--memory 4g --memory-swap 4g", "--pids-limit", "--user #{Process.uid}:", "--env HTTPS_PROXY= ", "--env http_proxy= ")
-      expect(line.scan(/--volume (\S+)/).flatten.grep(%r{\A/})).to eq(line.match?(/stage=(?:copy|test)/) ? ["#{source}:/draft:ro"] : [])
+      expect(line.scan(/--volume (\S+)/).flatten.grep(%r{\A/})).to match([*(line.match?(/stage=(?:copy|test)/) ? "#{source}:/draft:ro" : nil), a_string_ending_with("/passwd:/etc/passwd:ro")])
       expect(line.sub("#{source}:", "")).not_to include(Dir.home)
     end
     expect(runs.last).to match(%r{--volume reanimate-\h+:/snap:ro })
@@ -154,11 +154,21 @@ RSpec.describe Reanimator::Revival do
     expect(asked.grep(/stage=build/).first).to include("--network none", "--no-run")
   end
 
+  it "reads what each runner says it ran" do
+    {
+      "Test Suites: 1 skipped, 1 passed, 1 of 2 total\nTests:       1 skipped, 2 passed, 3 total" => [2, 1],
+      "\e[2m      Tests \e[22m \e[1m\e[32m1 passed\e[39m\e[22m\e[2m | \e[22m\e[33m2 skipped\e[39m\e[90m (3)\e[39m" => [1, 2],
+      "  3 passing (5ms)\n  1 pending" => [3, 1], "\n  0 passing (1ms)\n  1 pending\n" => [0, 1],
+      "3 tests, 1 assertions, 0 failures, 0 errors, 1 pendings, 1 omissions, 0 notifications" => [1, 2],
+      "9 examples, 0 failures" => [9, 0], "all good" => [nil, 0]
+    }.each { |output, counts| expect(Reanimator::Workbench::Attempt.new("x", :passed, output, 1).then { |attempt| [attempt.tests, attempt.skipped] }).to eq(counts), output }
+  end
+
   it "says how many tests a passing suite left out, in each language's words" do
     {
       "1375 examples, 0 failures, 41 pending" => 41, "33 runs, 62 assertions, 0 failures, 0 errors, 2 skips" => 2,
       "test result: ok. 53 passed; 0 failed; 1 ignored; 0 measured\ntest result: ok. 9 passed; 0 failed; 2 ignored; 0 measured" => 3,
-      "Tests:       3 skipped, 1 todo, 40 passed, 44 total" => 4, "ℹ pass 9\nℹ skipped 2\nℹ todo 1" => 3, "ok" => 0
+      "Tests:       3 skipped, 1 todo, 40 passed, 44 total" => 4, "ℹ tests 12\nℹ pass 9\nℹ skipped 2\nℹ todo 1" => 3, "ok" => 0
     }.each { |output, count| expect(Reanimator::Workbench::Attempt.new("x", :passed, output, 1).skipped).to eq(count), output }
     report = Reanimator::Reports::Revival.new(ruby, run_with("echo '9 examples, 0 failures, 4 pending'").first).render
     expect(report).to include("its tests passed, but 4 more were SKIPPED here")

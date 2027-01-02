@@ -8,10 +8,12 @@ module Reanimator
   # asks. Everything between the look and the pull request is its business.
   class Reanimate
     USAGE = <<~TEXT
-      Usage: reanimate owner/repo
+      Usage: reanimate owner/repo   (experimental)
 
       Looks at a project, asks what you want for it, does it, and asks again
       before anything is proposed. Nothing is changed on GitHub without that.
+      It does not know every way to lay out a project, and can take a healthy
+      one for broken: read what it says and shows before you agree.
 
         --agent claude|codex   whose judgement to use; the first one found
         --look                 only look: ask nothing, run nothing
@@ -125,13 +127,14 @@ module Reanimator
 
     def choose_path = @talk.choose(CarePath::ALL.map(&:title), suggested: CarePath::ALL.index(@look.suggested))&.then { |index| CarePath::ALL[index] }
 
-    def ecosystem = @ecosystem ||= @look.ecosystems.first || raise(RepositoryError, "no language Reanimator knows yet was found in its root folder.")
+    def ecosystem = @ecosystem ||= @look.ecosystem || raise(RepositoryError, "no language Reanimator knows yet was found in its root folder.")
 
     # @yieldparam source [String] the project as it is
     # @yieldparam draft [String] a copy to work on
     def with_copies
       ecosystem
       raise RepositoryError, "it is installed with #{@look.other_tool}, which Reanimator cannot use yet." if @look.other_tool
+      raise RepositoryError, "it has submodules, which are not fetched yet, so its tests could fail for want of them." if @look.submodules?
       raise RepositoryError, "#{@look.without_tests}. Writing some comes first, and is not built yet." if @look.suite? == false
 
       Dir.mktmpdir("reanimate-") do |place|
@@ -149,11 +152,14 @@ module Reanimator
       end
     end
 
+    # The other languages it holds, by name.
+    def beside = @look.ecosystems.map(&:name) - [ecosystem.name]
+
     def revive
       agent = @agent && TextAgent.named(@agent)
       with_copies do |source, draft|
         test = suite_command(source)
-        say("Finding out whether it works. Installing it can take minutes.")
+        say("Finding out whether it works. Installing it can take minutes.#{" Only its #{ecosystem.name} tests are run, not those of #{beside.join(" and ")}." if beside.any?}")
         revival = Revival.new(Workbench.new(source, ecosystem: ecosystem, test: test), ecosystem).run
         show(Reports::Revival.new(ecosystem, revival))
         next released if revival.verdict == :works
@@ -211,7 +217,7 @@ module Reanimator
         return :done
       end
 
-      proposal = Reports::Proposal.new(patch, notes: notes, ecosystem: ecosystem, proof: proof, test: test, discovery: Discovery.new(Repository.at(source)).run)
+      proposal = Reports::Proposal.new(patch, notes: notes, ecosystem: ecosystem, proof: proof, test: test, discovery: Discovery.new(Repository.at(source)).run, beside: beside)
       say("\nThe change:\n\n#{patch.text(except: ecosystem.lockfiles)}\nThe pull request would say:\n\n#{proposal.title}\n\n#{proposal.render}\n")
       agreed = @talk.agree?("Open this as a pull request on #{@repository.full_name}?", more: {%w[d see\ every\ line] => -> { say(patch.text) }})
       return not_now unless agreed

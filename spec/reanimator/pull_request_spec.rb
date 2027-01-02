@@ -97,6 +97,6 @@ RSpec.describe Reanimator::PullRequest do
     ruby = Reanimator::Ecosystem::ALL.first
     discovery = Reanimator.discover(make_repo(files: {"Gemfile" => "", ".github/workflows/ci.yml" => "on: push\njobs:\n  t:\n    runs-on: x\n    strategy: {matrix: {ruby: ['2.7', '3.4']}}\n    steps: [{run: rake}]\n"}))
     text = Reanimator::Reports::Proposal.new(patch, notes: ["see [x](http://evil) @someone <img src=x> #12"], ecosystem: ruby, proof: Reanimator::Workbench::Attempt.new("x", :passed, "33 runs, 62 assertions, 0 failures, 0 errors, 2 skips", 60), test: "bundle exec rake test", discovery: discovery).render
-    expect(text).to include("`bundle exec rake test`, of 31 tests, 2 more skipped here, passed 60 times in a row", "- `a.rb` (+1 -1)", "- `new.rb` (+1 -0)", "0 lines of it were removed", "Not tried: `2.7`, which", "`test/a_test.rb`", "- `see [x](http://evil) @someone <img src=x> #12`")
+    expect(text).to include("`bundle exec rake test`, of 31 tests, 2 more skipped here, passed 60 times in a row", "- `a.rb` (+1 -1)", "- `new.rb` (+1 -0)", "0 lines of them were removed", "Not tried: `2.7`, which", "`test/a_test.rb`", "- `see [x](http://evil) @someone <img src=x> #12`")
   end
 end

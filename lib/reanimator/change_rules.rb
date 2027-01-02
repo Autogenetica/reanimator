@@ -24,15 +24,25 @@ module Reanimator
     # Source that holds its tests too, as Rust's does: only what nothing but a
     # test says.
     SOURCE_CHECKS = /\b(?:debug_)?assert\w*!|#\[(?:\w+::)?test\b|#\[should_panic/
-    SOURCE_SKIPS = /#\[ignore|#\[cfg\(/
-    COMMENT = %r{\A\s*(?:#(?!\[)|//)}
+    SOURCE_SKIPS = /#\[ignore|#\[cfg\(|```\s*(?:ignore|no_run|text|compile_fail)/
+    SOURCE_TESTS = %r{#\[(?:\w+::)?test\b|#\[cfg\(\s*test\b|^\s*//[/!]\s*```}
+    # Not Rust's `///` and `//!`, whose examples are run as tests.
+    COMMENT = %r{\A\s*(?:#(?!\[)|//(?![/!]))}
+    # What only brings a library in, whatever it is called.
+    IMPORT = /\A\s*(?:import\b(?!\s*\()[^;]*;?|(?:const|let|var)\s[^=]*=\s*require\([^()]*\)(?:\.\w+)*;?|require(?:_relative)?[ (]\s*['"][^'"]*['"]\s*\)?;?|(?:pub\s+)?use\s[^;]*;)\s*\z/
     # Where tests can live beside the code, and what decides which tests run.
     HOLDS_TESTS = /#{TESTS}|\.rs\z/i
-    RUNS_TESTS = %r{(?:\A|/)(?:Rakefile|\.rspec|package\.json|(?:jest|vitest|ava|karma|playwright)\.config\.\w+|\.mocharc(?:\.\w+)?|Cargo\.toml)\z|\A\.[^/]+}i
-    SKIPS = /\b(?:skip\w*|xit|xdescribe|xcontext|xtest|pending|omit)\b|\.(?:skip|only|todo)\b|#\[ignore|#\[cfg\(|^\s*(?:return|next|exit)\b/
+    RUNS_TESTS = %r{(?:\A|/)(?:Rakefile|\.rspec|package\.json|(?:jest|vitest|vite|ava|karma|playwright)\.conf(?:ig)?\.\w+|\.mocharc(?:\.\w+)?|Cargo\.toml)\z|\A\.[^/]+}i
+    SKIPS = /\b(?:skip\w*|xit|xdescribe|xcontext|xtest|pending|omit)\b|\.(?:skip|only|todo)\b|#\[ignore|#\[cfg\(/
+    # Leaves early, which skips what follows where there are checks.
+    LEAVES = /^\s*(?:return|next|exit)\b/
 
     # @param was [String, nil] what the file held before
-    def self.test_code?(path, was) = path.match?(TESTS) || was.to_s.dup.force_encoding(Encoding::UTF_8).scrub.match?(TEST_CODE)
+    def self.test_code?(path, was)
+      return true if path.match?(TESTS)
+
+      was.to_s.dup.force_encoding(Encoding::UTF_8).scrub.match?(path.end_with?(".rs") ? SOURCE_TESTS : TEST_CODE)
+    end
 
     # Whether a change to this file is held against what it checked.
     def self.guarded?(path, was) = path.match?(HOLDS_TESTS) || test_code?(path, was)
@@ -44,7 +54,7 @@ module Reanimator
       open = 0
       text.lines.select { |line|
         inside = open.positive?
-        counts = inside || (line.match?(pattern) && !line.match?(COMMENT))
+        counts = inside || (line.match?(pattern) && !line.match?(COMMENT) && !line.match?(IMPORT))
         open = [open + line.count("([{") - line.count(")]}"), 0].max if counts
         counts && !line.strip.empty?
       }.map(&:strip).tally
@@ -57,6 +67,7 @@ module Reanimator
       source = path&.end_with?(".rs") && !path.match?(TESTS)
       checks, skips = source ? [SOURCE_CHECKS, SOURCE_SKIPS] : [CHECKS, SKIPS]
       was, now = [before, after].map { |text| checks_in(text, checks) }
+      skips = Regexp.union(skips, LEAVES) if was.any? && !source
       was.any? { |line, count| now[line].to_i < count } || after.scan(skips).size > before.scan(skips).size
     end
   end

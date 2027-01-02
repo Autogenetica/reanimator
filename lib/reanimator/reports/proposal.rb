@@ -11,13 +11,14 @@ module Reanimator
       LONGEST = 400
       FILES = 100
 
-      def initialize(patch, notes:, ecosystem:, proof:, test:, discovery:)
+      def initialize(patch, notes:, ecosystem:, proof:, test:, discovery:, beside: [])
         @patch = patch
         @notes = notes
         @ecosystem = ecosystem
         @proof = proof
         @test = test
         @discovery = discovery
+        @beside = beside
       end
 
       def title = "Make it work on current #{@ecosystem.name} again"
@@ -29,7 +30,7 @@ module Reanimator
           *(@notes.any? ? ["**#{Reports.account(@notes)}**", "", *@notes.map { |note| "- #{plain(note)}" }, ""] : []),
           "**How it was proven**", "",
           "- Its own test suite, #{plain(@test)},#{ran} passed #{Reports.count(@proof.runs, "time")} in a row on `#{@ecosystem.image}`, in a container without network, from this change alone.",
-          *untried, *tests, "",
+          *untried, *(["- It holds #{@beside.join(" and ")} too, whose tests were not run."] if @beside.any?), *tests, "",
           "Opened with [Reanimator](https://github.com/Autogenetica/reanimator). Closing this pull request is a fine answer."
         ].join(BREAK)
       end
@@ -43,7 +44,7 @@ module Reanimator
 
       # What this proves nothing about.
       def untried
-        return ["- No other version of #{@ecosystem.name} was tried, and which ones its CI names was not looked at."] unless @ecosystem.key == :ruby
+        return ["- No other version of #{@ecosystem.name} was tried, not one that the project pins either, and which ones its CI names was not looked at."] unless @ecosystem.key == :ruby
 
         named = @discovery.all(:ci_ruby_matrix).flat_map { |fact| Array(fact.value) }.map(&:to_s).uniq
         others = named.reject { |version| version.start_with?(@ecosystem.image[/[\d.]+\z/].to_s) }
@@ -53,7 +54,7 @@ module Reanimator
       end
 
       def ran
-        return " (it does not say how many tests it ran)" unless @proof.tests
+        return " (how many tests it ran could not be read)" unless @proof.tests
 
         " of #{Reports.count(@proof.tests, "test")}#{", #{@proof.skipped} more skipped here," if @proof.skipped.positive?}"
       end
@@ -61,7 +62,7 @@ module Reanimator
       def tests
         own, deciding = [test_code, @patch.paths.grep(Reanimator::ChangeRules::RUNS_TESTS)].map { |paths| paths.first(FILES).map { |path| plain(path) }.join(", ") }
         [
-          ("- **Please look first at the tests' own code**, which this also changes: #{own}. #{Reports.count(removed, "line")} of it #{(removed == 1) ? "was" : "were"} removed or replaced. Reanimator refuses edits that remove or change the common kinds of assertion, and does not know every kind." unless own.empty?),
+          ("- **Please look first at the files that hold tests**, which this also changes: #{own}. #{Reports.count(removed, "line")} of them #{(removed == 1) ? "was" : "were"} removed or replaced. Reanimator refuses edits that remove or change the common kinds of assertion, and does not know every kind." unless own.empty?),
           ("- This changes settings, which can decide what runs: #{deciding}." unless deciding.empty?)
         ].compact
       end

@@ -221,6 +221,15 @@ What stays the project's own word is its test output. A project can claim that
 its suite passed, as it can have a suite that checks nothing. The report says
 what was run and what the suite said, not that the code is right.
 
+## Experimental
+
+Four review rounds closed what a hostile project could do. What kept coming was
+ordinary projects taken for broken: a toolchain it pins, a second language,
+another lockfile. There is no end to layouts, so the command is called
+experimental, and a project it gets wrong is an issue, not a reason to hold it
+back. What stays blocking: what a project can reach, what is sent or opened
+without an answer, and a proof that is none.
+
 ## Beside the paused `submit` rung
 
 `reanimator repair` still writes nothing, and `submit` stays paused: it would

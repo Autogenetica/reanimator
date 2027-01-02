@@ -86,4 +86,23 @@ RSpec.describe Reanimator::ProjectContainers, "in real containers" do
       expect(bench.attempt("x", repeat: true)).to have_attributes(stage: :passed, runs: 2), more.keys.inspect
     end
   end
+
+  def present(docker, key)
+    Reanimator::Ecosystem::ALL.find { |ecosystem| ecosystem.key == key }
+      .tap { |found| skip "needs #{found.image} present" unless Reanimator::Tool.run(docker, "image", "inspect", found.image, seconds: 20).success? }
+  end
+
+  it "runs a Rust project that pins a toolchain on the image's own" do
+    rust = present(docker, :rust)
+    files = {"Cargo.toml" => %([package]\nname = "w"\nversion = "0.1.0"\nedition = "2021"\n), "src/lib.rs" => "#[test]\nfn a() { assert!(true); }\n", "rust-toolchain.toml" => %([toolchain]\nchannel = "stable"\n)}
+    expect(Reanimator::Workbench.new(make_repo(files: files), ecosystem: rust).attempt("x", repeat: true)).to have_attributes(stage: :passed, runs: 2, tests: 1)
+  end
+
+  it "gives the user a name, and carries over what npm keeps in its other lockfile" do
+    node = present(docker, :node)
+    lock = %({"name": "x", "version": "1.0.0", "lockfileVersion": 3, "packages": {"": {"name": "x", "version": "1.0.0"}}})
+    files = {"package.json" => %({"name": "x", "version": "1.0.0", "scripts": {"test": "node test.js"}}), "test.js" => "console.log(require('os').userInfo().username)", "npm-shrinkwrap.json" => lock}
+    attempt = Reanimator::Workbench.new(make_repo(files: files), ecosystem: node).attempt("x", prepare: node.update)
+    expect([attempt.stage, attempt.output[/^reanimate$/], attempt.lockfiles.keys]).to eq([:passed, "reanimate", %w[npm-shrinkwrap.json]])
+  end
 end

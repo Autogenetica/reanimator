@@ -59,7 +59,7 @@ module Reanimator
     # @return [Hash]
     # @raise [RepositoryError] with what GitHub said, when it did not
     def self.mutate(query, **variables)
-      out, err = Tool.run(tool, "api", "graphql", "--input", "-", input: JSON.generate(query: query, variables: variables)).to_a
+      out, err = Tool.run(tool, "api", "graphql", "--input", "-", input: JSON.generate(query: query, variables: variables), env: GH).to_a
       answer = read(out, err)
       raise RepositoryError, "GitHub refused: #{complaints(answer)}" if answer["errors"]
       raise RepositoryError, "GitHub's answer could not be read." unless answer["data"].is_a?(Hash)
@@ -72,11 +72,14 @@ module Reanimator
       answer = JSON.parse(out)
       answer.is_a?(Hash) ? answer : raise(JSON::ParserError, "no mapping")
     rescue JSON::ParserError
-      raise RepositoryError, "gh could not reach GitHub: #{err.to_s.lines.first.to_s.strip}"
+      raise RepositoryError, out.to_s.strip.empty? ? "gh could not reach GitHub: #{err.to_s.lines.first.to_s.strip}" : "GitHub's answer could not be read."
     end
 
     def self.complaints(answer) = Array(answer["errors"]).map { |error| error.is_a?(Hash) ? error["message"] : error }.join("; ")
     private_class_method :read, :complaints
+
+    # What would have gh colour its answer, add to it, or ask another host.
+    GH = {"CLICOLOR_FORCE" => nil, "GH_FORCE_TTY" => nil, "GH_DEBUG" => nil, "DEBUG" => nil, "GH_HOST" => "github.com"}.freeze
 
     def self.tool
       Git.trusted_path(Dir.pwd).map { |dir| File.join(dir, "gh") }.find { |path| File.file?(path) && File.executable?(path) } ||
@@ -86,7 +89,7 @@ module Reanimator
 
     # Runs the user's gh, never one that a repository could supply through PATH.
     def self.gh(query, **variables)
-      out, err = Tool.run(tool, "api", "graphql", "-f", "query=#{query}", *variables.flat_map { |key, value| ["-f", "#{key}=#{value}"] }).to_a
+      out, err = Tool.run(tool, "api", "graphql", "-f", "query=#{query}", *variables.flat_map { |key, value| ["-f", "#{key}=#{value}"] }, env: GH).to_a
       answer = read(out, err)
       found = answer["data"]["repository"] if answer["data"].is_a?(Hash) && !answer["errors"]
       return found if found.is_a?(Hash)
@@ -110,7 +113,7 @@ module Reanimator
     # project's at work: a clone runs nothing of what it brings.
     # @param into [String] a directory that does not exist yet
     def fetch(into)
-      git("clone", "--quiet", "--depth", "1", "--template=", "--no-checkout", "--no-recurse-submodules", "--", "https://github.com/#{full_name}.git", into)
+      git("clone", "--quiet", "--depth", "1", "--template=", "--origin", "origin", "--no-checkout", "--no-recurse-submodules", "--", "https://github.com/#{full_name}.git", into)
       unpack(into)
     end
 

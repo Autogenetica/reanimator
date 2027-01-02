@@ -123,6 +123,21 @@ RSpec.describe Reanimator::FirstLook do
     expect { Reanimator::PublishedPackage.send(:bounded, answer) }.to raise_error(Reanimator::PublishedPackage::Unreachable, /too much/)
   end
 
+  it "looks after a project in the language of its package or suite, not of a tool beside it" do
+    jest = %({"scripts": {"test": "jest"}})
+    {%w[Gemfile package.json] => :node, %w[Gemfile Rakefile package.json] => :ruby, %w[a.gemspec package.json] => :ruby, %w[Gemfile Cargo.toml src] => :rust, %w[Gemfile] => :ruby}
+      .each { |files, key| expect(look(files: files, package: jest).ecosystem.key).to eq(key), files.inspect }
+    expect(look(files: %w[Gemfile package.json], package: "{}").ecosystem.key).to eq(:ruby)
+    expect(look(files: %w[Gemfile .gitmodules]).obstacles.join).to include("submodules, which are not fetched yet")
+  end
+
+  it "asks gh for plain answers, whatever the terminal is set to" do
+    allow(Reanimator::GitHubRepository).to receive(:tool).and_return("gh")
+    allow(Reanimator::Tool).to receive(:run).and_return(Reanimator::Tool::Result.new("\e[1m{", "", true, false))
+    expect { Reanimator::GitHubRepository.find("me/widget") }.to raise_error(Reanimator::RepositoryError, /answer could not be read/)
+    expect(Reanimator::Tool).to have_received(:run).with(any_args, hash_including(env: hash_including("CLICOLOR_FORCE" => nil, "GH_FORCE_TTY" => nil)))
+  end
+
   it "says what it cannot tell, or cannot use" do
     expect(screen(files: %w[pyproject.toml tests])).to match(/Language: +not recognised.*Tests: +cannot tell/m)
     expect(screen(files: %w[package.json], package: %({"scripts": {}}))).to include("none seen in the scripts of its package.json")
@@ -186,7 +201,7 @@ RSpec.describe Reanimator::FirstLook do
       tree = `git -C #{mine} write-tree`.strip
       head = IO.popen({"GIT_AUTHOR_NAME" => "P", "GIT_AUTHOR_EMAIL" => "p@example.com", "GIT_COMMITTER_NAME" => "P", "GIT_COMMITTER_EMAIL" => "p@example.com"}, ["git", "-C", mine, "commit-tree", tree, "-m", "x"], &:read).strip
       system("git", "-C", mine, *ident, "update-ref", "HEAD", head)
-      settings = File.join(make_repo, "config").tap { |path| File.write(path, "[user]\n\tname = Secret Name\n\temail = secret@example.com\n[url \"file://#{mine}\"]\n\tinsteadOf = https://github.com/a/b.git\n") }
+      settings = File.join(make_repo, "config").tap { |path| File.write(path, "[user]\n\tname = Secret Name\n\temail = secret@example.com\n[url \"file://#{mine}\"]\n\tinsteadOf = https://github.com/a/b.git\n[clone]\n\tdefaultRemoteName = secretremote\n") }
       stub_const("#{described_class}::QUIET", described_class::QUIET.merge("GIT_CONFIG_GLOBAL" => settings))
       stub_const("#{described_class}::PLAIN", described_class::PLAIN.map { |setting| setting.sub("file.allow=never", "file.allow=always") })
       copy = described_class.new({"nameWithOwner" => "a/b", "defaultBranchRef" => {"target" => {"oid" => head}}}).fetch(File.join(make_repo, "copy"))
