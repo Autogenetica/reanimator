@@ -93,6 +93,13 @@ RSpec.describe Reanimator::Revival do
     expect(bench[%([ "$last" != suite ])].stage).to eq(:test)
   end
 
+  it "says of many runs what the one that ran least shows" do
+    stub_const("Reanimator::Workbench::REPEATS", 3)
+    path, = engine(%([ "$last" = suite ] || exit 0; echo x >> ../../n; if [ $(wc -l < ../../n) -eq 2 ]; then echo '1 examples, 0 failures'; else echo '4 examples, 0 failures'; fi))
+    attempt = Reanimator::Workbench.new(make_repo(files: {"Gemfile" => ""}), ecosystem: ruby, test: "suite", engine: path).attempt("x", repeat: true)
+    expect([attempt.stage, attempt.runs, attempt.tests]).to eq([:passed, 3, 1])
+  end
+
   it "takes a suite that ran no test for no proof" do
     revival, = run_with("echo '0 examples, 0 failures'")
     expect([revival.verdict, revival.attempts.last.stage]).to eq([:broken, :empty])
@@ -163,7 +170,8 @@ RSpec.describe Reanimator::Revival do
       "9 examples, 0 failures" => [9, 0], "all good" => [nil, 0], "No tests found, exiting with code 0" => [0, 0], "No test files found, exiting with code 0" => [0, 0],
       "No specs found" => [0, 0], "make: 'test' is up to date." => [0, 0], "0 scenarios\n0 steps" => [0, 0], "5 specs, 0 failures" => [5, 0],
       "     Summary [   0.010s] 3 tests run: 3 passed, 1 skipped" => [3, 1], "test result: FAILED. 1 passed; 1 failed; 0 ignored" => [2, 0],
-      "No tests found, exiting with code 0\n3 passing (1ms)" => [3, 0]
+      "No tests found, exiting with code 0\n3 passing (1ms)" => [3, 0], "13 passing (1ms)\n  2 pending\nℹ tests 3\nℹ skipped 1" => [15, 3],
+      "0 examples, 0 failures\n50 runs, 60 assertions, 0 failures, 0 errors, 0 skips" => [50, 0], "make: Nothing to be done for 'all'.\n3 good" => [nil, 0]
     }.each { |output, counts| expect(Reanimator::Workbench::Attempt.new("x", :passed, output, 1).then { |attempt| [attempt.tests, attempt.skipped] }).to eq(counts), output }
   end
 

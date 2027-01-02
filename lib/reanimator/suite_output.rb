@@ -6,7 +6,7 @@ module Reanimator
   class SuiteOutput
     # How each runner says what it ran: the line, and what was left out or, where
     # those are not in the number, failed; on that line, or on one of its own.
-    # The first that speaks counts.
+    # A suite can use several, one after another, and all that speak count.
     # alone - whether the number leaves out what was left out
     Runner = Struct.new(:ran, :left_out, :alone, :failed)
     RUNNERS = [
@@ -21,7 +21,7 @@ module Reanimator
       Runner.new(/^(\d+) scenarios?\b.*$/, /(\d+) (?:skipped|pending|undefined)/, false)
     ].freeze
     # What they say, some with success, when there was nothing to run.
-    NOTHING = /^ *No tests? (?:files )?found\b|^ *No specs found\b|^make(?:\[\d+\])?: (?:['`][^']*' is up to date|Nothing to be done for)/
+    NOTHING = /^ *No tests? (?:files )?found\b|^ *No specs found\b|^make(?:\[\d+\])?: ['`](?:test|tests|check|spec)' is up to date/
     COLOUR = /\e\[[\d;]*m/
 
     def initialize(text) = @text = text.to_s.gsub(COLOUR, "")
@@ -37,10 +37,17 @@ module Reanimator
     private
 
     def counted
-      runner = RUNNERS.find { |candidate| @text.match?(candidate.ran) }
-      return ([0, 0] if @text.match?(NOTHING)) unless runner
+      spoke = RUNNERS.filter_map { |runner| count(runner) }
+      return ([0, 0] if @text.match?(NOTHING)) if spoke.empty?
 
+      spoke.transpose.map(&:sum)
+    end
+
+    # @return [Array(Integer, Integer), nil] tests run and left out, if it spoke
+    def count(runner)
       lines = @text.to_enum(:scan, runner.ran).map { Regexp.last_match }
+      return if lines.empty?
+
       total = lines.sum { |line| line[1].to_i } + sum(runner.failed, lines)
       left = sum(runner.left_out, lines)
       [runner.alone ? total : [total - left, 0].max, left]

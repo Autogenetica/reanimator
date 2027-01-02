@@ -29,7 +29,7 @@ RSpec.describe Reanimator::Reanimate do
     Reanimator::GitHubRepository.new(data).tap { |found| found.define_singleton_method(:fetch) { |into| into.tap { FileUtils.cp_r(from, into) } } }
   end
 
-  def stand_in(works: false, steady: true, hiccup: false, github: nil, heals: false)
+  def stand_in(works: false, steady: true, hiccup: false, github: nil, heals: false, counts: nil)
     tries = 0
     allow(Reanimator::Workbench).to receive(:new) do |place, **|
       bench = Object.new
@@ -38,7 +38,9 @@ RSpec.describe Reanimator::Reanimate do
         tries += 1
         block&.call(place)
         fixed = works || (heals && name == "as it is" && tries > 1) || (hiccup && tries > 1) || (File.read(File.join(place, "widget.gemspec")).include?("new") && (steady || !repeat))
-        Reanimator::Workbench::Attempt.new(name, fixed ? :passed : :test, "LoadError", repeat ? 60 : 1)
+        ran = counts&.fetch(fixed ? :with : :without)
+        said = ran ? "#{ran} runs, 1 assertions" : "LoadError"
+        Reanimator::Workbench::Attempt.new(name, fixed ? :passed : :test, said, repeat ? 60 : 1)
       end
       bench
     end
@@ -51,8 +53,8 @@ RSpec.describe Reanimator::Reanimate do
     end
   end
 
-  def run(talk, published: nil, works: false, steady: true, hiccup: false, github: nil, heals: false, **about)
-    stand_in(works: works, steady: steady, hiccup: hiccup, github: github, heals: heals)
+  def run(talk, published: nil, works: false, steady: true, hiccup: false, github: nil, heals: false, counts: nil, **about)
+    stand_in(works: works, steady: steady, hiccup: hiccup, github: github, heals: heals, counts: counts)
     said = StringIO.new
     allow(Reanimator::ActionsSurface).to receive(:print_report) { |text, **| said.puts(text) }
     found = repository(**about)
@@ -100,6 +102,13 @@ RSpec.describe Reanimator::Reanimate do
     expect(run(talk("1", "y"), heals: true)).to include("passes without the change too").and satisfy { |text| !text.include?("The pull request would say") }
     run(talk("1", "n"))
     expect(run(talk("y", "y"), works: true)).to include("passes without the change too")
+    expect([opened, outcome, Dir.children(state).grep(/json/)]).to eq([[], :needs_more, []])
+  end
+
+  it "proposes no kept change that leaves out tests the project has gained since" do
+    run(talk("1", "n"), counts: {with: 1, without: 1})
+    text = run(talk("y", "y"), counts: {with: 1, without: 11})
+    expect(text).to include("With the change, only 1 test ran, and without it 11").and satisfy { |said| !said.include?("The pull request would say") }
     expect([opened, outcome, Dir.children(state).grep(/json/)]).to eq([[], :needs_more, []])
   end
 

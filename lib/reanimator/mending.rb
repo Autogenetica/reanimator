@@ -31,7 +31,7 @@ module Reanimator
       @prepare = prepare
       @bench = bench
       @seen = seen.to_i
-      @changed = []
+      @before = {}
       @shown = {}
       @notes = []
       @rounds = 0
@@ -79,9 +79,12 @@ module Reanimator
     private
 
     def steady
-      whole(bench.attempt("again and again, from the patch alone", repeat: true, changed: @changed))
+      whole(bench.attempt("again and again, from the patch alone", repeat: true, changed: changed))
         .tap { |result| @proof = result if result.passed? }
     end
+
+    # What is changed by now: an edit can have been taken back.
+    def changed = @before.reject { |path, was| @tree.read(path) == was }.keys
 
     def bench = @bench.new(@draft, ecosystem: @ecosystem, test: @test)
 
@@ -146,8 +149,8 @@ module Reanimator
       return "Nothing was changed. All of it together is more than can be shown to you again." if @shown.merge(changes).sum { |_, text| text.bytesize } > SHOWN_BYTES * 2
 
       changes.each do |path, text|
+        @before[path] = @tree.read(path) unless @before.key?(path)
         @tree.write(path, text)
-        @changed |= [path]
         @shown[path] = text
       end
       @files = nil

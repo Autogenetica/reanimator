@@ -122,12 +122,14 @@ module Reanimator
     # Counted here and not by the project, which can print what it likes.
     def judge(containers, name, draft, repeat, locked)
       stop = Process.clock_gettime(Process::CLOCK_MONOTONIC) + REPEAT_SECONDS
-      last = nil
+      last = least = nil
       (repeat ? REPEATS : 1).times do |before|
         last = judged(name, containers.run(:test, @test, draft: draft, seconds: TEST_SECONDS), before, locked)
+        least = last if least.nil? || last.tests.to_i < least.tests.to_i
         break if !last.passed? || Process.clock_gettime(Process::CLOCK_MONOTONIC) > stop
       end
-      last
+      # What can be said of all of them is what the one that ran least shows.
+      last.passed? ? least.tap { |said| said.runs = last.runs } : last
     end
 
     # @param before [Integer] how often it had passed already

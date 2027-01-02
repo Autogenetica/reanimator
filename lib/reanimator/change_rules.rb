@@ -16,7 +16,7 @@ module Reanimator
     # Made by a tool, in any language and folder.
     LOCKFILES = %r{(?:\A|/)(?:[^/]*gemfile\.lock|gems\.locked|Cargo\.lock|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|deno\.lock|composer\.lock|poetry\.lock|Pipfile\.lock|uv\.lock|go\.sum)\z}i
     # What a test is compared with, written by its runner.
-    SNAPSHOTS = %r{(?:\A|/)(?:__snapshots__|snapshots)/|\.snap(?:shot)?\z}i
+    SNAPSHOTS = %r{(?:\A|/)__snapshots__/|\.snap(?:shot)?\z}i
     TESTS = %r{#{SNAPSHOTS}|(?:\A|/)(?:tests?|specs?|__tests__|e2e|cypress)/|\Afeatures/|\.feature\z|(?:\A|/)(?:tests?|specs?)(?:[._-][^/]*)?\z|[._-](?:tests?|specs?)\.\w+\z}i
     # A test that lives in a file of another name.
     TEST_CODE = /(?<![.\w])(?:(?:describe|it|test)\(\s*["'`]|expect\()|^\s*assert_\w+/
@@ -35,7 +35,7 @@ module Reanimator
     IMPORT = /\A\s*(?:import\b(?!\s*\()[^;]*;?|(?:const|let|var)\s[^=]*=\s*require\([^()]*\)(?:\.\w+)*;?|require(?:_relative)?[ (]\s*['"][^'"]*['"]\s*\)?;?|(?:pub\s+)?use\s[^;]*;)\s*\z/
     # Where tests can live beside the code, and what decides which tests run.
     HOLDS_TESTS = /#{TESTS}|\.rs\z/i
-    RUNS_TESTS = %r{(?:\A|/)(?:Rakefile|\.rspec|package\.json|(?:jest|vitest|vite|ava|karma|playwright)\.conf(?:ig)?\.\w+|\.mocharc(?:\.\w+)?|Cargo\.toml|(?:GNU)?makefile|[^/]+\.(?:mk|rake)|justfile|(?:Grunt|gulp)file\.\w+|(?:jest|vitest)\.setup\.\w+|setupTests\.\w+)\z|\A\.[^/]+}i
+    RUNS_TESTS = %r{(?:\A|/)(?:Rakefile|\.rspec|package\.json|(?:jest|vitest|vite|ava|karma|playwright)\.conf(?:ig)?\.\w+|\.mocharc(?:\.\w+)?|Cargo\.toml|(?:GNU)?makefile|[^/]+\.(?:mk|rake)|justfile|tsconfig[^/]*\.json|(?:Grunt|gulp)file\.\w+|(?:jest|vitest)\.setup\.\w+|setupTests\.\w+)\z|\A\.[^/]+}i
     SKIPS = /\b(?:skip\w*|xit|xdescribe|xcontext|xtest|pending|omit)\b|\.(?:skip|only|todo)\b|#\[ignore|#\[cfg\(/
     # Leaves early, which skips what follows where there are checks.
     LEAVES = /^\s*(?:return|next|exit)\b/
@@ -60,14 +60,14 @@ module Reanimator
         counts = inside || (line.match?(pattern) && !line.match?(COMMENT) && !line.match?(IMPORT))
         open = [open + line.count("([{") - line.count(")]}"), 0].max if counts
         counts && !line.strip.empty?
-      }.map(&:strip).tally
+      }.map { |line| line.strip.sub(/\Apub(?:\([^)]*\))?\s+(?=mod\b)/, "") }.tally
     end
 
     # Whether a line of a test file that checks something is gone or reads
     # otherwise, or more is skipped. New checks are welcome.
     # @param path [String, nil] to tell a test file from source with tests in it
     def self.weaker?(before, after, path: nil)
-      return !before.lines.tally.all? { |line, count| after.lines.count(line) >= count } if path&.match?(SNAPSHOTS)
+      return !before.lines(chomp: true).tally.all? { |line, count| after.lines(chomp: true).count(line) >= count } if path&.match?(SNAPSHOTS)
 
       source = path&.end_with?(".rs") && !path.match?(TESTS)
       checks, skips = source ? [SOURCE_CHECKS, SOURCE_SKIPS] : [CHECKS, SKIPS]

@@ -210,7 +210,9 @@ module Reanimator
     def propose(source, patch, notes, proof, test)
       self.class.refuse_forbidden(patch)
       @changes.keep(patch, notes)
-      return works_without_it if needless?(source, test)
+      unchanged = without_it(source, test)
+      return works_without_it if unchanged.passed?
+      return loses_tests(proof, unchanged) if proof.tests.to_i < unchanged.tests.to_i
 
       unless @repository.writable?
         say("You cannot write to #{@repository.full_name}, so nothing can be proposed there. To use the change in a fork: git apply #{@changes.as_patch(patch)}")
@@ -231,9 +233,15 @@ module Reanimator
 
     # The first failure can have been the network's, or an unlucky order's, and
     # weeks can lie between a change and its proposal.
-    def needless?(source, test)
+    # @return [Workbench::Attempt]
+    def without_it(source, test)
       say("Making sure that it still fails without the change.")
-      Workbench.new(source, ecosystem: ecosystem, test: test).attempt("as it is").passed?
+      Workbench.new(source, ecosystem: ecosystem, test: test).attempt("as it is")
+    end
+
+    def loses_tests(proof, unchanged)
+      @changes.forget
+      more("With the change, #{proof.tests ? "only #{Reports.count(proof.tests, "test")} ran" : "it does not say how many tests ran"}, and without it #{unchanged.tests}. The others may not pass, so nothing was proposed, and the change was dropped.")
     end
 
     def works_without_it
@@ -266,6 +274,8 @@ module Reanimator
       say("Proving it once more.")
       proof = Workbench.new(draft, ecosystem: ecosystem, test: suite_command(source)).attempt("the kept change", repeat: true, changed: ProjectPatch.new(source, draft).paths - ecosystem.lockfiles)
       return proof if proof.passed?
+
+      raise RepositoryError, Reports::Revival::STAGES[:moved] if proof.stage == :moved
 
       # It may be the network, or an unlucky order, so that alone costs nothing.
       say("It did not pass this time: #{Reports::Revival::STAGES[proof.stage]}. It is kept, and the next run offers it again.")

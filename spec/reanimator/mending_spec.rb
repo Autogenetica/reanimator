@@ -4,7 +4,7 @@ require "json"
 
 RSpec.describe Reanimator::Mending do
   ruby = Reanimator::Ecosystem::ALL.first
-  passed = ->(runs = 1) { Reanimator::Workbench::Attempt.new("x", :passed, "", runs) }
+  passed = ->(runs = 1, stage = :passed) { Reanimator::Workbench::Attempt.new("x", stage, "", runs) }
   failed = ->(output = "test/a_test.rb:1: boom", stage = :test, runs = 0) { Reanimator::Workbench::Attempt.new("x", stage, output, runs) }
 
   let(:draft) do
@@ -147,13 +147,30 @@ RSpec.describe Reanimator::Mending do
     rules = Reanimator::ChangeRules
     %w[src/__snapshots__/a.test.js.snap a.test.js.snapshot src/snapshots/x.snap].each do |path|
       expect(rules.weaker?("exports[`add 1`] = `4`;\n", "exports[`add 1`] = `0`;\n", path: path)).to be(true), path
-      expect(rules.weaker?("a\n", "a\nb\n", path: path)).to be(false), path
+      expect(rules.weaker?("a", "a\nb\n", path: path)).to be(false), path
       expect([rules.test_code?(path, ""), rules.guarded?(path, "")]).to eq([true, true]), path
     end
     expect(rules.weaker?("pub mod parser;\npub mod fine;\n", "pub mod fine;\n", path: "src/lib.rs")).to be(true)
+    expect(rules.weaker?("mod parser;\n", "pub mod parser;\n", path: "src/lib.rs")).to be(false)
+    expect(rules.test_code?("src/snapshots/index.js", "a = 1\n")).to be(false)
     expect(rules.test_code?("src/checks.rs", "#[rstest]\nfn a() {}\n")).to be(true)
     expect(%w[Makefile Gruntfile.js gulpfile.js justfile tasks/rspec.rake jest.setup.js src/setupTests.js]).to all(match(rules::RUNS_TESTS))
     expect("node_modules/ms/index.js").to match(rules::OFF_LIMITS)
+  end
+
+  it "asks of the files that are changed by now, not of an edit that was taken back" do
+    asked_of = []
+    runs = [passed.call, passed.call(3, :moved), passed.call, passed.call(9)]
+    bench = Class.new { define_method(:initialize) { |*, **| nil } }
+    bench.define_method(:attempt) do |*, **given|
+      asked_of << given[:changed] if given[:repeat]
+      runs.shift
+    end
+    answers = [{"edits" => [{"path" => "dist.js", "content" => "x"}, {"path" => "widget.gemspec", "find" => "x", "replace" => "y"}]},
+      {"edits" => [{"path" => "widget.gemspec", "find" => "y", "replace" => "x"}, {"path" => "new.js", "content" => "x"}]}]
+    agent = Object.new.tap { |object| object.define_singleton_method(:ask) { |_| JSON.generate(answers.shift) } }
+    described_class.new(agent, draft: draft, ecosystem: ruby, test: "suite", bench: bench).run(failed.call)
+    expect(asked_of).to eq([%w[dist.js widget.gemspec], %w[dist.js new.js]])
   end
 
   it "says how many tests ran, or that this could not be read" do

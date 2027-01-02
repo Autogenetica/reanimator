@@ -29,7 +29,9 @@ list. Sources name the pull request and round that first found an instance.
   the install command writes, tracked or in `node_modules`, and run the
   project's own steps in their usual order. (#62 r5)
 - **Tests leave the run by another file.** Test: a module line, a Makefile, a
-  runner's settings; compare how many ran before and after. (#62 r5)
+  runner's settings; compare how many ran before and after. (#62 r5) With two
+  runners in one suite, and with a change kept while the project gained tests.
+  (#62 r6)
 - **Expected results are rewritten, not the assertion.** Test: snapshots of
   each runner. (#62 r5)
 - **A fix removes what installing made.** Test: after any change to how files
