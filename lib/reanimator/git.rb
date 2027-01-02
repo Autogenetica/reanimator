@@ -12,6 +12,13 @@ module Reanimator
     # Settings that keep a read-only command from running a program.
     SAFE_CONFIG = %w[safe.bareRepository=explicit core.fsmonitor=false log.showSignature=false].flat_map { |setting| ["-c", setting] }.freeze
 
+    # What points git at another repository, or adds settings, from the
+    # environment (`git rev-parse --local-env-vars`).
+    NO_REPOSITORY = %w[GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_OBJECT_DIRECTORY GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE
+      GIT_GRAFT_FILE GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE GIT_COMMON_DIR GIT_NAMESPACE].to_h { |name| [name, nil] }.freeze
+    # And without the user's own settings, which can change what a diff shows.
+    ALONE = {**NO_REPOSITORY, "GIT_CONFIG_GLOBAL" => File::NULL, "GIT_CONFIG_NOSYSTEM" => "1"}.freeze
+
     module_function
 
     # @param root [String] repository working directory

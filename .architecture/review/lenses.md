@@ -16,7 +16,8 @@ Placeholders:
   down".
 - `{ADR}`: the decision records that state what is claimed.
 - `{CATALOGUE}`: whichever apply of `catalogue-confinement.md`,
-  `catalogue-contract.md` and `catalogue-tooling.md`.
+  `catalogue-contract.md`, `catalogue-reanimate.md` and
+  `catalogue-tooling.md`.
 - `{PLATFORMS}`: where to reproduce (macOS host, Linux via
   `script/review/linux` as a user; confinement as root needs a throwaway
   Linux VM, since `--root` there keeps Docker's restrictions).

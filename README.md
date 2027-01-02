@@ -34,6 +34,63 @@ $ gem install reanimator
 
 Requires Ruby >= 3.3.
 
+## Bring a project back: `reanimate owner/repo` (experimental)
+
+> **Experimental.** It does not know every way to lay out a project, and can
+> take a healthy one for broken. Read what it shows before you agree to it. If
+> it got a project wrong, please open an issue with its name.
+
+```console
+$ reanimate me/widget
+Project: me/widget - Widgets
+
+  Language:  Ruby
+  Activity:  a person last changed it 3.9 years ago
+  Tests:     present
+  CI:        set up, but GitHub holds no result for the newest commit
+  Release:   0.1.2 on RubyGems, 5.9 years ago; 16 changes since then NOT released
+  Waiting:   0 issues, 1 pull request (the oldest from 3.8 years ago), 44 security alerts
+  Works now: not known yet; nothing was run
+
+What do you want for it?
+  1. Bring it back to active development (suggested)
+  2. Keep it working, nothing new (not built yet)
+  ...
+```
+
+One command and a conversation, for Ruby, Rust, and TypeScript or JavaScript.
+It looks, asks what you want, does it, and asks again before anything is
+proposed on GitHub. So far it can carry out the first path up to a pull request; the
+rest is in [issue 44](https://github.com/Autogenetica/reanimator/issues/44).
+
+1. **Look.** It asks GitHub through your own `gh`, and for a public project
+   the language's registry. Nothing is cloned and nothing of the project is run.
+2. **Find out whether it works.** Its own tests run in Docker containers that
+   hold a copy of it and nothing else of your machine. Installing has the
+   network, as it must, and can reach what your containers can, which may
+   include services on your own machine. It does not get a proxy from your
+   Docker settings. The tests have no network.
+3. **Try what needs no judgement,** which is updating its dependencies.
+4. **Ask your agent for what is left,** `claude` or `codex`, with your own
+   login. It is sent, as text, the failure, the files that the failure names,
+   the names of all the project's files, its manifests and test helpers, and
+   any file it then asks for, and answers with edits as text. It has no tools, because what it reads is a stranger's.
+   Edits that remove or change an assertion, or skip a test, are refused, where they are of
+   a common kind; files that hold tests, or are likely to decide which
+   tests run, are marked. No list of those is complete, so look at each file.
+5. **Prove it** by running the suite from the change alone, 60 times or for a
+   minute and a half, whichever comes first, and say how often it passed. Fewer tests
+   than ran before are no proof. Before it proposes anything, it makes sure that the project still fails without the change.
+6. **Propose it,** when you say so, as one pull request. A change you do not
+   propose is kept in `~/.local/state/reanimate` and offered the next time.
+
+It needs Docker, `git` and `gh`, and leaves the image of the language
+(`ruby:3.4`, `rust:1` or `node:24`) in Docker. Node projects that use yarn, pnpm
+or bun, and projects with submodules, are not supported yet. Rust projects are
+tried on the toolchain of the image, not on one that they pin. Containers share the kernel of the
+machine or virtual machine that Docker runs in, so this is for projects you
+would consider running, not for malware.
+
 ## The onboarding path, on the command line
 
 Every command is **read-only by default** and maps to an onboarding stage.

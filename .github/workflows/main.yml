@@ -30,6 +30,10 @@ jobs:
       # confinement here instead of reporting pending.
       - name: Allow unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # The specs never pull. Without this, those that need a real container
+      # would be pending here.
+      - name: Fetch the images that the container specs use
+        run: docker pull --quiet ruby:3.4 && docker pull --quiet node:24
       - name: Run tests and linter
         run: bundle exec rake
 
@@ -71,8 +75,12 @@ jobs:
       # the checks would not run, which fails this job.
       - name: Allow unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # The suite takes 9 to 14 minutes here, as runners vary, and the limit for
+      # one command is 15 unless said.
       - name: Prove this repository with Reanimator
         run: bundle exec exe/reanimator baseline . --execute --format check
+        env:
+          REANIMATOR_COMMAND_TIMEOUT: "1500"
       # The snapshot names this repository's origin, so a fork's own main
       # would be refused as a different repository; forks skip this step.
       - name: Check the contract has not drifted from the recorded snapshot

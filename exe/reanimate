@@ -1,0 +1,8 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "reanimator"
+
+$stdout.sync = true # so that an error comes after what it is about
+
+Reanimator::Reanimate.start(ARGV)

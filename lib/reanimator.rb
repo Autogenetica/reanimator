@@ -12,7 +12,8 @@ loader = Zeitwerk::Loader.for_gem
 loader.inflector.inflect(
   "cli" => "CLI",
   "github_actions" => "GitHubActions",
-  "github_check" => "GitHubCheck"
+  "github_check" => "GitHubCheck",
+  "git_hub_repository" => "GitHubRepository"
 )
 # errors.rb intentionally defines the whole error family in one file, so it is
 # required directly rather than autoloaded one-constant-per-file.
