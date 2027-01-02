@@ -93,6 +93,20 @@ RSpec.describe Reanimator::Revival do
     expect(bench[%([ "$last" != suite ])].stage).to eq(:test)
   end
 
+  it "misses the tests that one runner lost, whatever another one ran" do
+    lost = ->(before, after) { Reanimator::SuiteOutput.lost(*[before, after].map { |text| Reanimator::SuiteOutput.new(text).counts }) }
+    jest = ->(count) { "Tests:       #{count} passed, #{count} total\n" }
+    expect(lost["Tests: 1 failed, 2 passed, 3 total", "#{jest[1]}  3 passing (5ms)"]).to eq([3, 1])
+    expect(lost[jest[3], "  3 passing (5ms)\n#{jest[1]}"]).to eq([3, 1])
+    expect(lost[jest[3], jest[1] + jest[3]]).to eq([3, 1])
+    expect(lost["  13 passing (5ms)\nℹ tests 1", "  1 passing (5ms)\nℹ tests 1"]).to eq([13, 1])
+    expect(lost["  2 passing (5ms)\n  1 failing\n", "  3 passing (5ms)\nℹ tests 1"]).to be_nil
+    expect(lost["  2 passing (5ms)\n  1 failing\n", "  2 passing (5ms)\n  1 pending\n"]).to eq([3, 2])
+    expect(lost["test result: ok. 2 passed; 0 failed\ntest result: FAILED. 1 passed; 2 failed", "test result: ok. 2 passed; 0 failed\ntest result: ok. 3 passed; 0 failed\ntest result: ok. 9 passed; 0 failed"]).to be_nil
+    expect([lost["boom", jest[1]], lost[jest[1], "silent"], lost[jest[3], "No tests found, exiting with code 0"]]).to eq([nil, [1, 0], [3, 0]])
+    expect(Reanimator::SuiteOutput.most({0 => [1, 5]}, {0 => [2], 3 => [4]})).to eq({0 => [2, 5], 3 => [4]})
+  end
+
   it "says of many runs what the one that ran least shows" do
     stub_const("Reanimator::Workbench::REPEATS", 3)
     path, = engine(%([ "$last" = suite ] || exit 0; echo x >> ../../n; if [ $(wc -l < ../../n) -eq 2 ]; then echo '1 examples, 0 failures'; else echo '4 examples, 0 failures'; fi))
@@ -171,7 +185,7 @@ RSpec.describe Reanimator::Revival do
       "No specs found" => [0, 0], "make: 'test' is up to date." => [0, 0], "0 scenarios\n0 steps" => [0, 0], "5 specs, 0 failures" => [5, 0],
       "     Summary [   0.010s] 3 tests run: 3 passed, 1 skipped" => [3, 1], "test result: FAILED. 1 passed; 1 failed; 0 ignored" => [2, 0],
       "No tests found, exiting with code 0\n3 passing (1ms)" => [3, 0], "13 passing (1ms)\n  2 pending\nℹ tests 3\nℹ skipped 1" => [15, 3],
-      "0 examples, 0 failures\n50 runs, 60 assertions, 0 failures, 0 errors, 0 skips" => [50, 0], "make: Nothing to be done for 'all'.\n3 good" => [nil, 0]
+      "0 examples, 0 failures\n50 runs, 60 assertions, 0 failures, 0 errors, 0 skips" => [50, 0], "make: Nothing to be done for 'all'.\n3 good" => [nil, 0], "make: Nothing to be done for 'test'." => [0, 0]
     }.each { |output, counts| expect(Reanimator::Workbench::Attempt.new("x", :passed, output, 1).then { |attempt| [attempt.tests, attempt.skipped] }).to eq(counts), output }
   end
 

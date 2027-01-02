@@ -27,7 +27,7 @@ module Reanimator
         proof = @mending.proof
         return " How many tests ran could not be read: make sure that some did." unless proof.tests
 
-        " #{Reports.count(proof.tests, "test")} ran each time#{", and #{proof.skipped} more were SKIPPED" if proof.skipped.positive?}."
+        " At least #{Reports.count(proof.tests, "test")} ran each time#{", and #{proof.skipped} more were SKIPPED" if proof.skipped.positive?}."
       end
 
       def look(path)

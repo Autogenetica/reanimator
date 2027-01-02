@@ -134,13 +134,13 @@ RSpec.describe Reanimator::Mending do
     fixes = [edit("widget.gemspec", "x", "y"), edit("widget.gemspec", "y", "z"), edit("widget.gemspec", "z", "end")]
     done, mending = mend(fixes, [counted[:passed, "1 runs, 1 assertions"], counted[:passed, "silent"], counted[:passed, "2 runs, 2"], counted[:passed, "2 runs, 2", 9]], failure: counted[:test, "2 runs, 1 failures"])
     expect([done, mending.proof.tests]).to eq([true, 2])
-    expect(asked[1]).to include("only 1 test ran, where 2 ran before")
-    expect(asked[2]).to include("no longer says how many tests ran, where 2 ran before")
+    expect(asked[1]).to include("where 2 tests ran before, only 1 did")
+    expect(asked[2]).to include("no longer says how many tests ran, where 2 did before")
 
     stub_const("Reanimator::Mending::ROUNDS", 1)
     File.write(File.join(draft, "widget.gemspec"), "x")
     _, mending = mend([edit("widget.gemspec", "x", "y")], [counted[:passed, "1 runs, 1 assertions"]], failure: counted[:test, "2 runs, 1 failures"])
-    expect(mending.reason).to eq("It passes, but only 1 test ran, where 2 ran before. The others must run too. 1 rounds did not change that.").or include("only 1 test ran, where 2 ran before")
+    expect(mending.reason).to include("where 2 tests ran before, only 1 did")
   end
 
   it "holds what a test is compared with, and the lines that bring tests in" do
@@ -176,7 +176,7 @@ RSpec.describe Reanimator::Mending do
   it "says how many tests ran, or that this could not be read" do
     patch = Reanimator::ProjectPatch.new(make_repo(files: {"a" => "1"}), make_repo(files: {"a" => "2"}))
     said = ->(output) { Reanimator::Reports::Mending.new(instance_double(described_class, reason: nil, notes: [], proof: Reanimator::Workbench::Attempt.new("x", :passed, output, 9)), patch).render }
-    expect(said["9 examples, 0 failures, 2 pending"]).to include("7 tests ran each time, and 2 more were SKIPPED.")
+    expect(said["9 examples, 0 failures, 2 pending"]).to include("At least 7 tests ran each time, and 2 more were SKIPPED.")
     expect(said["fine"]).to include("How many tests ran could not be read: make sure that some did.")
   end
 

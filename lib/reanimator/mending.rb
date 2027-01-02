@@ -21,8 +21,9 @@ module Reanimator
 
     # @param draft [String] a copy of the project, which this changes
     # @param prepare [String, nil] what each run does to its copy first
-    # @param seen [Integer, nil] how many tests were seen to run already
-    def initialize(agent, draft:, ecosystem:, test:, prepare: nil, bench: Workbench, seen: nil)
+    # @param seen [Hash] how many tests were seen to run already, as
+    #   {SuiteOutput#counts}
+    def initialize(agent, draft:, ecosystem:, test:, prepare: nil, bench: Workbench, seen: {})
       @agent = agent
       @draft = draft
       @tree = ProjectFiles.new(draft)
@@ -30,7 +31,7 @@ module Reanimator
       @test = test
       @prepare = prepare
       @bench = bench
-      @seen = seen.to_i
+      @seen = seen
       @before = {}
       @shown = {}
       @notes = []
@@ -41,7 +42,7 @@ module Reanimator
     # @return [Boolean] whether the suite passes, again and again, in a fresh
     #   container, from what would be proposed and nothing else
     def run(failure)
-      @seen = [@seen, failure.tests.to_i].max
+      @seen = SuiteOutput.most(@seen, failure.counts)
       first_files(failure).each { |path| show(path) }
       complaint = refused = nil
       while (@rounds += 1) <= ROUNDS
@@ -93,13 +94,13 @@ module Reanimator
     # A suite that passes with fewer tests than were seen to run has lost
     # some, by whatever file that was done.
     def whole(attempt)
-      ran = attempt.tests
-      if attempt.passed? && ran.to_i < @seen
-        said = ran ? "only #{Reports.count(ran, "test")} ran" : "it no longer says how many tests ran"
-        attempt.output = "It passes, but #{said}, where #{@seen} ran before. The others must run too.\n\n#{attempt.output}"
+      had, has = SuiteOutput.lost(@seen, attempt.counts) if attempt.passed?
+      if had
+        said = attempt.tests ? "where #{Reports.count(had, "test")} ran before, only #{has} did" : "it no longer says how many tests ran, where #{had} did before"
+        attempt.output = "It passes, but #{said}. The others must run too.\n\n#{attempt.output}"
         attempt.stage = :fewer
       end
-      @seen = [@seen, ran.to_i].max
+      @seen = SuiteOutput.most(@seen, attempt.counts)
       attempt
     end
 

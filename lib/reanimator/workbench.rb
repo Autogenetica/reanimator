@@ -31,6 +31,9 @@ module Reanimator
 
       def skipped = said.left_out
 
+      # @return [Hash] as {SuiteOutput#counts}
+      def counts = said.counts
+
       private
 
       def said = SuiteOutput.new(output)

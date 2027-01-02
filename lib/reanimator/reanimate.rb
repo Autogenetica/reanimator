@@ -184,7 +184,7 @@ module Reanimator
     def mend(draft, test, revival, agent)
       revival.lockfiles.each { |file, content| ProjectFiles.new(draft).write(file, content) }
       agent ||= TextAgent.any if revival.verdict == :broken
-      mending = Mending.new(agent, draft: draft, ecosystem: ecosystem, test: test, prepare: ecosystem.update, seen: revival.attempts.map { |attempt| attempt.tests.to_i }.max)
+      mending = Mending.new(agent, draft: draft, ecosystem: ecosystem, test: test, prepare: ecosystem.update, seen: revival.attempts.map(&:counts).reduce { |one, other| SuiteOutput.most(one, other) })
       if revival.verdict == :remedied
         mending.confirm
       else
@@ -212,7 +212,7 @@ module Reanimator
       @changes.keep(patch, notes)
       unchanged = without_it(source, test)
       return works_without_it if unchanged.passed?
-      return loses_tests(proof, unchanged) if proof.tests.to_i < unchanged.tests.to_i
+      return loses_tests(proof, unchanged) if SuiteOutput.lost(unchanged.counts, proof.counts)
 
       unless @repository.writable?
         say("You cannot write to #{@repository.full_name}, so nothing can be proposed there. To use the change in a fork: git apply #{@changes.as_patch(patch)}")
@@ -241,7 +241,8 @@ module Reanimator
 
     def loses_tests(proof, unchanged)
       @changes.forget
-      more("With the change, #{proof.tests ? "only #{Reports.count(proof.tests, "test")} ran" : "it does not say how many tests ran"}, and without it #{unchanged.tests}. The others may not pass, so nothing was proposed, and the change was dropped.")
+      had, has = SuiteOutput.lost(unchanged.counts, proof.counts)
+      more("Where #{Reports.count(had, "test")} ran without the change, #{proof.tests ? "only #{has} did with it" : "it does not say how many did with it"}. The others may not pass, so nothing was proposed, and the change was dropped.")
     end
 
     def works_without_it

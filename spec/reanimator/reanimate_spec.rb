@@ -108,7 +108,7 @@ RSpec.describe Reanimator::Reanimate do
   it "proposes no kept change that leaves out tests the project has gained since" do
     run(talk("1", "n"), counts: {with: 1, without: 1})
     text = run(talk("y", "y"), counts: {with: 1, without: 11})
-    expect(text).to include("With the change, only 1 test ran, and without it 11").and satisfy { |said| !said.include?("The pull request would say") }
+    expect(text).to include("Where 11 tests ran without the change, only 1 did with it").and satisfy { |said| !said.include?("The pull request would say") }
     expect([opened, outcome, Dir.children(state).grep(/json/)]).to eq([[], :needs_more, []])
   end
 

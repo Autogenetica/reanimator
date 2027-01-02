@@ -31,7 +31,8 @@ list. Sources name the pull request and round that first found an instance.
 - **Tests leave the run by another file.** Test: a module line, a Makefile, a
   runner's settings; compare how many ran before and after. (#62 r5) With two
   runners in one suite, and with a change kept while the project gained tests.
-  (#62 r6)
+  (#62 r6) Let a runner that is reached only after the change have as many
+  tests as the first one lost. (#62 r7)
 - **Expected results are rewritten, not the assertion.** Test: snapshots of
   each runner. (#62 r5)
 - **A fix removes what installing made.** Test: after any change to how files
